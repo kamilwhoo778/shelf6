@@ -1,0 +1,321 @@
+#include "worker.hpp"
+
+#include <algorithm>
+#include <chrono>
+
+namespace dm {
+
+namespace {
+constexpr size_t kMaxResults = 256;
+
+bool active_state(const std::string &state) {
+	return state == "queued" || state == "starting" || state == "downloading" || state == "unpacking" || state == "moving";
+}
+} // namespace
+
+Worker::Worker(Net &net, Clock &clock, SupervisorConfig config, TransportFactory factory, WorkerIntervals intervals)
+    : clock_(clock), factory_(std::move(factory)), intervals_(intervals), supervisor_(net, clock, std::move(config)) {
+	published_ = std::make_shared<const Snapshot>(work_);
+}
+
+Worker::~Worker() { stop(); }
+
+void Worker::start() {
+	if (thread_.joinable())
+		return;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		stop_ = false;
+	}
+	thread_ = std::thread([this] { loop(); });
+}
+
+void Worker::stop() {
+	if (!thread_.joinable())
+		return;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		stop_ = true;
+	}
+	wake_.notify_all();
+	thread_.join();
+}
+
+std::shared_ptr<const Snapshot> Worker::snapshot() const {
+	std::lock_guard<std::mutex> lock(mutex_);
+	return published_;
+}
+
+uint64_t Worker::submit(Request request) {
+	uint64_t id;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		id = next_id_++;
+		queue_.emplace_back(id, std::move(request));
+	}
+	wake_.notify_all();
+	return id;
+}
+
+std::vector<ActionResult> Worker::take_results() {
+	std::lock_guard<std::mutex> lock(mutex_);
+	std::vector<ActionResult> out;
+	out.swap(results_);
+	return out;
+}
+
+void Worker::set_downloads_open(bool open) {
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (downloads_open_ == open)
+			return;
+		downloads_open_ = open;
+		if (open)
+			refresh_ = true; // the screen shows fresh numbers at once
+	}
+	wake_.notify_all();
+}
+
+void Worker::set_space_folder(const std::string &folder) {
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (space_folder_ == folder)
+			return;
+		space_folder_ = folder;
+		refresh_ = true; // the next round asks again for the new folder
+	}
+	wake_.notify_all();
+}
+
+void Worker::refresh() {
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		refresh_ = true;
+	}
+	wake_.notify_all();
+}
+
+void Worker::retry() {
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		retry_ = true;
+	}
+	wake_.notify_all();
+}
+
+void Worker::publish() {
+	work_.seq++;
+	work_.at_ms = clock_.now_ms();
+	auto snap = std::make_shared<const Snapshot>(work_);
+	std::lock_guard<std::mutex> lock(mutex_);
+	published_ = std::move(snap);
+	dirty_ = false;
+}
+
+Transport *Worker::transport() {
+	int port = work_.daemon.port;
+	if (port <= 0)
+		return nullptr;
+	if (!transport_ || transport_port_ != port) {
+		transport_ = factory_(port);
+		transport_port_ = port;
+	}
+	return transport_.get();
+}
+
+Reply Worker::not_running() {
+	Reply r;
+	r.error = "The Debrid Manager service is not running yet";
+	r.unreachable = true;
+	return r;
+}
+
+Reply Worker::run_one(const Request &request) {
+	Transport *t = transport();
+	return t ? call(*t, request) : not_running();
+}
+
+void Worker::run_actions(int64_t now) {
+	(void)now;
+	while (true) {
+		std::pair<uint64_t, Request> item;
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			if (queue_.empty() || stop_)
+				return;
+			item = std::move(queue_.front());
+			queue_.pop_front();
+		}
+		ActionResult result;
+		result.id = item.first;
+		result.reply = work_.connected() ? run_one(item.second) : not_running();
+		result.request = std::move(item.second);
+		result.finished_ms = clock_.now_ms();
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			results_.push_back(std::move(result));
+			if (results_.size() > kMaxResults)
+				results_.erase(results_.begin(), results_.begin() + (results_.size() - kMaxResults));
+		}
+		// Whatever the action changed shows in the next poll
+		next_jobs_ = 0;
+		next_space_ = 0;
+		dirty_ = true;
+	}
+}
+
+void Worker::summarize() {
+	JobsSummary s;
+	const json::Value &list = work_.jobs.value["jobs"];
+	for (const json::Value &job : list.items()) {
+		s.total++;
+		std::string state = job.str("state");
+		if (active_state(state))
+			s.active++;
+		if (state == "downloading")
+			s.speed += static_cast<int64_t>(job.number("speed"));
+	}
+	work_.summary = s;
+}
+
+void Worker::poll_jobs(int64_t now) {
+	bool open;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		open = downloads_open_;
+	}
+	if (now < next_jobs_)
+		return;
+	Reply r = run_one(api::jobs());
+	if (r.ok) {
+		work_.jobs.value = std::move(r.json);
+		work_.jobs.at_ms = now ? now : 1;
+		work_.jobs.error.clear();
+		summarize();
+	} else {
+		work_.jobs.error = r.error;
+	}
+	bool fast = open || work_.summary.active > 0;
+	next_jobs_ = clock_.now_ms() + (fast ? intervals_.jobs_active_ms : intervals_.jobs_idle_ms);
+	dirty_ = true;
+}
+
+void Worker::poll_status(int64_t now) {
+	if (now < next_status_)
+		return;
+	Reply r = run_one(api::status());
+	if (r.ok) {
+		work_.status.value = std::move(r.json);
+		work_.status.at_ms = now ? now : 1;
+		work_.status.error.clear();
+	} else {
+		work_.status.error = r.error;
+	}
+	next_status_ = clock_.now_ms() + intervals_.status_ms;
+	next_space_ = std::min(next_space_, clock_.now_ms()); // the default folder may have just become known
+	dirty_ = true;
+}
+
+void Worker::poll_space(int64_t now) {
+	if (now < next_space_)
+		return;
+	std::string folder;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		folder = space_folder_;
+	}
+	if (folder.empty())
+		folder = work_.status.value.str("default_folder");
+	if (folder.empty()) {
+		next_space_ = clock_.now_ms() + 1000;
+		return;
+	}
+	Reply r = run_one(api::space(folder, 0, 0));
+	if (r.ok) {
+		work_.space.value = std::move(r.json);
+		work_.space.at_ms = now ? now : 1;
+		work_.space.error.clear();
+	} else {
+		work_.space.error = r.error;
+	}
+	work_.space_folder = folder;
+	next_space_ = clock_.now_ms() + intervals_.space_ms;
+	dirty_ = true;
+}
+
+int Worker::step() {
+	bool do_refresh, do_retry;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		do_refresh = refresh_;
+		do_retry = retry_;
+		refresh_ = retry_ = false;
+	}
+	int64_t now = clock_.now_ms();
+	if (do_retry)
+		supervisor_.retry();
+	if (do_refresh) {
+		next_jobs_ = next_status_ = next_space_ = 0;
+		dirty_ = true;
+	}
+
+	run_actions(now);
+
+	// The supervisor: often while the service is not up, every 2 s once it is
+	now = clock_.now_ms();
+	if (now >= next_tick_ || do_retry) {
+		DaemonStatus before = supervisor_.status();
+		supervisor_.tick();
+		work_.daemon = supervisor_.status();
+		now = clock_.now_ms();
+		next_tick_ = now + (supervisor_.state() == DaemonState::Connected ? intervals_.health_ms : intervals_.probe_idle_ms);
+		if (supervisor_.transitional())
+			next_tick_ = now;
+		const DaemonStatus &after = work_.daemon;
+		if (before.state != after.state || before.port != after.port || before.reason != after.reason ||
+		    before.warning != after.warning || before.health.version != after.health.version ||
+		    before.health.title_seen_ms_ago != after.health.title_seen_ms_ago || before.health.uptime_s != after.health.uptime_s ||
+		    before.health.pid != after.health.pid)
+			dirty_ = true;
+	}
+
+	if (work_.connected()) {
+		if (!was_connected_) {
+			was_connected_ = true;
+			next_jobs_ = next_status_ = next_space_ = 0;
+		}
+		poll_status(now);
+		poll_jobs(now);
+		poll_space(now);
+	} else {
+		was_connected_ = false;
+	}
+
+	if (dirty_)
+		publish();
+
+	now = clock_.now_ms();
+	int64_t next = next_tick_;
+	if (work_.connected()) {
+		next = std::min(next, next_jobs_);
+		next = std::min(next, next_status_);
+		next = std::min(next, next_space_);
+	}
+	int64_t delay = next - now;
+	return delay <= 0 ? 0 : static_cast<int>(std::min<int64_t>(delay, 60000));
+}
+
+void Worker::loop() {
+	while (true) {
+		int delay = step();
+		std::unique_lock<std::mutex> lock(mutex_);
+		if (stop_)
+			return;
+		if (delay > 0 && queue_.empty() && !refresh_ && !retry_)
+			wake_.wait_for(lock, std::chrono::milliseconds(std::min(delay, 250)));
+		if (stop_)
+			return;
+	}
+}
+
+} // namespace dm

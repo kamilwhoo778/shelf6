@@ -1,0 +1,131 @@
+// The background thread that owns every network call of the title. The screens never touch a socket:
+// they read an immutable Snapshot (a mutex-guarded shared_ptr swap, so a read never waits on the network)
+// and hand actions to submit(); results come back through take_results().
+#pragma once
+
+#include "client.hpp"
+#include "daemon.hpp"
+
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+namespace dm {
+
+// A result of one poll: the last good value, when it arrived, and the latest failure
+struct Fetched {
+	json::Value value;      // the last good answer (null before the first)
+	int64_t at_ms = 0;      // the clock reading when that answer arrived, 0 = never
+	std::string error;      // the latest failure, empty after a success
+	bool has() const { return at_ms != 0; }
+};
+
+// What the jobs list adds up to, so the rail and the status strip need not walk it
+struct JobsSummary {
+	int total = 0;
+	int active = 0;       // queued, starting, downloading, unpacking, moving
+	int64_t speed = 0;    // bytes per second over the downloading jobs
+};
+
+struct Snapshot {
+	uint64_t seq = 0;       // grows with each published snapshot
+	int64_t at_ms = 0;
+	DaemonStatus daemon;
+	Fetched status;         // GET status: providers, default folder
+	Fetched jobs;           // GET jobs
+	Fetched space;          // GET space for the download folder
+	std::string space_folder;
+	JobsSummary summary;
+	bool connected() const { return daemon.state == DaemonState::Connected; }
+};
+
+struct ActionResult {
+	uint64_t id = 0;
+	Request request;
+	Reply reply;
+	int64_t finished_ms = 0;
+};
+
+struct WorkerIntervals {
+	int probe_idle_ms = 250;      // supervisor ticks while the service is not connected
+	int health_ms = 2000;         // health while connected
+	int jobs_active_ms = 1000;    // jobs while some are active or the Downloads screen is open
+	int jobs_idle_ms = 5000;
+	int status_ms = 10000;
+	int space_ms = 15000;
+};
+
+using TransportFactory = std::function<std::unique_ptr<Transport>(int port)>;
+
+class Worker {
+public:
+	Worker(Net &net, Clock &clock, SupervisorConfig config, TransportFactory factory, WorkerIntervals intervals = WorkerIntervals());
+	~Worker();
+
+	Worker(const Worker &) = delete;
+	Worker &operator=(const Worker &) = delete;
+
+	// The thread. step() is public so tests can drive it without one.
+	void start();
+	void stop();
+	bool running() const { return thread_.joinable(); }
+
+	// UI thread: none of these waits on the network
+	std::shared_ptr<const Snapshot> snapshot() const;
+	uint64_t submit(Request request);        // queued; the result arrives through take_results()
+	std::vector<ActionResult> take_results();
+	void set_downloads_open(bool open);      // polls jobs every second while the Downloads screen is open
+	void set_space_folder(const std::string &folder); // the folder whose free space is shown (default: the service's)
+	void refresh();                          // poll everything again at once
+	void retry();                            // after a failure, look for the service again
+
+	// One round of work: actions, the supervisor, the polls that are due. Returns the delay in milliseconds
+	// until the next round is useful (0 = again at once).
+	int step();
+
+private:
+	void loop();
+	void publish();
+	void run_actions(int64_t now);
+	static Reply not_running();
+	Reply run_one(const Request &request);
+	void poll_jobs(int64_t now);
+	void poll_status(int64_t now);
+	void poll_space(int64_t now);
+	Transport *transport();
+	void summarize();
+
+	Clock &clock_;
+	TransportFactory factory_;
+	WorkerIntervals intervals_;
+	Supervisor supervisor_;
+
+	// Worker thread only
+	Snapshot work_;
+	std::unique_ptr<Transport> transport_;
+	int transport_port_ = 0;
+	int64_t next_tick_ = 0, next_jobs_ = 0, next_status_ = 0, next_space_ = 0;
+	bool was_connected_ = false;
+	bool dirty_ = true;
+
+	mutable std::mutex mutex_;  // guards everything below
+	std::condition_variable wake_;
+	std::shared_ptr<const Snapshot> published_;
+	std::deque<std::pair<uint64_t, Request>> queue_;
+	std::vector<ActionResult> results_;
+	uint64_t next_id_ = 1;
+	bool downloads_open_ = false;
+	bool refresh_ = false;
+	bool retry_ = false;
+	std::string space_folder_;
+
+	std::thread thread_;
+	bool stop_ = false;
+};
+
+} // namespace dm

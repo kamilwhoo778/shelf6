@@ -1,0 +1,130 @@
+// The calls the service answers, as the web page used them (web/app.js, src/api.c), as typed requests.
+// api::* builds a Request (no network); call() runs one over a Transport and returns the parsed JSON plus
+// an error text in plain language. The worker thread is the only caller.
+#pragma once
+
+#include "http.hpp"
+#include "json.hpp"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+
+namespace dm {
+
+struct Request {
+	bool post = false;
+	std::string path; // after /api/, with the query for a GET: "list?kind=torrents&limit=50"
+	FormFields form;  // a POST's fields
+	int total_ms = kDefaultTotalMs;
+};
+
+struct Reply {
+	bool ok = false;        // the call worked: a 2xx answer whose JSON does not say ok:false or success:false
+	int status = 0;         // the HTTP status, 0 when nothing answered
+	json::Value json;       // the answer's JSON (null when it was not JSON)
+	std::string error;      // plain language, empty when ok
+	bool nospace = false;   // download: the folder cannot hold it (json has need and free)
+	bool unreachable = false; // no answer at all (as opposed to an answer that says no)
+};
+
+// What goes over the wire. LoopbackTransport talks to 127.0.0.1:port; the tests bring their own.
+class Transport {
+public:
+	virtual ~Transport() = default;
+	virtual HttpResponse get(const std::string &path, int total_ms) = 0;
+	virtual HttpResponse post_form(const std::string &path, const FormFields &form, int total_ms) = 0;
+};
+
+class LoopbackTransport : public Transport {
+public:
+	explicit LoopbackTransport(int port) : port_(port) {}
+	HttpResponse get(const std::string &path, int total_ms) override;
+	HttpResponse post_form(const std::string &path, const FormFields &form, int total_ms) override;
+	int port() const { return port_; }
+
+private:
+	int port_;
+};
+
+// Reads an answer the way the web page did: errors come from error (when ok is false) or detail, else "HTTP n".
+Reply interpret(const HttpResponse &response);
+Reply call(Transport &transport, const Request &request);
+
+class Client {
+public:
+	explicit Client(Transport &transport) : transport_(transport) {}
+	Reply call(const Request &request) { return dm::call(transport_, request); }
+
+private:
+	Transport &transport_;
+};
+
+// ---------- the request builders ----------
+
+struct DownloadSpec {
+	std::string kind;     // torrents, webdl, usenet (TorBox), rd, pm, url ...
+	std::string id;       // TorBox item id
+	std::string file_id;  // TorBox file id, empty for the whole item
+	std::string folder;   // where it goes (always sent)
+	std::string subdir;
+	std::string name;
+	std::string url;      // a direct link (Real-Debrid, Premiumize, any URL)
+	int64_t size = 0;     // bytes, when known (the space check uses it)
+};
+
+// A TorBox item installs by id and file_id; the others by url. name is shown in the queue.
+struct InstallSpec {
+	std::string kind;
+	std::string url;
+	std::string id;
+	std::string file_id;
+	std::string name;
+};
+
+// A setting left at -1 (or an empty folder) is not sent and stays as it is.
+struct SettingsChange {
+	std::string folder;
+	int unpack = -1;
+	int delete_archives = -1;  // the "delete" field
+	int parallel = -1;
+	int connections = -1;
+	int auto_remove_completed = -1;
+	int date_order = -1;
+};
+
+namespace api {
+
+Request health();
+Request status();
+Request update_check(bool fresh);  // GET update[?fresh=1]
+Request update_install();          // POST update
+Request list(const std::string &kind, int limit, int offset, bool fresh);  // TorBox: torrents, webdl, usenet
+Request rd_torrents(int page, int limit);
+Request rd_downloads(int page, int limit);
+Request rd_info(const std::string &id);
+Request pm_folder(const std::string &id = std::string());  // empty: the cloud's root
+Request pm_transfers();
+Request pm_search(const std::string &query);
+Request pm_unlock(const std::string &url);
+Request jobs();
+Request job_action(const std::string &action, int id);     // pause, resume, cancel, remove, clear
+Request job_password(int id, const std::string &password);
+Request job_move(int id, const std::string &folder);
+Request download(const DownloadSpec &spec);
+Request install(const InstallSpec &spec);
+Request stream(const std::string &kind, const std::string &url);
+Request streams();
+Request stream_remove(const std::string &id, bool force);
+Request signin_status(const std::string &provider);
+Request signin_start(const std::string &provider);
+Request signin_cancel(const std::string &provider);
+Request logout(const std::string &provider);
+Request settings();
+Request settings_change(const SettingsChange &change);
+Request space(const std::string &folder, int64_t need, int64_t archive);
+Request dirs(const std::string &path);
+Request mkdir(const std::string &path);
+
+} // namespace api
+} // namespace dm

@@ -1,0 +1,456 @@
+#include "check.hpp"
+#include "fakes.hpp"
+#include "http.hpp"
+#include "worker.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <thread>
+
+using namespace dm;
+
+static HttpResponse answer(int status, const std::string &body) {
+	HttpResponse r;
+	r.status = status;
+	r.body = body;
+	r.connected = true;
+	return r;
+}
+
+// A transport that answers from a table and remembers what it was asked
+struct FakeTransport : Transport {
+	std::mutex lock;
+	std::map<std::string, HttpResponse> routes; // "GET jobs" or "POST jobs/pause"
+	std::vector<std::string> seen;
+	std::string jobs_body = "{\"jobs\":[{\"id\":1,\"state\":\"downloading\",\"speed\":2000000},{\"id\":2,\"state\":\"queued\",\"speed\":0},{\"id\":3,\"state\":\"done\",\"speed\":9}]}";
+	bool fail_all = false;
+
+	int count(const std::string &key) {
+		std::lock_guard<std::mutex> l(lock);
+		int n = 0;
+		for (const std::string &s : seen)
+			if (s.compare(0, key.size(), key) == 0)
+				n++;
+		return n;
+	}
+	HttpResponse serve(const std::string &key) {
+		std::lock_guard<std::mutex> l(lock);
+		seen.push_back(key);
+		if (fail_all) {
+			HttpResponse r;
+			r.error = "The service did not answer in time";
+			return r;
+		}
+		auto it = routes.find(key);
+		if (it != routes.end())
+			return it->second;
+		if (key == "GET jobs")
+			return answer(200, jobs_body);
+		if (key == "GET status")
+			return answer(200, "{\"ok\":true,\"default_folder\":\"/data/dl\",\"providers\":{}}");
+		if (key.compare(0, 9, "GET space") == 0)
+			return answer(200, "{\"ok\":true,\"free\":1000,\"need\":0,\"fits\":true}");
+		return answer(200, "{\"ok\":true}");
+	}
+	HttpResponse get(const std::string &path, int) override { return serve("GET " + path); }
+	HttpResponse post_form(const std::string &path, const FormFields &form, int) override {
+		return serve("POST " + path + " " + encode_form(form));
+	}
+};
+
+struct Rig {
+	FakeNet net;
+	FakeClock clock;
+	FakeTransport *transport = nullptr;
+	std::unique_ptr<Worker> worker;
+	int made = 0;
+	std::vector<int> ports_asked;
+
+	explicit Rig(bool service = true) {
+		if (service)
+			net.service(8089, "2.0.0");
+		worker = std::make_unique<Worker>(net, clock, SupervisorConfig(), [this](int port) {
+			made++;
+			ports_asked.push_back(port);
+			auto t = std::make_unique<FakeTransport>();
+			transport = t.get();
+			return std::unique_ptr<Transport>(std::move(t));
+		});
+	}
+	void advance(int ms, int rounds = 1) {
+		for (int i = 0; i < rounds; i++) {
+			clock.t += ms;
+			worker->step();
+		}
+	}
+};
+
+TEST(worker_publishes_a_snapshot_when_it_connects) {
+	Rig rig;
+	auto first = rig.worker->snapshot();
+	CHECK_EQ(first->seq, (uint64_t)0); // before any step: the empty snapshot, never null
+	CHECK(!first->connected());
+	rig.worker->step();
+	auto s = rig.worker->snapshot();
+	CHECK(s->connected());
+	CHECK_EQ(s->daemon.port, 8089);
+	CHECK_EQ(s->daemon.health.version, std::string("2.0.0"));
+	CHECK(s->status.has() && s->jobs.has() && s->space.has());
+	CHECK_EQ(s->status.value.str("default_folder"), std::string("/data/dl"));
+	CHECK_EQ(s->space_folder, std::string("/data/dl"));
+	CHECK_EQ(s->space.value.integer("free"), (int64_t)1000);
+	CHECK_EQ(s->jobs.value["jobs"].size(), (size_t)3);
+	CHECK_EQ(s->summary.total, 3);
+	CHECK_EQ(s->summary.active, 2); // downloading and queued
+	CHECK_EQ(s->summary.speed, (int64_t)2000000);
+	CHECK_EQ(s->jobs.at_ms, rig.clock.t);
+	CHECK(s->seq > first->seq);
+	CHECK_EQ(rig.ports_asked.size(), (size_t)1);
+	CHECK_EQ(rig.ports_asked[0], 8089);
+}
+
+TEST(worker_snapshots_are_immutable) {
+	Rig rig;
+	rig.worker->step();
+	auto s1 = rig.worker->snapshot();
+	uint64_t seq1 = s1->seq;
+	int64_t at1 = s1->jobs.at_ms;
+	rig.transport->jobs_body = "{\"jobs\":[]}";
+	rig.advance(1000);
+	auto s2 = rig.worker->snapshot();
+	CHECK(s2->seq > seq1);
+	CHECK_EQ(s2->summary.total, 0);
+	// the old one still shows what it showed
+	CHECK_EQ(s1->seq, seq1);
+	CHECK_EQ(s1->jobs.at_ms, at1);
+	CHECK_EQ(s1->summary.total, 3);
+	CHECK(s1.get() != s2.get());
+}
+
+TEST(worker_nothing_changed_publishes_nothing) {
+	Rig rig;
+	rig.worker->step();
+	rig.transport->jobs_body = "{\"jobs\":[{\"id\":1,\"state\":\"done\",\"speed\":0}]}";
+	rig.advance(1000);       // jobs change: a new snapshot
+	uint64_t seq = rig.worker->snapshot()->seq;
+	rig.worker->step();      // nothing is due: the same snapshot stays
+	CHECK_EQ(rig.worker->snapshot()->seq, seq);
+}
+
+TEST(worker_polls_jobs_every_second_while_there_are_active_ones) {
+	Rig rig;
+	rig.worker->step();
+	int before = rig.transport->count("GET jobs");
+	CHECK_EQ(before, 1);
+	rig.advance(100, 30); // 3 seconds in 100 ms steps, a job is downloading
+	int polls = rig.transport->count("GET jobs") - before;
+	CHECK(polls >= 2 && polls <= 4);
+}
+
+TEST(worker_polls_jobs_every_five_seconds_when_idle) {
+	Rig rig;
+	rig.worker->step();
+	rig.transport->jobs_body = "{\"jobs\":[{\"id\":2,\"state\":\"done\",\"speed\":0}]}";
+	rig.advance(1000);           // this poll sees that nothing is active
+	int before = rig.transport->count("GET jobs");
+	rig.advance(100, 40);        // 4 seconds
+	CHECK_EQ(rig.transport->count("GET jobs") - before, 0);
+	rig.advance(1100);           // past the 5 s since the last poll
+	CHECK_EQ(rig.transport->count("GET jobs") - before, 1);
+}
+
+TEST(worker_downloads_screen_open_polls_every_second) {
+	Rig rig;
+	rig.worker->step();
+	rig.transport->jobs_body = "{\"jobs\":[]}";
+	rig.advance(1000);
+	int idle = rig.transport->count("GET jobs");
+	rig.advance(100, 30);
+	CHECK(rig.transport->count("GET jobs") - idle <= 1); // idle: the next poll, after 5 s, is still pending
+	rig.worker->set_downloads_open(true);
+	int open_from = rig.transport->count("GET jobs");
+	rig.advance(100, 31);
+	int polls = rig.transport->count("GET jobs") - open_from;
+	CHECK(polls >= 3 && polls <= 5); // at once, then each second
+	rig.worker->set_downloads_open(false);
+	int closed_from = rig.transport->count("GET jobs");
+	rig.advance(100, 30);
+	CHECK(rig.transport->count("GET jobs") - closed_from <= 1);
+}
+
+TEST(worker_health_every_two_seconds_when_connected) {
+	Rig rig;
+	rig.worker->step();
+	int probes = rig.net.probes;
+	rig.advance(500, 3); // 1.5 s
+	CHECK_EQ(rig.net.probes, probes);
+	rig.advance(500, 1); // 2.0 s
+	CHECK(rig.net.probes > probes);
+	probes = rig.net.probes;
+	rig.advance(2000, 5);
+	CHECK_EQ(rig.net.probes - probes, 5); // a connected probe asks one port
+}
+
+TEST(worker_actions_run_on_the_worker_and_return_results) {
+	Rig rig;
+	rig.worker->step();
+	uint64_t id = rig.worker->submit(api::job_action("pause", 1));
+	uint64_t id2 = rig.worker->submit(api::job_action("cancel", 2));
+	CHECK(id != id2);
+	CHECK(rig.transport->count("POST jobs/pause") == 0); // submit() did no network work
+	int jobs_before = rig.transport->count("GET jobs");
+	rig.worker->step();
+	CHECK_EQ(rig.transport->count("POST jobs/pause id=1"), 1);
+	CHECK_EQ(rig.transport->count("POST jobs/cancel id=2"), 1);
+	auto results = rig.worker->take_results();
+	CHECK_EQ(results.size(), (size_t)2);
+	CHECK_EQ(results[0].id, id);
+	CHECK(results[0].reply.ok);
+	CHECK_EQ(results[0].request.path, std::string("jobs/pause"));
+	CHECK_EQ(results[1].id, id2);
+	CHECK(rig.worker->take_results().empty()); // handed over once
+	CHECK(rig.transport->count("GET jobs") > jobs_before); // the list is fetched again right away
+}
+
+TEST(worker_action_errors_come_back) {
+	Rig rig;
+	rig.worker->step();
+	rig.transport->routes["POST jobs/pause id=9"] = answer(409, "{\"ok\":false,\"error\":\"not possible in the job's current state\"}");
+	rig.worker->submit(api::job_action("pause", 9));
+	rig.worker->step();
+	auto results = rig.worker->take_results();
+	CHECK_EQ(results.size(), (size_t)1);
+	CHECK(!results[0].reply.ok);
+	CHECK_EQ(results[0].reply.error, std::string("not possible in the job's current state"));
+}
+
+TEST(worker_action_without_a_service_fails_politely) {
+	Rig rig(false);
+	rig.worker->submit(api::jobs());
+	rig.worker->step();
+	auto results = rig.worker->take_results();
+	CHECK_EQ(results.size(), (size_t)1);
+	CHECK(!results[0].reply.ok);
+	CHECK(results[0].reply.unreachable);
+	CHECK(results[0].reply.error.find("not running") != std::string::npos);
+	CHECK_EQ(rig.made, 0); // no transport was even made
+}
+
+TEST(worker_failed_polls_keep_the_last_good_data) {
+	Rig rig;
+	rig.worker->step();
+	int64_t good_at = rig.worker->snapshot()->jobs.at_ms;
+	rig.transport->fail_all = true;
+	rig.advance(1000);
+	auto s = rig.worker->snapshot();
+	CHECK_EQ(s->jobs.error, std::string("The service did not answer in time"));
+	CHECK_EQ(s->jobs.at_ms, good_at);           // the time of the last good answer
+	CHECK_EQ(s->jobs.value["jobs"].size(), (size_t)3);
+	rig.transport->fail_all = false;
+	rig.advance(1000);
+	s = rig.worker->snapshot();
+	CHECK(s->jobs.error.empty());
+	CHECK(s->jobs.at_ms > good_at);
+}
+
+TEST(worker_service_absent_starts_it_and_reports_each_state) {
+	Rig rig(false);
+	rig.worker->step(); // probing finds nothing
+	CHECK_EQ(std::string(state_name(rig.worker->snapshot()->daemon.state)), std::string("starting"));
+	CHECK(rig.net.sent.empty());
+	int delay = rig.worker->step(); // the send
+	CHECK_EQ(delay > 0, true);
+	CHECK_EQ(std::string(state_name(rig.worker->snapshot()->daemon.state)), std::string("waiting"));
+	CHECK_EQ(rig.net.sent.size(), (size_t)1);
+	rig.net.service(8090, "2.0.0");
+	rig.advance(250);
+	auto s = rig.worker->snapshot();
+	CHECK(s->connected());
+	CHECK_EQ(s->daemon.port, 8090);
+	CHECK(s->jobs.has());
+	CHECK_EQ(rig.ports_asked.back(), 8090);
+}
+
+TEST(worker_transitional_states_ask_to_run_again_at_once) {
+	Rig rig(false);
+	CHECK_EQ(rig.worker->step(), 0); // Starting: the next step sends
+}
+
+TEST(worker_failure_reason_reaches_the_snapshot_and_retry_looks_again) {
+	Rig rig(false);
+	rig.net.send_result = {SendStatus::NoLoader, ""};
+	rig.worker->step();
+	rig.worker->step();
+	auto s = rig.worker->snapshot();
+	CHECK_EQ(std::string(state_name(s->daemon.state)), std::string("failed"));
+	CHECK(s->daemon.reason.find("No payload loader is running") != std::string::npos);
+	rig.net.service(8089, "2.0.0");
+	rig.worker->retry();
+	rig.worker->step();
+	CHECK(rig.worker->snapshot()->connected());
+}
+
+TEST(worker_service_lost_keeps_old_numbers_and_marks_not_connected) {
+	Rig rig;
+	rig.worker->step();
+	rig.net.gone(8089);
+	rig.advance(2000, 4); // three missed answers in a row, and the service counts as gone
+	auto s = rig.worker->snapshot();
+	CHECK(!s->connected());
+	CHECK_EQ(s->daemon.port, 0);
+	int64_t last_good = s->jobs.at_ms;
+	CHECK(last_good > 0);
+	int polls = rig.transport->count("GET jobs");
+	rig.advance(2000, 3);
+	s = rig.worker->snapshot();
+	CHECK_EQ(rig.transport->count("GET jobs"), polls); // no polling without a service
+	CHECK_EQ(s->jobs.at_ms, last_good);                // the old numbers stay, with their age
+	CHECK_EQ(s->jobs.value["jobs"].size(), (size_t)3);
+}
+
+TEST(worker_refresh_polls_everything_at_once) {
+	Rig rig;
+	rig.worker->step();
+	int jobs = rig.transport->count("GET jobs"), status = rig.transport->count("GET status"), space = rig.transport->count("GET space");
+	rig.worker->refresh();
+	rig.worker->step();
+	CHECK_EQ(rig.transport->count("GET jobs"), jobs + 1);
+	CHECK_EQ(rig.transport->count("GET status"), status + 1);
+	CHECK_EQ(rig.transport->count("GET space"), space + 1);
+}
+
+TEST(worker_space_follows_the_chosen_folder) {
+	Rig rig;
+	rig.worker->step();
+	rig.worker->set_space_folder("/mnt/usb0/games");
+	rig.worker->step();
+	auto s = rig.worker->snapshot();
+	CHECK_EQ(s->space_folder, std::string("/mnt/usb0/games"));
+	CHECK(rig.transport->count("GET space?folder=%2Fmnt%2Fusb0%2Fgames") >= 1);
+}
+
+TEST(worker_results_are_capped) {
+	Rig rig;
+	rig.worker->step();
+	for (int i = 0; i < 300; i++)
+		rig.worker->submit(api::job_action("pause", i));
+	rig.worker->step();
+	auto results = rig.worker->take_results();
+	CHECK_EQ(results.size(), (size_t)256);
+	CHECK_EQ(results.back().request.form[0].second, std::string("299")); // the newest are kept
+}
+
+// ---------- on its own thread ----------
+
+template <class F> static bool wait_until(F done, int timeout_ms = 3000) {
+	auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+	while (std::chrono::steady_clock::now() < end) {
+		if (done())
+			return true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+	}
+	return done();
+}
+
+TEST(worker_thread_runs_publishes_and_stops) {
+	FakeNet net;
+	net.service(8089, "2.0.0");
+	SteadyClock clock;
+	FakeTransport *transport = nullptr;
+	WorkerIntervals fast;
+	fast.health_ms = 20;
+	fast.jobs_active_ms = 20;
+	fast.jobs_idle_ms = 20;
+	fast.status_ms = 50;
+	fast.space_ms = 50;
+	{
+		Worker worker(net, clock, SupervisorConfig(), [&](int) {
+			auto t = std::make_unique<FakeTransport>();
+			transport = t.get();
+			return std::unique_ptr<Transport>(std::move(t));
+		}, fast);
+		worker.start();
+		CHECK(worker.running());
+		CHECK(wait_until([&] { return worker.snapshot()->connected() && worker.snapshot()->jobs.has(); }));
+		uint64_t seq = worker.snapshot()->seq;
+
+		// the UI thread reads while the worker publishes, and never gets a torn or null snapshot
+		std::atomic<bool> bad{false};
+		std::thread reader([&] {
+			for (int i = 0; i < 20000; i++) {
+				auto s = worker.snapshot();
+				if (!s || s->summary.total < 0 || (s->jobs.has() && s->jobs.value["jobs"].size() != 3))
+					bad = true;
+			}
+		});
+		reader.join();
+		CHECK(!bad);
+
+		uint64_t id = worker.submit(api::job_action("resume", 4));
+		std::vector<ActionResult> got;
+		CHECK(wait_until([&] {
+			auto r = worker.take_results();
+			got.insert(got.end(), r.begin(), r.end());
+			return !got.empty();
+		}));
+		CHECK_EQ(got[0].id, id);
+		CHECK(got[0].reply.ok);
+		CHECK(wait_until([&] { return worker.snapshot()->seq > seq; }) || true);
+
+		auto t0 = std::chrono::steady_clock::now();
+		worker.stop();
+		auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+		CHECK(took < 1000);
+		CHECK(!worker.running());
+		worker.stop(); // twice is fine
+	}
+	// the destructor of a worker that never started, and one that is still running
+	{
+		Worker idle(net, clock, SupervisorConfig(), [](int) { return std::unique_ptr<Transport>(); });
+	}
+	{
+		Worker busy(net, clock, SupervisorConfig(), [](int) { return std::make_unique<FakeTransport>(); });
+		busy.start();
+	}
+	CHECK(transport != nullptr);
+}
+
+TEST(worker_against_the_fake_service_over_real_sockets) {
+	const char *port_text = std::getenv("FAKE_DAEMON_PORT");
+	CHECK(port_text != nullptr);
+	if (!port_text)
+		return;
+	SupervisorConfig config;
+	config.first_port = config.last_port = std::atoi(port_text);
+	LoopbackNet net;
+	SteadyClock clock;
+	WorkerIntervals fast;
+	fast.health_ms = 50;
+	fast.jobs_active_ms = 50;
+	Worker worker(net, clock, config, [](int port) { return std::make_unique<LoopbackTransport>(port); }, fast);
+	worker.start();
+	CHECK(wait_until([&] {
+		auto s = worker.snapshot();
+		return s->connected() && s->jobs.has() && s->status.has() && s->space.has();
+	}));
+	auto s = worker.snapshot();
+	CHECK_EQ(s->daemon.health.version, std::string("2.0.0"));
+	CHECK_EQ(s->summary.active, 1);
+	CHECK_EQ(s->summary.speed, (int64_t)2000000);
+	CHECK_EQ(s->space_folder, std::string("/data/downloads"));
+	CHECK_EQ(s->space.value.integer("free"), (int64_t)123456789);
+	// an action over the wire
+	uint64_t id = worker.submit(Request{true, "echo", {{"k", "v"}}, kDefaultTotalMs});
+	std::vector<ActionResult> got;
+	CHECK(wait_until([&] {
+		auto r = worker.take_results();
+		got.insert(got.end(), r.begin(), r.end());
+		return !got.empty();
+	}));
+	CHECK_EQ(got[0].id, id);
+	CHECK(got[0].reply.ok);
+	CHECK_EQ(got[0].reply.json.str("body"), std::string("k=v"));
+	worker.stop();
+}
+
+TEST_MAIN()

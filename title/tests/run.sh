@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Host tests for the title's GPU-free core (title/examples/debridmanager/core), built with the Mac's clang++.
+#
+#   bash title/tests/run.sh
+#
+# The HTTP and worker tests talk to fake_daemon.py on 127.0.0.1, so this needs local port binding: run it
+# outside the command sandbox. Builds go to title/build/host-tests/.
+#
+# Copyright (C) 2026 JohninNL
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -euo pipefail
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+title=$(dirname "$here")
+repo=$(dirname "$title")
+core="$title/examples/debridmanager/core"
+out="$title/build/host-tests"
+cxx=${CXX:-/usr/bin/clang++}
+[[ -x $cxx ]] || cxx=$(command -v clang++)
+mkdir -p "$out"
+
+flags=(-std=c++20 -Wall -Wextra -Wno-unused-parameter -g -O1 -I"$core" -I"$here" -DDM_APP_H="\"$repo/src/app.h\"")
+case "$(uname -s)" in Linux) flags+=(-pthread) ;; esac
+
+pids=()
+cleanup() { for p in "${pids[@]:-}"; do [[ -n $p ]] && kill "$p" 2>/dev/null || true; done; }
+trap cleanup EXIT
+
+# Fake services: the right one, an older one, another program, and one that accepts and never answers
+start_fake() { # name, args...
+    local name=$1; shift
+    python3 -I "$here/fake_daemon.py" "$@" >"$out/$name.port" 2>"$out/$name.err" &
+    pids+=($!)
+    for _ in $(seq 1 100); do
+        grep -q '^PORT ' "$out/$name.port" 2>/dev/null && break
+        sleep 0.05
+    done
+    grep '^PORT ' "$out/$name.port" | cut -d' ' -f2
+}
+export FAKE_DAEMON_PORT=$(start_fake dm)
+export FAKE_OLD_PORT=$(start_fake old --version 1.9.0)
+export FAKE_FOREIGN_PORT=$(start_fake foreign --app "Some Other Server")
+export FAKE_SILENT_PORT=$(start_fake silent --app silent)
+for v in FAKE_DAEMON_PORT FAKE_OLD_PORT FAKE_FOREIGN_PORT FAKE_SILENT_PORT; do
+    [[ -n ${!v} ]] || { echo "run.sh: fake_daemon.py did not start ($v)" >&2; exit 2; }
+done
+
+core_sources=("$core"/json.cpp "$core"/http.cpp "$core"/daemon.cpp "$core"/client.cpp "$core"/worker.cpp)
+status=0
+for t in "$here"/test_*.cpp; do
+    name=$(basename "$t" .cpp)
+    echo "== $name"
+    "$cxx" "${flags[@]}" "$t" "${core_sources[@]}" -o "$out/$name"
+    "$out/$name" || status=1
+done
+[[ $status -eq 0 ]] && echo "all host tests passed" || echo "HOST TESTS FAILED"
+exit $status

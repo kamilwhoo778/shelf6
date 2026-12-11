@@ -1,0 +1,181 @@
+#include "client.hpp"
+
+namespace dm {
+
+HttpResponse LoopbackTransport::get(const std::string &path, int total_ms) { return dm::get(port_, "/api/" + path, total_ms); }
+
+HttpResponse LoopbackTransport::post_form(const std::string &path, const FormFields &form, int total_ms) {
+	return dm::post_form(port_, "/api/" + path, form, total_ms);
+}
+
+namespace {
+
+// JavaScript's "truthy" for the one case that matters here: a message that is there
+bool has_text(const json::Value &v) { return v.is_string() && !v.as_string().empty(); }
+
+bool is_false(const json::Value &v) { return v.is_bool() && !v.as_bool(); }
+
+} // namespace
+
+Reply interpret(const HttpResponse &response) {
+	Reply r;
+	r.status = response.status;
+	if (!response.error.empty()) {
+		r.error = response.error;
+		r.unreachable = true;
+		return r;
+	}
+	json::ParseResult doc = json::parse(response.body);
+	if (doc.ok)
+		r.json = std::move(doc.value);
+	const json::Value &d = r.json;
+	bool http_ok = response.status >= 200 && response.status < 300;
+	if (http_ok && doc.ok && !d.is_null() && !is_false(d["ok"]) && !is_false(d["success"])) {
+		r.ok = true;
+		return r;
+	}
+	r.nospace = d["nospace"].as_bool();
+	if (d.is_object() && has_text(d["error"]) && is_false(d["ok"]))
+		r.error = d["error"].as_string();
+	else if (d.is_object() && has_text(d["detail"]))
+		r.error = d["detail"].as_string();
+	else if (d.is_object() && has_text(d["error"]))
+		r.error = d["error"].as_string();
+	else if (http_ok)
+		r.error = "The service sent an answer that could not be read";
+	else
+		r.error = "The service answered with an error (HTTP " + std::to_string(response.status) + ")";
+	return r;
+}
+
+Reply call(Transport &transport, const Request &request) {
+	HttpResponse response = request.post ? transport.post_form(request.path, request.form, request.total_ms)
+	                                     : transport.get(request.path, request.total_ms);
+	return interpret(response);
+}
+
+namespace api {
+
+namespace {
+
+Request get_request(std::string path, int total_ms = kDefaultTotalMs) {
+	Request r;
+	r.path = std::move(path);
+	r.total_ms = total_ms;
+	return r;
+}
+
+Request post_request(std::string path, FormFields form, int total_ms = kDefaultTotalMs) {
+	Request r;
+	r.post = true;
+	r.path = std::move(path);
+	r.form = std::move(form);
+	r.total_ms = total_ms;
+	return r;
+}
+
+void add(FormFields &form, const char *name, const std::string &value, bool always = false) {
+	if (always || !value.empty())
+		form.emplace_back(name, value);
+}
+
+std::string number(int64_t v) { return std::to_string(v); }
+
+void add_int(FormFields &form, const char *name, int value) {
+	if (value >= 0)
+		form.emplace_back(name, std::to_string(value));
+}
+
+} // namespace
+
+Request health() { return get_request("health"); }
+Request status() { return get_request("status", kLongTotalMs); } // the first call asks each provider who the user is
+
+Request update_check(bool fresh) { return get_request(fresh ? "update?fresh=1" : "update", kLongTotalMs); }
+Request update_install() { return post_request("update", {}, 5 * 60 * 1000); }
+
+Request list(const std::string &kind, int limit, int offset, bool fresh) {
+	return get_request("list?kind=" + encode_component(kind) + "&limit=" + number(limit) + "&offset=" + number(offset) +
+	                       (fresh ? "&fresh=1" : ""),
+	                   kLongTotalMs);
+}
+
+Request rd_torrents(int page, int limit) { return get_request("rd/torrents?limit=" + number(limit) + "&page=" + number(page), kLongTotalMs); }
+Request rd_downloads(int page, int limit) { return get_request("rd/downloads?limit=" + number(limit) + "&page=" + number(page), kLongTotalMs); }
+Request rd_info(const std::string &id) { return get_request("rd/info?id=" + encode_component(id), kLongTotalMs); }
+
+Request pm_folder(const std::string &id) { return get_request(id.empty() ? "pm/folder" : "pm/folder?id=" + encode_component(id), kLongTotalMs); }
+Request pm_transfers() { return get_request("pm/transfers", kLongTotalMs); }
+Request pm_search(const std::string &query) { return get_request("pm/search?q=" + encode_component(query), kLongTotalMs); }
+Request pm_unlock(const std::string &url) { return get_request("pm/unlock?url=" + encode_component(url), kLongTotalMs); }
+
+Request jobs() { return get_request("jobs"); }
+
+Request job_action(const std::string &action, int id) { return post_request("jobs/" + action, {{"id", number(id)}}); }
+
+Request job_password(int id, const std::string &password) { return post_request("jobs/password", {{"id", number(id)}, {"password", password}}); }
+
+Request job_move(int id, const std::string &folder) { return post_request("jobs/move", {{"id", number(id)}, {"folder", folder}}, 30000); }
+
+Request download(const DownloadSpec &spec) {
+	FormFields form;
+	add(form, "kind", spec.kind);
+	add(form, "id", spec.id);
+	add(form, "file_id", spec.file_id);
+	add(form, "folder", spec.folder, true);
+	add(form, "subdir", spec.subdir);
+	add(form, "name", spec.name);
+	add(form, "url", spec.url);
+	if (spec.size > 0)
+		form.emplace_back("size", number(spec.size));
+	return post_request("download", std::move(form), 10000);
+}
+
+Request install(const InstallSpec &spec) {
+	FormFields form;
+	add(form, "kind", spec.kind);
+	add(form, "url", spec.url);
+	add(form, "id", spec.id);
+	add(form, "file_id", spec.file_id);
+	add(form, "name", spec.name);
+	return post_request("install", std::move(form), kLongTotalMs);
+}
+
+Request stream(const std::string &kind, const std::string &url) { return post_request("stream", {{"kind", kind}, {"url", url}}, kLongTotalMs); }
+Request streams() { return get_request("streams"); }
+
+Request stream_remove(const std::string &id, bool force) {
+	FormFields form{{"id", id}};
+	if (force)
+		form.emplace_back("force", "1");
+	return post_request("stream/remove", std::move(form));
+}
+
+Request signin_status(const std::string &provider) { return get_request("signin?provider=" + encode_component(provider)); }
+Request signin_start(const std::string &provider) { return post_request("signin", {{"provider", provider}}, kLongTotalMs); }
+Request signin_cancel(const std::string &provider) { return post_request("signin/cancel", {{"provider", provider}}); }
+Request logout(const std::string &provider) { return post_request("logout", {{"provider", provider}}); }
+
+Request settings() { return get_request("settings"); }
+
+Request settings_change(const SettingsChange &change) {
+	FormFields form;
+	add(form, "folder", change.folder);
+	add_int(form, "unpack", change.unpack);
+	add_int(form, "delete", change.delete_archives);
+	add_int(form, "parallel", change.parallel);
+	add_int(form, "connections", change.connections);
+	add_int(form, "auto_remove_completed", change.auto_remove_completed);
+	add_int(form, "date_order", change.date_order);
+	return post_request("settings", std::move(form));
+}
+
+Request space(const std::string &folder, int64_t need, int64_t archive) {
+	return get_request("space?folder=" + encode_component(folder) + "&need=" + number(need) + "&archive=" + number(archive));
+}
+
+Request dirs(const std::string &path) { return get_request("dirs?path=" + encode_component(path), 10000); }
+Request mkdir(const std::string &path) { return post_request("mkdir", {{"path", path}}); }
+
+} // namespace api
+} // namespace dm

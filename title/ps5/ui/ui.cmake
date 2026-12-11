@@ -42,9 +42,19 @@ foreach(id IN LISTS PS5_SAMPLES)
 	list(APPEND ui_program_sources ${program_kit_sources})
 endforeach()
 
+# debrid-manager: the GPU-free core of the title (examples/<id>/core/*.cpp: JSON, the loopback HTTP
+# client, the service supervisor, the worker thread) is compiled as it stands, like the program's own kit
+# code, and linked into eboot.bin. It has no kit or Vulkan includes; title/tests/run.sh tests it on the host.
+set(ui_program_core_sources)
+foreach(id IN LISTS PS5_SAMPLES)
+	file(GLOB program_core_sources ${ROOT}/examples/${id}/core/*.cpp)
+	list(APPEND ui_program_core_sources ${program_core_sources})
+endforeach()
+
 target_sources(samples PRIVATE
 	${ui_kit_sources}
 	${ui_program_sources}
+	${ui_program_core_sources}
 	${CMAKE_CURRENT_LIST_DIR}/kit.cpp
 	${CMAKE_CURRENT_LIST_DIR}/start.cpp
 	${CMAKE_CURRENT_LIST_DIR}/samples_menu.cpp
