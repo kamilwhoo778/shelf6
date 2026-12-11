@@ -14,3 +14,4 @@ __pycache__/
 title/build/
 title/dist/
 title/.deps/
+title/ps5/sce_sys/pic*.dds

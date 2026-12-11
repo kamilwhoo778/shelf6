@@ -23,6 +23,14 @@ python3 ../PS5_VulkanTemplate/ps5/tools/new-title.py title --title-id PPSA97630 
   native tool from `PS5_NATIVE_TOOL`, and read the title's licence texts from this folder instead of a
   separate repository.
 
+## Home-screen art
+
+`art/` holds the source pictures: `home-monolith.png` (the app's tile, `sce_sys/icon0.png`),
+`home-backdrop.png` (4032x2268, the 3840x2160 `pic0`/`pic1`/`pic2.dds` backdrops) and `emblem.png`
+(the flat logo the in-app mark follows). `tools/make-home-art.py` makes the `sce_sys` files with
+`../ddsconv`'s BC7 encoder; `build-mac.sh` runs it when they are missing or older than the art. The
+DDS files are build outputs and are not committed.
+
 ## How it relates to `debrid-manager.elf`
 
 `debrid-manager.elf` (built from `src/` in the repository root) stays the resident background service:

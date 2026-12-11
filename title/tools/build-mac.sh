@@ -98,6 +98,13 @@ export PATH="$shims:$gnubin:$llvm/bin:$PATH"
 export TMPDIR="$title/build/tmp"
 
 cd "$title"
+# The home-screen pictures (sce_sys/icon0.png, pic0-2.dds) are made from art/ when missing or older than it
+for picture in ps5/sce_sys/icon0.png ps5/sce_sys/pic0.dds ps5/sce_sys/pic1.dds ps5/sce_sys/pic2.dds; do
+    if [[ ! -f $picture || art/home-monolith.png -nt $picture || art/home-backdrop.png -nt $picture ]]; then
+        python3 tools/make-home-art.py
+        break
+    fi
+done
 bash ps5/tools/setup-sdk.sh > /dev/null
 bash ps5/tools/build.sh
 echo "build-mac.sh: $title/dist/PPSA97630"
