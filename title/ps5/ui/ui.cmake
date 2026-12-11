@@ -51,10 +51,22 @@ foreach(id IN LISTS PS5_SAMPLES)
 	list(APPEND ui_program_core_sources ${program_core_sources})
 endforeach()
 
+# debrid-manager: the Mac preview (examples/<id>/preview/*.cpp: the scene registry, the scripted pad, the
+# PNG writer) exists only in the DM_PREVIEW build (title/tools/preview.sh), never in the console's
+set(ui_program_preview_sources)
+if(DM_PREVIEW)
+	foreach(id IN LISTS PS5_SAMPLES)
+		file(GLOB program_preview_sources ${ROOT}/examples/${id}/preview/*.cpp)
+		list(APPEND ui_program_preview_sources ${program_preview_sources})
+		target_include_directories(samples PRIVATE ${ROOT}/examples/${id}/preview)
+	endforeach()
+endif()
+
 target_sources(samples PRIVATE
 	${ui_kit_sources}
 	${ui_program_sources}
 	${ui_program_core_sources}
+	${ui_program_preview_sources}
 	${CMAKE_CURRENT_LIST_DIR}/kit.cpp
 	${CMAKE_CURRENT_LIST_DIR}/start.cpp
 	${CMAKE_CURRENT_LIST_DIR}/samples_menu.cpp

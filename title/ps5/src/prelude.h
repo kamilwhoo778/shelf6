@@ -64,3 +64,8 @@
 #if defined(PS5_UI)
 #include "kit.hpp"
 #endif
+
+// debrid-manager: the Mac preview's scenes and scripted pad (examples/<id>/preview/, DM_PREVIEW only)
+#if defined(DM_PREVIEW)
+#include "preview.hpp"
+#endif

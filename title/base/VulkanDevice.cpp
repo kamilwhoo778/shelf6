@@ -281,6 +281,15 @@ namespace vks
 		}
 #endif
 
+#if defined(DM_PREVIEW)
+		// debrid-manager: MoltenVK is a portability driver: its device must enable VK_KHR_portability_subset
+		// (spelled out, so the beta headers stay out of the build)
+		if (extensionSupported("VK_KHR_portability_subset"))
+		{
+			deviceExtensions.push_back("VK_KHR_portability_subset");
+		}
+#endif
+
 		if (deviceExtensions.size() > 0)
 		{
 			for (const char* enabledExtension : deviceExtensions)

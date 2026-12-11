@@ -14,6 +14,13 @@
 
 #include <sys/stat.h>
 
+#if defined(DM_PREVIEW)
+// debrid-manager: see examples/<id>/preview/preview.hpp
+namespace dm::preview {
+bool write_png(const char *path, const uint8_t *rgb, uint32_t width, uint32_t height);
+}
+#endif
+
 bool ps5TestRun = false;
 std::vector<Ps5Press> ps5Presses;
 float ps5Beat = 0.5f;
@@ -229,6 +236,17 @@ VkSemaphore VulkanExampleBase::ps5CaptureSwapchainImage(VkSemaphore renderComple
 	}
 	readback.destroy();
 
+#if defined(DM_PREVIEW)
+	// debrid-manager: the Mac preview writes the picture as an RGBA PNG, at DM_PREVIEW_OUT (examples/<id>/preview/png.cpp)
+	if (const char *out = getenv("DM_PREVIEW_OUT")) {
+		if (dm::preview::write_png(out, rgb.data(), outWidth, outHeight)) {
+			say("screenshot: %s", out);
+		} else {
+			say("screenshot: could not write %s", out);
+		}
+		return ps5CaptureComplete;
+	}
+#endif
 #if defined(PS5_HOST_REFERENCE)
 	// A reel (ps5/tools/record-reel.sh): every frame goes to the encoder
 	if (ps5Recording()) {

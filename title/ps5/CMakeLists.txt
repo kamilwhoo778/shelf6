@@ -23,6 +23,12 @@ set(PS5_VULKAN_DIR "${ROOT}/../../PS5_Vulkan" CACHE PATH "the PS5_Vulkan checkou
 # The host reference build: the same code on the PC's Vulkan driver, with a
 # headless surface, reading and writing in PS5_HOST_APP_ROOT (tools/host-reference.sh)
 option(PS5_HOST_REFERENCE "build for the PC, as a reference for the console's pictures" OFF)
+# debrid-manager: the Mac preview (title/tools/preview.sh): the host reference build on Apple Silicon, through
+# MoltenVK, with the scene registry and scripted pad of examples/<id>/preview/. Off for the console.
+option(DM_PREVIEW "build the macOS preview of the title's screens (needs PS5_HOST_REFERENCE)" OFF)
+if(DM_PREVIEW AND NOT PS5_HOST_REFERENCE)
+	message(FATAL_ERROR "DM_PREVIEW needs PS5_HOST_REFERENCE=ON (title/tools/preview.sh sets both)")
+endif()
 set(PS5_HOST_APP_ROOT "${CMAKE_BINARY_DIR}/app" CACHE PATH "the host reference build's title folder")
 
 # The samples: one SAMPLE(id, ...) line each in src/samples.cpp
@@ -71,6 +77,9 @@ if(PS5_HOST_REFERENCE)
 	set(platform_source src/platform_host.c)
 	set(app_root ${PS5_HOST_APP_ROOT})
 	set(surface_platform VK_USE_PLATFORM_HEADLESS_EXT PS5_HOST_REFERENCE "PS5_APP_ROOT=\"${PS5_HOST_APP_ROOT}\"")
+	if(DM_PREVIEW)
+		list(APPEND surface_platform DM_PREVIEW)
+	endif()
 else()
 	set(platform_source src/platform.c)
 	set(app_root /app0)
@@ -122,6 +131,9 @@ endif()
 if(PS5_HOST_REFERENCE)
 	add_executable(ps5-samples-host $<TARGET_OBJECTS:samples>)
 	target_link_libraries(ps5-samples-host PRIVATE dl pthread)
+	if(DM_PREVIEW)
+		target_link_libraries(ps5-samples-host PRIVATE z)
+	endif()
 	return()
 endif()
 

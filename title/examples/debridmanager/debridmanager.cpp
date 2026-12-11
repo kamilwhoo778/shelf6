@@ -18,7 +18,12 @@
 // The design on screen: this title's own, in kit/screen.cpp
 std::unique_ptr<hui::app::Concept> makeScreen(hui::app::Context &context)
 {
+#if defined(DM_PREVIEW)
+	// debrid-manager: the Mac preview draws the scene DM_PREVIEW_SCENE names (preview/scenes.cpp)
+	return dm::preview::chosen_scene().make(context, dm::preview::environment());
+#else
 	return ps5ui::make_screen(context);
+#endif
 }
 
 class VulkanExample : public ps5ui::KitExample
@@ -50,7 +55,15 @@ public:
 	void prepare() override
 	{
 		VulkanExampleBase::prepare();
+#if defined(DM_PREVIEW)
+		// debrid-manager: no sound on the Mac, and no music decoded for nothing
+		ps5ui::Kit::Options options;
+		options.sound = false;
+		options.music = false;
+		prepareKit(options);
+#else
 		prepareKit();
+#endif
 		context = std::make_unique<hui::app::Context>(hui::app::Context{ kit.fonts, kit.catalog, telemetry, choices });
 		screen = makeScreen(*context);
 		screen->enter();
@@ -103,6 +116,10 @@ public:
 		if (ps5.frameBudget) {
 			input = hui::InputFrame{};
 			input.connected = true;
+#if defined(DM_PREVIEW)
+			// debrid-manager: DM_PREVIEW_INPUT's scripted presses (preview/script.cpp)
+			input = dm::preview::input_at(ps5.framesDrawn);
+#endif
 		}
 		holdOptions(dt);
 		updateTelemetry();
