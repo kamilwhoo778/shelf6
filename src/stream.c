@@ -310,14 +310,12 @@ int stream_create(const char *kind, const char *link, const char *name_hint, sbu
     pthread_mutex_unlock(&g_lock);
 
     if (token_out) snprintf(token_out, 33, "%s", token);
-    char ename[800], ip[64];
+    char ename[800];
     url_encode(name, ename, sizeof ename);
-    plat_local_ip(ip, sizeof ip);
     int port = server_port();
     sb_printf(out, "{\"ok\":true,\"token\":\"%s\",\"size\":%lld,\"name\":", token, (long long)size);
     sb_json_str(out, name);
-    sb_printf(out, ",\"url\":\"http://127.0.0.1:%d/stream/%s/%s\",\"lan_url\":\"http://%s:%d/stream/%s/%s\"}", port,
-              token, ename, ip, port, token, ename);
+    sb_printf(out, ",\"url\":\"http://127.0.0.1:%d/stream/%s/%s\"}", port, token, ename);
     plat_log("stream %.8s: %s, %lld bytes", token, name, (long long)size);
     return 0;
 }

@@ -60,8 +60,8 @@ The server you get matters more than the setting. Premiumize was not measured.
   app asks for up to 2 MiB; the console grants 512 KiB.
 - Writes go through their own thread in blocks of up to 2 MiB, so a slow disk never holds up the network.
 - USB drives (usually exFAT) are written strictly in order, which exFAT needs to stay fast.
-- If you get much less, check the console's own link first: open `http://<console-ip>:8089/api/speedtest?mb=200`
-  on a wired PC.
+- If you get much less, check the console's own link first. The service listens on `127.0.0.1` only, so run it with
+  `DEBRID_LISTEN_ANY=1` (host debugging only), then open `http://<console-ip>:8089/api/speedtest?mb=200` on a wired PC.
 
 ## Stream Install: install a `.pkg` while it downloads
 
@@ -92,10 +92,23 @@ game takes space.
 <folder>/<name>.part(.state)             a download in progress and its segment table
 ```
 
+## Home-screen tile
+
+The service no longer creates the web-wrapper home-screen tile (`DBMG00001`) that opened the page in the browser:
+the full-screen title replaces it. A tile left by an earlier version is not touched or removed; it can be deleted
+from the home screen.
+
+## Health and title presence
+
+`GET /api/health` answers from memory only (no provider, no disk): `ok`, `app`, `version`, `protocol` (`DM_PROTOCOL`),
+`pid`, `port`, `mode`, `uptime_s` and `title_seen_ms_ago`. Any request that carries `X-Debrid-Manager-Title: <version>`
+updates the time the title was last seen; `title_seen_ms_ago` is -1 when none ever arrived, and the service treats the
+title as running when the last one is under 5 seconds old.
+
 ## Security notes
 
-- The page has no password: anyone on your network can use it while the server runs (but cannot read a key).
-  Stop the server when you don't need it, and don't expose port 8089 to the internet.
+- The service listens on `127.0.0.1` only (`DEBRID_LISTEN_ANY=1` opens it to the network, for debugging the host
+  build): only programs on the console can reach it. It has no password, and no key is ever sent out.
 - Changes need an `X-Debrid-Manager` request header, so a web page on another site cannot drive the server from your
   browser.
 - The QR code of a sign-in only ever shows the service's own sign-in page, never an address that carries the
@@ -137,8 +150,7 @@ lists and paging, the folder browser, single and multi-connection downloads, res
 restart, readable errors, partial files kept when a server misbehaves, in-order USB writes, the log (no secrets in
 it), cancel and checksums.
 
-The device code sign-ins and the rest mode handling were verified against that mock and on the PC build; the
-home-screen app's files are checked there too, but its registration with the console is not. The
+The device code sign-ins and the rest mode handling were verified against that mock and on the PC build. The
 download speeds above were measured on a console.
 
 ```
@@ -157,7 +169,6 @@ src/writer.c     disk writer thread
 src/platform.c   PS5 payload / PC differences (paths, notifications, the console's address)
 src/update.c     update check
 web/             the page: plain HTML, CSS and JavaScript, no external resources; qrcodegen.js draws the QR code
-src/tile.c       installs the home-screen app that opens the page
 src/extract.c    unpacks downloaded archives (zip: the SDK's libarchive, or src/aeszip.c for AES; rar: src/rar.cpp with UnRAR)
 third_party/unrar  UnRAR source from RARLAB, unmodified; its licence is third_party/unrar/license.txt
 ```

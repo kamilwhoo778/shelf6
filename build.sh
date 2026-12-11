@@ -139,7 +139,7 @@ build_payload() {
     PATH=$ppath PS5_PAYLOAD_SDK=$sdk "$sdk/bin/prospero-clang++" "${objs[@]}" "$out/obj-ps5/rar.o" \
         "$out/unrar-ps5/libunrar.a" -L"$hb/lib" -larchive -lcurl -lpsl -lssl -lcrypto -llzma -lzstd -lbz2 -lz \
         -liconv -lpthread \
-        -Wl,--no-as-needed -lSceNetCtl -lSceUserService -lSceSystemService -lSceAppInstUtil -Wl,--as-needed \
+        -Wl,--no-as-needed -lSceNetCtl -lSceUserService -lSceSystemService -Wl,--as-needed \
         -o "$out/debrid-manager.elf"
     PATH=$ppath "$sdk/bin/llvm-strip" --strip-debug "$out/debrid-manager.elf" 2>/dev/null || true
     echo "payload: $out/debrid-manager.elf ($(wc -c < "$out/debrid-manager.elf" | tr -d ' ') bytes)"

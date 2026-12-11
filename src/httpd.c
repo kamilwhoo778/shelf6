@@ -10,6 +10,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -126,6 +127,7 @@ static void handle(int fd) {
         char *h = line + 2;
         if (!strncasecmp(h, "Content-Length:", 15)) clen = strtoul(h + 15, NULL, 10);
         // The old name is accepted too: a page left open across the update still sends it.
+        else if (!strncasecmp(h, "X-Debrid-Manager-Title:", 23)) title_seen_note();
         else if (!strncasecmp(h, "X-Debrid-Manager:", 17) || !strncasecmp(h, "X-TorBox-PS5:", 13)) req.has_app_header = 1;
         else if (!strncasecmp(h, "Range:", 6)) {
             const char *v = h + 6;
@@ -209,6 +211,24 @@ void httpd_init_signals(void) {
     catch_signal(SIGCONT, on_resume);
 }
 
+static _Atomic int64_t g_title_seen_ms; // plat_now_ms() of the latest request from the title, 0 = never
+
+void title_seen_note(void) {
+    atomic_store(&g_title_seen_ms, plat_now_ms() + 1); // +1 keeps 0 free to mean "never"
+}
+
+int64_t title_seen_ms_ago(void) {
+    int64_t t = atomic_load(&g_title_seen_ms);
+    if (!t) return -1;
+    int64_t ago = plat_now_ms() + 1 - t;
+    return ago < 0 ? 0 : ago;
+}
+
+int title_running(void) {
+    int64_t ago = title_seen_ms_ago();
+    return ago >= 0 && ago <= 5000;
+}
+
 int httpd_listen(int port) {
     signal(SIGPIPE, SIG_IGN); // a browser that hangs up mid-answer must not end the process
     int s = socket(AF_INET, SOCK_STREAM, 0);
@@ -221,7 +241,10 @@ int httpd_listen(int port) {
     struct sockaddr_in a = {0};
     a.sin_family = AF_INET;
     a.sin_port = htons((unsigned short)port);
-    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    // Only the title on this console talks to the service. DEBRID_LISTEN_ANY=1 opens it to the network, for debugging
+    // the host build from another machine.
+    const char *any = getenv("DEBRID_LISTEN_ANY");
+    a.sin_addr.s_addr = htonl(any && !strcmp(any, "1") ? INADDR_ANY : INADDR_LOOPBACK);
     if (bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 32)) {
         plat_log("cannot listen on port %d: %s", port, strerror(errno));
         close(s);
@@ -250,9 +273,8 @@ int httpd_run(int listen_fd) {
     // Rest mode: the process keeps running, but the system closes the listening socket (without an error) and
     // the network goes away until the console wakes. Two signs of a wake-up, either one is enough: SIGCONT, and
     // the console's address having changed (it disappears into rest mode and comes back on waking).
-    char addr[INET_ADDRSTRLEN] = "", shown[INET_ADDRSTRLEN] = "";
+    char addr[INET_ADDRSTRLEN] = "";
     plat_local_ipv4(addr, sizeof addr);
-    memcpy(shown, addr, sizeof shown);
     int64_t reopen_ms = 0, last_check_ms = 0; // reopen_ms: when to open the socket again, 0 = not planned yet
     int failures = 0;                         // accept() calls in a row that gave nothing
     while (!g_stop) {
@@ -330,10 +352,7 @@ int httpd_run(int listen_fd) {
             else if (now >= reopen_ms) {
                 s = httpd_listen(g_port);
                 reopen_ms = s >= 0 ? 0 : now + 10000;
-                if (s >= 0 && strcmp(shown, addr) != 0) { // a new address: say where the page is now
-                    plat_notify(APP_NAME " is still running: http://%s:%d", addr, g_port);
-                    memcpy(shown, addr, sizeof shown);
-                }
+                if (s >= 0) plat_log("listening again on port %d", g_port);
             }
         }
     }

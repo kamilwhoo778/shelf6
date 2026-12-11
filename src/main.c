@@ -122,6 +122,7 @@ static int take_lock(void) {
 
 int debrid_main(void) {
     plat_init();
+    api_init();
     tb_init();
     rd_init();
     pm_init();
@@ -159,10 +160,7 @@ int debrid_main(void) {
     }
     stream_init();
     dl_init(3);
-    char ip[64];
-    plat_local_ip(ip, sizeof ip);
-    plat_notify(APP_NAME ": open http://%s:%d in a browser", ip, port);
-    tile_install(port); // the app on the home screen, pointing at the port in use
+    plat_notify(APP_NAME ": running");
     httpd_run(lfd);
     dl_shutdown();
     plat_notify(APP_NAME ": server stopped");

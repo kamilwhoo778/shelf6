@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <unistd.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 
@@ -52,6 +53,22 @@ static int req_provider(http_req *r) {
     if (!form_get(r->query, "provider", id, sizeof id) && !(r->body && form_get(r->body, "provider", id, sizeof id)))
         return -1;
     return prov_find(id);
+}
+
+static int64_t g_started_ms;
+
+void api_init(void) { g_started_ms = plat_now_ms(); }
+
+// Answers from memory only (no provider, no disk): the title polls this to find the service and to see its version.
+static void route_health(http_req *r) {
+    sbuf b;
+    sb_init(&b);
+    sb_printf(&b, "{\"ok\":true,\"app\":\"" APP_NAME "\",\"version\":\"%s\",\"protocol\":%d,\"pid\":%d,\"port\":%d,"
+                  "\"mode\":\"%s\",\"uptime_s\":%lld,\"title_seen_ms_ago\":%lld}",
+              APP_VERSION, DM_PROTOCOL, (int)getpid(), httpd_port(), plat_mode(),
+              (long long)((plat_now_ms() - g_started_ms) / 1000), (long long)title_seen_ms_ago());
+    http_send_json(r->fd, 200, &b);
+    sb_free(&b);
 }
 
 static void route_status(http_req *r) {
@@ -623,7 +640,7 @@ static void route_sha256(http_req *r) {
     sb_free(&b);
 }
 
-// LAN speed test: streams N MiB of zeros, so a browser on the network can see what the console's link carries.
+// Speed test: streams N MiB of zeros, to see what the link carries (loopback only, unless DEBRID_LISTEN_ANY=1).
 static void route_speedtest(http_req *r) {
     char mb[16];
     form_get(r->query, "mb", mb, sizeof mb);
@@ -666,7 +683,8 @@ void api_handle(http_req *r) {
         json_err(r->fd, 403, "missing X-Debrid-Manager header");
         return;
     }
-    if (get && !strcmp(p, "status")) route_status(r);
+    if (get && !strcmp(p, "health")) route_health(r);
+    else if (get && !strcmp(p, "status")) route_status(r);
     else if (get && !strcmp(p, "list")) route_list(r);
     else if (get && !strncmp(p, "rd/", 3)) route_rd(r, p + 3);
     else if (get && !strncmp(p, "pm/", 3)) route_pm(r, p + 3);

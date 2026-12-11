@@ -3,8 +3,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define APP_NAME "Debrid Manager" // shown in the page, the notifications and the home-screen tile
-#define APP_VERSION "1.8.0"
+#define APP_NAME "Debrid Manager" // shown in the title, the page and the notifications
+#define APP_VERSION "2.0.0"
+#define DM_PROTOCOL 1 // the version of the loopback API the title and this service agree on
 #define APP_TITLE_ID "PPSA97630"
 #define APP_REPO "JohninNLD/debrid-manager-ps5" // GitHub repository whose releases the update check reads
 #define APP_PORT 8089
@@ -249,11 +250,14 @@ typedef struct {
     int has_app_header; // X-Debrid-Manager present (refuses cross-site form posts)
     char range[128];    // the Range header's value, "" if none
 } http_req;
-int httpd_listen(int port); // binds and listens: the socket, or -1 if the port is taken
-int httpd_port(void);       // the port the page is served on
-
-// ---- home-screen app (tile.c) ----
-void tile_install(int port); // installs or updates the app that opens http://127.0.0.1:port on the TV
+int httpd_listen(int port); // binds and listens on 127.0.0.1 (all addresses only with DEBRID_LISTEN_ANY=1): the socket, or -1 if the port is taken
+int httpd_port(void);       // the port served on
+// The title (the full-screen front end) sends "X-Debrid-Manager-Title: <version>" with every request; the time of the
+// latest one is kept so the service knows whether the title is open.
+void title_seen_note(void);       // a request carrying the title header arrived (any thread)
+int64_t title_seen_ms_ago(void);  // milliseconds since the last one, -1 if none ever arrived
+int title_running(void);          // 1 if one arrived within the last 5 seconds
+void api_init(void);              // records the start time that /api/health reports as uptime
 int httpd_run(int listen_fd); // serves until httpd_stop() is called or the process is asked to stop (SIGTERM)
 void httpd_stop(void);
 void httpd_init_signals(void); // from start-up: SIGTERM/SIGINT stop, SIGCONT marks a resume

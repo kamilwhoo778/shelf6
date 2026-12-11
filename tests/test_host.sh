@@ -2,7 +2,7 @@
 # End-to-end test of the host build against tests/mock_torbox.py: signing in with a device code to each service,
 # lists, folder picker, downloads (multi-connection, single connection without Range, broken connections,
 # pause/resume, cancel, restart resume), Real-Debrid (token renewal, unrestricted links), Premiumize (the cloud,
-# transfers, direct links) and the update check.
+# transfers, direct links), the update check, the health endpoint and the title header.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 bin=$here/build/host/debrid-manager
@@ -65,6 +65,23 @@ check "QR code library served" bash -c "curl -s $base/qrcodegen.js | grep -q 'Qr
 check "three services, Premiumize instead of AllDebrid" bash -c "curl -s $base/ | grep -q 'data-provider=\"premiumize\"' && ! curl -s $base/ | grep -qi alldebrid"
 check "not logged in at start" bash -c "[[ \$(curl -s $base/api/status | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"providers\"][\"torbox\"][\"logged_in\"])') == False ]]"
 check "POST without app header refused" bash -c "[[ \$(curl -s -o /dev/null -w '%{http_code}' -d provider=torbox $base/api/signin) == 403 ]]"
+check "health: identity, protocol, pid and port" bash -c "curl -s $base/api/health | python3 -I -c 'import json,sys; d=json.load(sys.stdin); assert d[\"ok\"] is True and d[\"app\"]==\"Debrid Manager\" and d[\"version\"]==\"2.0.0\" and d[\"protocol\"]==1 and d[\"pid\"]==$app_pid and d[\"port\"]==$port and d[\"mode\"]==\"host\" and d[\"uptime_s\"]>=0'"
+check "health: answers within 50 ms" bash -c "[[ \$(curl -s -o /dev/null -w '%{time_total}' $base/api/health | python3 -I -c 'import sys; print(float(sys.stdin.read()) < 0.05)') == True ]]"
+check "health: no title seen yet" bash -c "[[ \$(curl -s $base/api/health | jq_ 'd[\"title_seen_ms_ago\"]') == -1 ]]"
+curl -s -H 'X-Debrid-Manager-Title: 2.0.0' "$base/api/health" > /dev/null
+check "health: a request with the title header is noted" bash -c "[[ \$(curl -s $base/api/health | jq_ '0 <= d[\"title_seen_ms_ago\"] < 2000') == True ]]"
+sleep 1
+check "health: the title's age grows" bash -c "[[ \$(curl -s $base/api/health | jq_ '900 <= d[\"title_seen_ms_ago\"] < 3000') == True ]]"
+check "health: the plain app header is not the title header" bash -c "curl -s -H 'X-Debrid-Manager: 1' $base/api/health > /dev/null; [[ \$(curl -s $base/api/health | jq_ 'd[\"title_seen_ms_ago\"] >= 900') == True ]]"
+lan_ip=$(python3 -I -c 'import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+try:
+    s.connect(("192.0.2.1", 9)); print(s.getsockname()[0])
+except OSError:
+    pass' 2>/dev/null || true)
+if [[ -n $lan_ip && $lan_ip != 127.* ]]; then
+    check "loopback only: refused on the network address $lan_ip" bash -c "! curl -s -m 2 -o /dev/null http://$lan_ip:$port/api/health"
+else echo "skip loopback-only check: no non-loopback address"; fi
 check "no key login any more" bash -c "[[ \$(post login -d provider=torbox --data-urlencode key=test-key-0000 -o /dev/null -w '%{http_code}') == 404 ]]"
 check "unknown provider refused" bash -c "[[ \$(post signin -d provider=nope -o /dev/null -w '%{http_code}') == 400 ]]"
 
@@ -367,6 +384,7 @@ check "PM: token and direct links not in logs" bash -c "! grep -rqE 'pm-test-tok
 r=$(post stream -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((80 * 1048576))?drop=3000000")
 surl=$(jq_ 'd.get("url", "")' <<<"$r")
 check "stream: created with size" bash -c "python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert d[\"ok\"] and d[\"size\"]==80*1048576 and \"/stream/\" in d[\"url\"]' '$r'"
+check "stream: no lan_url" bash -c "! grep -q lan_url <<<'$r'"
 check "stream: HEAD gives size and ranges" bash -c "curl -s -I '$surl' | tr -d '\r' | grep -q 'Content-Length: $((80 * 1048576))' && curl -s -I '$surl' | grep -qi 'accept-ranges: bytes'"
 check "stream: unknown token refused" bash -c "[[ \$(curl -s -o /dev/null -w '%{http_code}' $base/stream/0123456789abcdef0123456789abcdef/x.pkg) == 404 ]]"
 stream_read() { # url: the installer's pattern (header, tail, then 18 MiB ranges two at a time) must give exact bytes
@@ -688,18 +706,16 @@ post jobs/cancel -d id="$(get jobs | jq_ "[j['id'] for j in d['jobs'] if 'keep.b
 
 # Another program holds the port: the server takes the next one and says which.
 busy=18950
-python3 -I -c 'import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0",'$busy')); s.listen(); time.sleep(60)' &
+python3 -I -c 'import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1",'$busy')); s.listen(); time.sleep(60)' &
 holder=$!
 pids+=($holder)
 sleep 0.5
-env "${app_env[@]}" TORBOX_APP_DIR="$work/busy-data" DEBRID_TILE_ROOT="$work/user-app" TORBOX_PORT=$busy "$bin" >> "$work/app-busy.log" 2>&1 &
+env "${app_env[@]}" TORBOX_APP_DIR="$work/busy-data" TORBOX_PORT=$busy "$bin" >> "$work/app-busy.log" 2>&1 &
 busy_pid=$!
 pids+=($busy_pid)
 for _ in $(seq 50); do curl -s -m 1 "http://127.0.0.1:$((busy + 1))/api/status" > /dev/null && break; sleep 0.1; done
 check "a busy port: the next one is used and reported" bash -c "curl -s -m 2 http://127.0.0.1:$((busy + 1))/api/status | grep '\"app\":\"Debrid Manager\"' | grep -q '\"port\":$((busy + 1))'"
-tile=$work/user-app/DBMG00001/sce_sys
-check "the home-screen app opens the port in use" grep -q "\"deeplinkUri\": \"http://127.0.0.1:$((busy + 1))/\"" "$tile/param.json"
-check "the home-screen app has its icon" cmp -s "$tile/icon0.png" "$here/web/icon0.png"
+check "no home-screen tile is created any more" bash -c "! grep -qi 'tile\|installer:' $work/app-busy.log"
 kill $busy_pid $holder; wait $busy_pid $holder 2>/dev/null || true
 
 # Cancel deletes the partial file.
