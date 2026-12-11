@@ -9,3 +9,8 @@ __pycache__/
 .env
 .deps/
 .superpowers/
+
+# Native title (title/): build outputs and the SDK fork install the template makes.
+title/build/
+title/dist/
+title/.deps/
