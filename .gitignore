@@ -7,3 +7,5 @@ __pycache__/
 
 # Local OAuth build configuration; may also contain credentials not used by this app.
 .env
+.deps/
+.superpowers/

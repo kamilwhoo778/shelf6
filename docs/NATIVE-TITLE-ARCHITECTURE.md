@@ -1,0 +1,85 @@
+# Native title and resident ELF: source investigation
+
+Status: architecture research only. No native title, installer, or runtime handoff is implemented here.
+
+## What exists today
+
+- `build.sh` builds `debrid-manager.elf`, a payload loaded through port 9021. `src/main.c` owns the HTTP service, download queue, stream installs, and process replacement. Its data is under `/data/debrid-manager` (`src/platform.c`).
+- `src/tile.c` creates the existing `DBMG00001` Media tile under `/user/app`. Its `deeplinkUri` opens the web UI. The tile does not start the ELF, and this is not a native full-screen title.
+- `src/app.h` already reserves `PPSA97630`, but the build produces no `PPSA97630/eboot.bin`, `sce_sys/param.json`, or title ZIP. A directory containing only the current ELF is not an installable native app.
+- The ELF currently contains the provider clients, sign-in, credentials, and link resolution as well as downloads. `src/dl.c` and `src/stream.c` ask providers for fresh direct links on retries and after a service restart. That behavior is needed while the UI is closed.
+
+## Evidence from neighboring projects
+
+- PS5VR's native app streams its bundled `/app0/ps5vr-helper.elf` and `ps5vr-ble.elf` to the loopback ELF loader on port 9021 (`../PS5VR/app/src/vr_system.c`, `../PS5VR/app/src/app_handy_ble.cpp`). It keeps the loader socket open until the helper answers. The helper is an independent server process. This supports a native title starting a separate payload, subject to the loader being available.
+- PS5VR's current BLE payload deliberately exits when its `hold` socket from the title closes (`../PS5VR/ble/main.c`). The earlier Bluetooth driver leak described by the user is consistent with process independence, but is not a safe lifecycle design for a downloader. The helper has no comparable title-close hold, illustrating that a payload can remain resident.
+- RecompStore's `RecompStore-Installer.elf` installs a ZIP containing a real title folder, defaulting to `/data/homebrew/PPSA92000`, then asks ShadowMountPlus on port 10101 to scan and checks whether the title is on the home screen (`../RecompStore/app/payload/installer/installer.cpp`). Its title has `eboot.bin` and `sce_sys/param.json`; its full-screen UI uses RADV/Vulkan with a `VK_KHR_display` surface and DualSense pad input (`../RecompStore/app/src/porpoise_vk.cpp`, `porpoise_pad.cpp`).
+- RecompStore's self-update is the reverse handoff: its title downloads and verifies an update, sends an installer ELF to port 9021, waits for `phase=waiting`, closes, and the installer waits for the title to leave before replacing files and reopening it (`../RecompStore/app/src/store_engine.cpp`, `../RecompStore/app/payload/installer/installer.cpp`). Its ZIP writer stages files and swaps `eboot.bin` last (`../RecompStore/app/src/store_zip.cpp`), but an interrupted multi-file swap is not fully atomic.
+
+## Proposed process layout
+
+```text
+PS5 home screen
+  PPSA97630 native title (eboot.bin, assets, provider UI/code)
+    on launch: check local daemon health/version
+    if absent: send bundled debrid-manager.elf to loader :9021
+    talk to daemon over loopback IPC; display full-screen native UI
+    on close: title exits; daemon and downloads continue
+
+debrid-manager.elf (independent resident process)
+  durable queue, transfers, extraction, Stream Install, state, logs
+  provider link refresh needed for retries while title is absent
+  title-package update coordinator
+
+/data/debrid-manager       durable state and credentials
+/data/homebrew/PPSA97630   versioned native title, installed via title ZIP
+```
+
+The title can use RecompStore's native rendering approach as a reference. Directly copying its GPL-3.0-or-later code requires a deliberate license decision; the source is not assumed to be a drop-in UI framework. The current web UI can remain a companion interface for phones, but it does not supply the requested native PS5 screen.
+
+The title should first query a small daemon health/protocol endpoint. If the daemon is absent, it sends its bundled ELF to port 9021 and waits for a verified health response. A successful socket send alone is not proof that the payload started. If the loader is unavailable, the title must show a clear startup error. The daemon should keep the existing single-instance lock and graceful replacement path. It must not tie its lifetime to a title-held socket, and closing the title should not signal daemon shutdown. A console reboot still requires loader autostart or another explicit launch mechanism.
+
+## Provider boundary that needs resolution
+
+The requested ownership is provider code in the PPSA and background tasks in the ELF. Today that is coupled: queue entries retain provider identifiers or hoster links, and the ELF calls `tb_request_link`, `rd_unrestrict`, `pm_unlock`, or `pm_file_link` when a link expires. `src/stream.c` does the same for Stream Install. Moving all provider code into `eboot.bin` would make unattended retries and resumed streams fail after the title closes.
+
+The compatible design is to package provider adapters **with the PPSA title**, while making their link-resolution capability callable by the resident ELF even when `eboot.bin` is not running. A versioned provider module loaded from the installed title is one candidate, but payload-side module loading and ABI compatibility are unverified. PS5_Vulkan has a module-loading diagnostic for a running title (`../PS5_Vulkan/src/diagnostics.cpp`); it does not prove that this payload can load a module from another title's package. A separately launched resolver process packaged in the title is another candidate; it would need its own lifetime/recovery rules while the original ELF remains the owner of the transfers. If neither mechanism is viable, compile the provider resolution subset into the ELF and keep provider UI, discovery, sign-in, and presentation in the PPSA; that is a compromise on literal code ownership. Pre-resolving one direct URL at enqueue time is insufficient because links expire and jobs resume after crashes/reboots.
+
+Keep the IPC contract narrow: health/protocol version, durable job creation and status, pause/cancel, resolved-link request/response, and update status. Never expose provider credentials through a LAN endpoint. Decide how credential access and Real-Debrid renewal work across the process boundary before migration. Preserve `/data/debrid-manager` and the queue format or provide a verified migration.
+
+## Recommended ownership
+
+Use the separately packaged resolver as the initial design. It builds on the independent-payload pattern already present in PS5VR and avoids making custom shared-module loading a prerequisite. This is a source-supported design recommendation, not a console-tested implementation.
+
+| Component | Distributed in | Owns | Lifetime |
+| --- | --- | --- | --- |
+| `eboot.bin` and native assets | PPSA97630 ZIP | Full-screen UI, provider browsing and account presentation | Ends when the title closes |
+| Provider resolver ELF | PPSA97630 ZIP | Provider requests, token renewal, fresh download links | Remains available while background jobs need it |
+| `debrid-manager.elf` | Independent payload release; compatible bootstrap copy in title | Queue, transfer scheduling, writes, extraction, installs, title updates | Independent of the native title |
+
+Provider-specific code can be shared at build time between the UI and resolver, or all provider requests can pass through the resolver. The latter gives one process ownership of credential renewal and avoids concurrent token-file updates. Provider identifiers and job references remain durable in the downloader; resolved URLs are transient. A failed resolver must leave jobs recoverable and waiting for resolution, rather than cancelling them or silently reusing expired links. The downloader remains the only process writing transfer state and partial files.
+
+This interprets “provider code sits in the PPSA” as package and release ownership: the resolver is shipped and updated with the native title. If the requirement instead means every provider instruction executes inside the foreground title process, unattended link refresh after that process exits cannot be satisfied. That distinction must remain explicit in implementation.
+
+Store the resolver's runtime generation in durable application storage before use, so it does not depend on the title's `/app0` mount surviving title closure. Keep each active generation until its process exits. When installing a new title package, stage its resolver as a new generation, verify compatibility, and switch subsequent requests only after it reports ready. Existing transfers stay owned by the downloader throughout. A provider update may require renewed account consent; report that state instead of claiming every update is transparent.
+
+## ELF-driven PPSA updates
+
+The resident ELF can download a versioned `PPSA97630.zip`, validate its expected title ID, file list, sizes, checksum/signature, and minimum daemon protocol, then stage it outside the live title directory. It should defer replacement while PPSA97630 is running, install the staged title after the process has exited, verify installed bytes and executable modes, ask ShadowMountPlus to rescan, and check that the title is registered. On failure it should retain a usable previous title or a rollback package and report the failed step. Do not copy RecompStore's multi-file swap as though it were atomic.
+
+Separate the two release tracks: the ELF remains the independently updateable downloader; the title ZIP carries native UI, provider adapters and a compatible fallback ELF for first launch. A protocol/version handshake decides whether the running ELF and installed title can work together. The current Payload Manager updater (`src/update.c`) updates and relaunches only the catalog ELF, so it cannot be assumed to update the title. Published release assets and the app's embedded `release-notes.txt` would need a coordinated release contract.
+
+## Smallest useful console proof before UI migration
+
+1. Build a minimal `PPSA97630` native title with `eboot.bin`, `sce_sys/param.json`, icon and one screen. Install its ZIP to `/data/homebrew/PPSA97630`, request a ShadowMountPlus scan, and verify that the home-screen tile launches a full-screen native surface.
+2. From that title, send a bundled test ELF through loopback port 9021; verify its own heartbeat and process identity. Close the title through the PS5 UI and verify the ELF stays alive. Reopen the title and attach to the same ELF without restarting its work.
+3. Prove provider-link refresh while the title is closed, including a resumed download and Stream Install. This gates the provider boundary decision.
+4. Prove one title update with the title closed, checksum/readback and executable-mode checks, ShadowMountPlus registration, and rollback after a deliberately interrupted install. Test incompatible title/daemon protocol versions.
+
+These are proposed acceptance steps, not completed console results. No console interaction was done for this investigation.
+
+## Research completion and limits
+
+The requested exploration is covered by current source evidence: ELF-to-title installation and update coordination in RecompStore; title-to-ELF startup and explicit payload lifetime in PS5VR; native display and controller handling in RecompStore; and Debrid Manager's existing durable background queue and provider refresh dependencies. The proposed split keeps the downloader resident, places UI and provider implementation in the PPSA release, and gives the downloader responsibility for installing later PPSA releases.
+
+Writing files under `/data/homebrew` alone does not prove that the Games home screen has accepted them. That requires the homebrew mounting/registration service and console verification. Likewise, a native title permits a full-screen renderer but does not automatically supply Sony's private UI widgets: the app supplies its own interface, graphics and controller handling. Runtime survival after title closure, resolver recovery, title registration, and interrupted-update rollback remain acceptance gates for a future implementation. The research does not claim that migration is already built or installed.
