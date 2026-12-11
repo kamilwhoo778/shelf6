@@ -16,7 +16,8 @@ Replace the browser-in-a-window UI with a full-screen native PS5 title, `PPSA976
 4. **Title updates by the daemon.** The daemon can download the release asset `PPSA97630.zip`, verify it, stage it, and install it into `/data/homebrew/PPSA97630` only while the title is not running. It installs by directory rename (staged → live, live → previous), never by multi-file overwrite. It then asks ShadowMountPlus to rescan and can relaunch the title.
 5. **GPU stack.** The title is generated from `../PS5_VulkanTemplate` (`ps5/tools/new-title.py --ui`), vendored under `title/`, and built natively on Apple Silicon. RADV comes from `../PS5_Vulkan/.deps/native/radv-release`, the SDK fork from `../PS5_PayloadSDK`, the kit from the PS5_VKHomebrewUI git export, and the compiler runtime from `COMPILER_RT_ROOT`. Nothing heavy is copied into the repo except the scaffold itself.
 6. **Licence.** The UI kit, and therefore the built title, is GPL-3.0-or-later. `title/` carries the template's licence files and notices. The daemon ELF (which contains unrar) stays a separate program, shipped beside the title as an independent payload, never linked into it.
-7. **Versions.** App version `2.0.0` for both daemon and title (`APP_VERSION`), title `contentVersion` `02.000.000`, IPC protocol `1` (`DM_PROTOCOL`).
+7. **Native installation through ShadowMountPlus.** The daemon owns a loopback client for ShadowMountPlus's JSON API (`127.0.0.1:10101`, `docs/api.md` in `../ShadowMountPlus`). It may call only `version`, `packages`, `packages/icon`, `packages/install`, `packages/queue`, `sources/install`, `games/storage/status`, `games/storage/cancel`, `scan` and `manual/add`, and never a delete or uninstall endpoint. Finished downloads are classified through `packages`, and the title shows an Install section. Without ShadowMountPlus, PKGs fall back to the existing shsrv `pkg_install` path, and folders and images say they need ShadowMountPlus.
+8. **Versions.** App version `2.0.0` for both daemon and title (`APP_VERSION`), title `contentVersion` `02.000.000`, IPC protocol `1` (`DM_PROTOCOL`).
 
 ### Design: "Amber light in graphite"
 
@@ -44,7 +45,7 @@ Theme id `graphite_amber`, name "Graphite + Amber", surface style `glass` for pa
 Screen elements:
 
 - **Backdrop:** slow procedural graphite fog (the kit's `BackdropSpec`), with one soft amber light whose position eases toward the focused element's centre (about 0.6 s time constant). It is static when Reduce motion is on.
-- **Left rail:** provider and section icons with labels: TorBox, Real-Debrid, Premiumize, Downloads, Settings. The current item has an amber pill. Downloads shows an aggregate progress ring and an active-count badge. L1/R1 cycle sections anywhere.
+- **Left rail:** provider and section icons with labels: TorBox, Real-Debrid, Premiumize, Downloads, Install, Settings. The current item has an amber pill. Downloads shows an aggregate progress ring and an active-count badge. L1/R1 cycle sections anywhere.
 - **Status strip (top):** the section title, then the service state (connected / starting / not running), free space at the download folder, and active transfers with their combined speed.
 - **Hint bar (bottom, fixed):** the current context's controller actions with button glyphs (✕ select, ○ back, △ search, □ sort/options, OPTIONS menu).
 - **Entries:** a two-column card grid (one column when an entry needs width). The focused card lifts (scale 1.035, longer shadow, amber rim light) on a spring; its neighbours ease back slightly (scale 0.985, 8% dimmer) and return when focus leaves. Long names scroll horizontally only while focused, after a 0.8 s delay.
@@ -52,6 +53,7 @@ Screen elements:
 - **Downloads:** each job is a card with an amber filament progress bar. A shimmer moves along it at a speed tied to the transfer rate (static with Reduce motion). It shows speed, ETA and state, plus a 60 s speed sparkline for the focused job. Actions: pause/resume, cancel, retry, remove, password, move.
 - **Startup:** the 3D convergence mark (three amber strands that merge into one, lit and extruded, a lit, extruded 3D mesh rendered with Vulkan into the kit's frame; an SDF-lit 2.5D mark is only a fallback, and using it needs a stated reason in the report). The strands orbit while the service starts and converge when `/api/health` answers. Errors appear on the same screen in plain language.
 - **Sign-in:** the QR code and user code on a glass card with a slow amber scan line. On success, a short amber particle burst (kit confetti, amber palette only), the light bar turns amber, and a light rumble.
+- **Install:** a rail section between Downloads and Settings, with installable items (icon from ShadowMountPlus, title, base/patch/DLC, version, size, installed state), the install queue with live progress and cancel, and "Add to library" for game folders and images.
 - **Toasts:** completions, failures and update notices slide in at the top right, inside the safe area.
 - **Type:** the kit's display face for headings, semibold for labels, mono for sizes, speeds and codes. Minimum text height is 24 px on the 1080p canvas.
 
@@ -183,11 +185,39 @@ Title: Settings > Service and updates shows "Debrid Manager 2.x.y is available",
 
 Acceptance: host tests pass, payload builds, title builds, preview scene `settings-update-available`.
 
-### Task 10: Release integration and removal of the web UI
+### Task 10: Native installation (ShadowMountPlus)
+
+Daemon (C, `src/smp.c`, per Spec decision 7; read `../ShadowMountPlus/docs/api.md` and `docs/openapi.yaml` for exact request and response fields):
+
+1. A loopback client: POST JSON to `127.0.0.1:10101` (port overridable by `DEBRID_SMP_PORT` for tests), with one request per connection, a 4096-byte request body limit, and timeouts (1 s connect, 10 s total). Detection through `/api/v1/version` and its capabilities (`pkg_install`, `install_game_source`), cached 30 s.
+2. Classification: when a job finishes (after unpacking), list its output folder through `/api/v1/packages` (paged by `offset`/`truncated`) and store the installable entries on the job: path, source_type (pkg/folder/image), title_id, title_name, kind, version, size, installed/base_installed. Re-classify on request. Without ShadowMountPlus, classify `.pkg` files by extension only (kind unknown).
+3. API for the title, covering three parts: native PKG installs, destination-drive installs, and detection with art.
+   - `GET /api/installs`: ShadowMountPlus availability and capabilities; installable items across finished jobs; the queue from `packages/queue` `status`; and the current job from `games/storage/status`.
+   - `GET /api/installs/destinations`: drives from ShadowMountPlus `/api/v1/storage` (internal `/data`, `/mnt/usb0..7`, `/mnt/ext0..1`) with free and total space. Each has its `homebrew` folder as the install target (`/data/homebrew`, `/mnt/usbN/homebrew`, `/mnt/extN/homebrew`), created through `files/mkdir` when it is missing. The last chosen destination is saved as setting `install_destination` (default `/data/homebrew`).
+   - `POST /api/installs/add` takes a path and, for folders and images, a destination. A PKG goes to `packages/queue` add, then start when idle (native PKG install). A folder or image goes to `sources/install` with the chosen destination's `homebrew` folder; the daemon refuses when the measured source size exceeds the destination's free space.
+   - `POST /api/installs/cancel`.
+   - Art: `GET /api/installs/icon?path=` proxies `packages/icon` (icon0 for PKGs, and with `source_type=folder` for game folders; 4 MiB cap). `GET /api/installs/art?path=&kind=pic0|pic1` serves a game folder's `sce_sys/pic0.png` or `pic1.png` (falling back to `.dds` only if the kit can decode it, otherwise 404), read by the daemon directly, 16 MiB cap.
+   - Every path must belong to a finished job's output (no arbitrary paths from the client).
+4. Fallback: without ShadowMountPlus `pkg_install`, `installs/add` for a PKG uses the existing shsrv path in `stream.c` with the local file. Folders and images return the plain-language error "Installing game folders and images needs ShadowMountPlus".
+5. Setting `auto_install` (default off): after classification, add installable PKGs to the queue (base before patch before DLC is ShadowMountPlus's job), with the UI closed too.
+6. Host tests: `tests/mock_smp.py` that implements the used endpoints, covering classification, queue add/start, folder install, status passthrough, cancel, the path allow-list rejection, the fallback without ShadowMountPlus, and auto-install.
+
+Title:
+
+7. The Install rail section (Spec Design):
+   - A grid of detected installable items with their icon0 art (fetched through the daemon, decoded with the kit's image path, cached by path and revision), title, base/patch/DLC, version, size and installed state.
+   - A details panel with the game's pic0/pic1 as a dimmed full-bleed background behind a glass panel (text never sits directly on the art).
+   - Install (PKG) or Add to library (folder or image), with a destination-drive picker showing each drive's free space and the last choice preselected.
+   - The queue with progress and cancel, and a ShadowMountPlus missing/limited banner. Downloads' finished jobs show Install, and a "Ready to install" toast appears once per job. Settings > Downloads gains "Install automatically after download".
+8. Preview scenes: `install-ready`, `install-details-art`, `install-destination`, `install-progress`, `install-no-smp` (fixture icons and pic0 under `title/tests/fixtures/`).
+
+Acceptance: host tests pass, payload and title build, previews render.
+
+### Task 11: Release integration and removal of the web UI
 
 1. `build.sh`: a `title` target that builds the payload (cached-SDK default when `PS5_PAYLOAD_SDK` is unset and the cache exists), copies `build/debrid-manager.elf` and `release-notes.txt` into the title's assets, runs `title/tools/build-mac.sh`, and zips `title/dist/PPSA97630` into `build/PPSA97630.zip` with its `.sha256`. `all` includes `title` on macOS when the title inputs exist.
 2. Drop the phone/web UI: delete `web/` except the files the daemon still embeds (the CA bundle path is separate; check `tools/embed.py`). The `/` route answers with a one-line plain-text "Debrid Manager runs as an app on your PS5's home screen." Remove `tests/test_page.js` and its hook, and the web-only API that nothing calls any more (confirm with the title's client). Keep every API the title uses.
 3. Docs: README (install the title ZIP to `/data/homebrew/PPSA97630`, ShadowMountPlus, the payload is carried by the title), `docs/TECHNICAL.md` (process split, IPC, loopback, title updates), `docs/USER-GUIDE.md` and `docs/GETTING-STARTED.md` (controller flow instead of the browser), `docs/UI.md` (the native design system), and `docs/NATIVE-TITLE-ARCHITECTURE.md` status (what is implemented, what remains console acceptance).
-4. `release-notes.txt` for 2.0.0 per AGENTS.md (title line, plain bullets: full-screen PS5 app, controller navigation, sign-in with QR, downloads screen, the service starts by itself, title updates). Do not regenerate `payloads.json` or tag. That happens at release time from the exact release ELF.
+4. `release-notes.txt` for 2.0.0 per AGENTS.md (title line, plain bullets: full-screen PS5 app, controller navigation, sign-in with QR, downloads screen, installing downloaded games and packages, the service starts by itself, title updates). Do not regenerate `payloads.json` or tag. That happens at release time from the exact release ELF.
 
 Acceptance: `./build.sh host && bash tests/test_host.sh && bash tests/test_unpack.sh`, `bash title/tests/run.sh`, `./build.sh title` producing `build/PPSA97630.zip`, and every preview scene rendering.
