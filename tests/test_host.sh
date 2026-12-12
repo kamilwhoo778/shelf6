@@ -5,7 +5,7 @@
 # transfers, direct links), the update check, title updates (a swap, refusals, rollback, waiting for the title,
 # recovery after a crash), installing finished downloads through a stand-in for ShadowMountPlus (classification,
 # the queue, folders and images, guards, delete after install, auto-install, the allow-list, the fallback through
-# shsrv), the health endpoint, the title header, the one-line root and the release package (tools/package_title.py).
+# shsrv), the health endpoint, the title header, the 404 at / (no page) and the release package (tools/package_title.py).
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 bin=$here/build/host/debrid-manager
@@ -67,8 +67,8 @@ export -f pm_user
 tb_app_name() { curl -s "http://127.0.0.1:$mport/control/stats" | jq_ 'd["tb_app"]'; }
 export -f tb_app_name
 
-check "the root answers one line of plain text" bash -c "[[ \$(curl -s $base/) == \"Debrid Manager runs as an app on your PS5's home screen.\" && \$(curl -s $base/ | wc -l) -eq 1 && \$(curl -s -o /dev/null -w '%{content_type}' $base/) == 'text/plain; charset=utf-8' ]]"
-check "there is no web page any more" bash -c "for f in index.html app.js style.css qrcodegen.js favicon.svg release-notes.txt; do [[ \$(curl -s -o /dev/null -w '%{http_code}' $base/\$f) == 404 ]] || exit 1; done"
+check "there is no page: / answers 404" bash -c "[[ \$(curl -s -o $work/root.txt -w '%{http_code}' $base/) == 404 && \$(cat $work/root.txt) == 'not found' && \$(curl -s -o /dev/null -w '%{http_code}' -X POST $base/) == 404 ]]"
+check "no web file is served any more" bash -c "for f in index.html app.js style.css qrcodegen.js favicon.svg release-notes.txt; do [[ \$(curl -s -o /dev/null -w '%{http_code}' $base/\$f) == 404 ]] || exit 1; done"
 check "three services, Premiumize instead of AllDebrid" bash -c "[[ \$(curl -s $base/api/status | python3 -I -c 'import json,sys; print(sorted(json.load(sys.stdin)[\"providers\"]))') == \"['premiumize', 'realdebrid', 'torbox']\" ]]"
 check "not logged in at start" bash -c "[[ \$(curl -s $base/api/status | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"providers\"][\"torbox\"][\"logged_in\"])') == False ]]"
 check "POST without app header refused" bash -c "[[ \$(curl -s -o /dev/null -w '%{http_code}' -d provider=torbox $base/api/signin) == 403 ]]"

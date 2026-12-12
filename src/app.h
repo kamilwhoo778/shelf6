@@ -285,7 +285,7 @@ typedef struct {
     int has_app_header; // X-Debrid-Manager present (refuses cross-site form posts)
     char range[128];    // the Range header's value, "" if none
 } http_req;
-int httpd_listen(int port); // binds and listens on 127.0.0.1 (all addresses only with DEBRID_LISTEN_ANY=1): the socket, or -1 if the port is taken
+int httpd_listen(int port); // binds and listens on 127.0.0.1 (a host build: all addresses with DEBRID_LISTEN_ANY=1; the console build never): the socket, or -1 if the port is taken
 int httpd_port(void);       // the port served on
 // The title (the full-screen front end) sends "X-Debrid-Manager-Title: <version>" with every request; the time of the
 // latest one is kept so the service knows whether the title is open.

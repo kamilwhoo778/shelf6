@@ -45,7 +45,7 @@ After the first install, updates come from inside the app. **Settings → Servic
 
 ## Upgrading from 1.x
 
-Version 2.0 replaces the web page that older versions served in the console browser. The page, its address and its home-screen tile are gone.
+Version 2.0 replaces the web page that older versions served in the console browser and to phones. The page, its address and its home-screen tile are gone: the background service now listens on the console itself only, so only the app on the console can reach it, and nothing is opened from a phone or PC.
 
 - Stop the old payload if it is still running; the new service replaces a running older copy by itself.
 - The old **Debrid Manager** tile under **Media** is no longer added or used. If you still have it, delete it from the home screen.

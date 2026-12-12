@@ -10,7 +10,7 @@ Debrid Manager downloads files from **TorBox, Real-Debrid and Premiumize** direc
 
 ## What it does
 
-- **A full-screen app, not a web page.** Debrid Manager (`PPSA97630`) is a native title drawn with Vulkan. Open it from the home screen like a game. There is no phone or browser page: everything happens in the app on the PS5.
+- **A full-screen app, not a web page.** Debrid Manager (`PPSA97630`) is a native title drawn with Vulkan. Open it from the home screen like a game. There is no phone or browser page any more: everything happens in the app on the PS5, and the background service can only be reached by the app on the console.
 - **Controller first.** L1 and R1 switch between TorBox, Real-Debrid, Premiumize, Downloads, Install and Settings. The buttons you can press are always shown at the bottom of the screen, and motion can be calmed with **Reduce motion**.
 - **One library per service.** TorBox torrents, web downloads and usenet appear together; Real-Debrid torrents and download history appear together; Premiumize cloud items use the same cards and file view. Sort by title, size or date. Search the selected service or **All providers**, and narrow a large library with the PS4, PS5, FPKG, PKG and PPSA filters. These are name filters, not package verification.
 - **Sign in from the sofa.** A QR code and a short code on the PS5 screen: scan the code with a phone and approve it there. No API key to type.

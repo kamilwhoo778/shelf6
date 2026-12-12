@@ -241,10 +241,13 @@ int httpd_listen(int port) {
     struct sockaddr_in a = {0};
     a.sin_family = AF_INET;
     a.sin_port = htons((unsigned short)port);
-    // Only the title on this console talks to the service. DEBRID_LISTEN_ANY=1 opens it to the network, for debugging
-    // the host build from another machine.
+    // Only the title on this console talks to the service: it never listens beyond loopback there. The host build can
+    // be opened to the network with DEBRID_LISTEN_ANY=1 (debugging from another machine); the console build has no such switch.
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+#ifndef __PROSPERO__
     const char *any = getenv("DEBRID_LISTEN_ANY");
-    a.sin_addr.s_addr = htonl(any && !strcmp(any, "1") ? INADDR_ANY : INADDR_LOOPBACK);
+    if (any && !strcmp(any, "1")) a.sin_addr.s_addr = htonl(INADDR_ANY);
+#endif
     if (bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 32)) {
         plat_log("cannot listen on port %d: %s", port, strerror(errno));
         close(s);

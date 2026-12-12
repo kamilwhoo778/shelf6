@@ -21,8 +21,9 @@ the health answer; a successful send alone proves nothing. When the running serv
 bundled one, it sends the bundled ELF once per launch and the service's single-instance lock replaces the old copy.
 Closing the title never stops the service. After a console restart the loader has to be started again.
 
-**Talking to it.** Loopback HTTP and JSON, nothing else. The service binds `127.0.0.1` only (`DEBRID_LISTEN_ANY=1` is
-for host debugging, never on the console). Every request of the title carries `X-Debrid-Manager: 1` and
+**Talking to it.** Loopback HTTP and JSON, nothing else. The service binds `127.0.0.1` only. Only the host build has an
+override (`DEBRID_LISTEN_ANY=1`, for debugging from another machine); it is compiled out of the console payload, which
+never listens beyond loopback. Every request of the title carries `X-Debrid-Manager: 1` and
 `X-Debrid-Manager-Title: <version>`; the first is required by every `POST` (a web page cannot add it without CORS),
 the second tells the service the title is open (see *Health and title presence*). `DM_PROTOCOL` (`src/app.h`, 1) is the
 version of this API; `GET /api/health` reports it. The title's client is `title/examples/debridmanager/core/client.cpp`
@@ -40,10 +41,10 @@ and every call it makes is in this table, with the tests, ShadowMountPlus's use 
 | `GET installs`, `GET installs/destinations`, `GET installs/icon`, `GET installs/art`, `POST installs/add`, `POST installs/cancel`, `POST installs/rescan` | the Install screen (see *Installing finished downloads*) |
 | `GET/POST update` | the service's own update check and install through Payload Manager |
 | `GET/POST title/update` | the title's update (see *Title updates*) |
-| `GET log`, `GET sha256`, `GET speedtest`, `POST quit` | diagnostics: the log tail, a file's checksum, a speed test, and `quit` (stops a running copy; a new copy asks an old server on the legacy port this) |
+| `GET log`, `GET sha256`, `POST quit` | diagnostics: the log tail, a file's checksum, and `quit` (stops a running copy; a new copy asks an old server on the legacy port this) |
 
-`GET /` answers one line of plain text, "Debrid Manager runs as an app on your PS5's home screen.", and nothing else is
-served: the service has no page of its own since 2.0 (the web UI was removed).
+The phone and browser page is gone since 2.0: the service serves no page and no files (`GET /` and every other address
+outside `/api/` and the install streams is a 404), and it can only be reached by the app on the console.
 
 **Release layout.** A release publishes `PPSA97630.zip` (the title with the service inside it) and its
 `PPSA97630.zip.sha256`, and the standalone `debrid-manager.elf` with `payloads.json` for Payload Manager's catalog.
@@ -108,9 +109,8 @@ The server you get matters more than the setting. Premiumize was not measured.
   app asks for up to 2 MiB; the console grants 512 KiB.
 - Writes go through their own thread in blocks of up to 2 MiB, so a slow disk never holds up the network.
 - USB drives (usually exFAT) are written strictly in order, which exFAT needs to stay fast.
-- If you get much less, check the console's own link first. The service listens on `127.0.0.1` only, so run a host
-  build with `DEBRID_LISTEN_ANY=1` (host debugging only) and open `http://<host-ip>:8089/api/speedtest?mb=200` from a
-  wired PC to measure that link.
+- If you get much less, check the console's own link first (the service cannot be reached from the network, so there is
+  no speed test to open from a PC any more).
 
 ## Stream Install: install a `.pkg` while it downloads
 
@@ -397,8 +397,9 @@ and `/user`), `DEBRID_TEST_APP_DB`, `DEBRID_TEST_VERIFY_MS`, `DEBRID_TEST_SETTLE
 
 ## Security notes
 
-- The service listens on `127.0.0.1` only (`DEBRID_LISTEN_ANY=1` opens it to the network, for debugging the host
-  build): only programs on the console can reach it. It has no password, and no key is ever sent out.
+- The service listens on `127.0.0.1` only: only programs on the console can reach it, and there is no page for a phone
+  or browser. (A host build can be opened to the network with `DEBRID_LISTEN_ANY=1` for debugging; that switch is compiled
+  out of the console payload.) It has no password, and no key is ever sent out.
 - Changes need an `X-Debrid-Manager` request header, so a web page on another site cannot drive the server from your
   browser.
 - The QR code of a sign-in only ever shows the service's own sign-in page, never an address that carries the
@@ -466,7 +467,7 @@ download finishing, a download that waited to retry asking for a new link), a ne
 lists and paging, the folder browser, single and multi-connection downloads, resume after pause and after a
 restart, readable errors, partial files kept when a server misbehaves, in-order USB writes, the log (no secrets in
 it), cancel and checksums, and title updates (a swap, refused packages, a checksum mismatch, rollback, waiting for the
-title to close, repair after a crash, and the package `tools/package_title.py` makes), the one-line answer at `/`, and installing downloads through a stand-in for ShadowMountPlus
+title to close, repair after a crash, and the package `tools/package_title.py` makes), the 404 at `/`, and installing downloads through a stand-in for ShadowMountPlus
 (`tests/mock_smp.py`: classification, the queue, folders and images, guards, delete after install, auto-install, the
 allow-list and the fallback through shsrv).
 
@@ -477,7 +478,7 @@ download speeds above were measured on a console.
 src/main.c       start-up: one copy at a time, stopping an older server
 src/httpd.c      small HTTP/1.1 server (a thread per connection); reopens its socket after rest mode; stop signals
 src/api.c        JSON API: health, status, signin, logout, list, rd/*, pm/*, dirs, mkdir, download, jobs/*, settings,
-                 sha256, speedtest, title/update, installs/*, quit; and the one line `/` answers
+                 sha256, title/update, installs/*, quit; no page (`/` is a 404)
 src/signin.c     signing in with a device code: asking each service, polling, storing the key
 src/net.c        providers, key storage, HTTPS client (libcurl), socket tuning
 src/torbox.c     TorBox client and its part of the sign-in

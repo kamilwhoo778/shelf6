@@ -1,4 +1,4 @@
-// Routes of the loopback JSON API the title calls (and the tests), and the one line the root answers.
+// Routes of the loopback JSON API the title calls (and the tests). The service has no page of its own.
 #include "app.h"
 
 #include <dirent.h>
@@ -731,33 +731,6 @@ static void route_sha256(http_req *r) {
     sb_free(&b);
 }
 
-// Speed test: streams N MiB of zeros, to see what the link carries (loopback only, unless DEBRID_LISTEN_ANY=1).
-static void route_speedtest(http_req *r) {
-    char mb[16];
-    form_get(r->query, "mb", mb, sizeof mb);
-    long n = atol(mb);
-    if (n <= 0 || n > 4096) n = 200;
-    static const char zeros[256 * 1024];
-    char head[256];
-    int len = snprintf(head, sizeof head, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
-                                          "Content-Length: %ld\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-                       n << 20);
-    if (http_send_raw(r->fd, head, len)) return;
-    for (long i = 0; i < n * 4; i++)
-        if (http_send_raw(r->fd, zeros, sizeof zeros)) return;
-}
-
-// The service has no page of its own: the app on the PS5's home screen is the interface. Whoever opens the address in a
-// browser is told so in one line.
-static void route_root(http_req *r) {
-    static const char text[] = "Debrid Manager runs as an app on your PS5's home screen.\n";
-    if (strcmp(r->path, "/")) {
-        http_send(r->fd, 404, "text/plain", "not found", 9, NULL);
-        return;
-    }
-    http_send(r->fd, 200, "text/plain; charset=utf-8", text, sizeof text - 1, NULL);
-}
-
 void api_handle(http_req *r) {
     int get = !strcmp(r->method, "GET"), post = !strcmp(r->method, "POST");
     if (!strncmp(r->path, "/stream/", 8)) {
@@ -765,9 +738,8 @@ void api_handle(http_req *r) {
         else http_send(r->fd, 405, "text/plain", "method not allowed", 18, NULL);
         return;
     }
-    if (strncmp(r->path, "/api/", 5)) {
-        if (get) route_root(r);
-        else http_send(r->fd, 405, "text/plain", "method not allowed", 18, NULL);
+    if (strncmp(r->path, "/api/", 5)) { // no page, no files: only the API and the install streams are served
+        http_send(r->fd, 404, "text/plain", "not found", 9, NULL);
         return;
     }
     const char *p = r->path + 5;
@@ -799,7 +771,6 @@ void api_handle(http_req *r) {
     else if (get && !strcmp(p, "space")) route_space(r);
     else if (get && !strcmp(p, "log")) route_log(r);
     else if (get && !strcmp(p, "sha256")) route_sha256(r);
-    else if (get && !strcmp(p, "speedtest")) route_speedtest(r);
     else if (post && !strcmp(p, "signin")) route_signin(r, 1);
     else if (post && !strcmp(p, "signin/cancel")) route_signin_cancel(r);
     else if (post && !strcmp(p, "logout")) route_logout(r);
