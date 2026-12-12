@@ -21,6 +21,7 @@
 #include "../core/image_cache.hpp"
 #include "../core/motion.hpp"
 #include "../core/installs.hpp"
+#include "../core/light.hpp"
 #include "../core/preferences.hpp"
 #include "../core/results.hpp"
 #include "../core/shell_model.hpp"
@@ -129,6 +130,7 @@ struct SectionDraw {
 	const Snapshot &snapshot;
 	bool focused;
 	float time;                          // seconds since the app opened; stands still under Reduce motion
+	const FocusLight &light;             // the amber focus light: light_surface() (kit/light_draw.hpp) lights a card's surface with it
 };
 
 class Section {
@@ -158,7 +160,8 @@ public:
 
 	// The hints specific to this section (✕ Select, △ Search, ...). The shell adds ○ Back, L1/R1 and OPTIONS.
 	virtual std::span<const hui::ui::Hint> hints(bool focused) const { return {}; }
-	// The centre of what has focus, for the amber light to follow. A zero-size rect: no preference.
+	// The rectangle of what has focus (the card, row, chip or tab, in canvas pixels, as laid out: not the lifted one), for the amber light
+	// to follow and to bloom around. A zero-size rect: no preference.
 	virtual hui::gfx::Rect focus_rect() const { return {}; }
 
 	// A signed-out provider asked for its account page: Settings > Accounts with `provider` chosen. Only the

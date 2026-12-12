@@ -15,6 +15,7 @@
 #include "folder_picker.hpp"
 #include "icons.hpp"
 #include "theme.hpp"
+#include "light_draw.hpp"
 #include "ui_util.hpp"
 #include "ui/components/keyboard.hpp"
 #include "ui/components/skeleton.hpp"
@@ -558,6 +559,11 @@ private:
 	void draw_state_card(const SectionDraw &d, const Listing &l, Mode m) const;
 	void draw_pill(const SectionDraw &d, Button glyph, const std::string &text, float right, float cy, float *left) const;
 	float draw_quick_chips(const SectionDraw &d, float right, float cy) const;
+	// debrid-manager: the focus light. Where the quick filter chips sit (draw_header lays them out from the right edge, after the two pills)
+	static float pill_width(const hui::ui::Fonts &fonts, Button glyph, const std::string &text);
+	std::string search_label() const;
+	std::array<Rect, lib::kQuickCount> quick_chip_rects(float right, float cy) const;
+	Rect quick_chip_rect(int index) const;
 	void draw_details(const SectionDraw &d) const;
 	void draw_confirm(const SectionDraw &d) const;
 	void draw_sort(const SectionDraw &d) const;
@@ -758,8 +764,12 @@ void LibrarySection::update(const SectionFrame &f) {
 	// where the amber light goes
 	focus_rect_ = {};
 	if (cells_ > 0 && f.focused && bar_ < 0) {
+		// the card, as much of it as the area shows
 		const Rect c = cell_rect(top, cell_, scroll_.offset());
-		focus_rect_ = {c.cx(), std::clamp(c.cy(), kArea.y, kArea.y + kArea.h), 0.0f, 0.0f};
+		const float y0 = std::max(c.y, kArea.y), y1 = std::min(c.y + c.h, kArea.y + kArea.h);
+		focus_rect_ = {c.x, y0, c.w, std::max(y1 - y0, 0.0f)};
+	} else if (f.focused && bar_ >= 0 && bar_usable(mode_)) {
+		focus_rect_ = quick_chip_rect(bar_);
 	}
 
 	for (hui::ui::Skeleton &s : skeleton_) {
@@ -1134,18 +1144,52 @@ std::string LibrarySection::meta_line(const lib::Entry &e) const {
 	return joined({size, files, lib::format_date(e.added, hub().month_first())});
 }
 
+float LibrarySection::pill_width(const hui::ui::Fonts &fonts, Button glyph, const std::string &text) {
+	const float gsize = 34.0f;
+	return 18.0f + hui::ui::button_width(glyph, gsize) + 12.0f + fonts.semibold.measure(text, 24.0f) + 22.0f;
+}
+
 void LibrarySection::draw_pill(const SectionDraw &d, Button glyph, const std::string &text, float right, float cy, float *left) const {
 	const Tokens &k = tokens();
 	const hui::ui::FontRef &font = context_.fonts.semibold;
 	const float gsize = 34.0f;
 	const float gw = hui::ui::button_width(glyph, gsize);
-	const float w = 18.0f + gw + 12.0f + font.measure(text, 24.0f) + 22.0f;
+	const float w = pill_width(context_.fonts, glyph, text);
 	const Rect r{right - w, cy - 26.0f, w, 52.0f};
 	d.list.bordered_rect(r, 26.0f, k.raised.with_alpha(0.9f), 1.5f, k.line);
 	hui::ui::GlyphStyle style = hui::ui::GlyphStyle::dark();
 	hui::ui::draw_button(d.list, context_.fonts, style, glyph, r.x + 18.0f, cy, gsize);
 	hui::ui::text(d.list, font, text, r.x + 18.0f + gw + 12.0f, baseline(cy, 24.0f), 24.0f, k.text);
 	*left = r.x;
+}
+
+std::string LibrarySection::search_label() const {
+	std::string search = shared_->query.empty() ? (shared_->all ? "All providers" : "Search") : "\"" + shared_->query + "\"";
+	return fitted(context_.fonts.semibold, search, 24.0f, 300.0f);
+}
+
+// The chips, right-aligned to `right`, one after the other with their gaps
+std::array<Rect, lib::kQuickCount> LibrarySection::quick_chip_rects(float right, float cy) const {
+	const hui::ui::FontRef &font = context_.fonts.semibold;
+	const float size = 22.0f, h = 44.0f, pad = 18.0f, gap = 8.0f;
+	std::array<Rect, lib::kQuickCount> r{};
+	float x = right;
+	for (int i = lib::kQuickCount - 1; i >= 0; i--) {
+		const float w = font.measure(lib::quick_label(static_cast<lib::Quick>(i)), size) + 2.0f * pad;
+		x -= w;
+		r[static_cast<size_t>(i)] = {x, cy - h / 2.0f, w, h};
+		x -= gap;
+	}
+	return r;
+}
+
+Rect LibrarySection::quick_chip_rect(int index) const {
+	// the sort pill sits at the right edge, the search pill 14 px left of it, the chips 14 px left of that (draw_header)
+	const float cy = kArea.y + 30.0f;
+	const float sort_w = pill_width(context_.fonts, Button::square, lib::sort_label(shared_->sort));
+	const float search_w = pill_width(context_.fonts, Button::triangle, search_label());
+	const float right = kArea.x + kArea.w - sort_w - 14.0f - search_w - 14.0f;
+	return quick_chip_rects(right, cy)[static_cast<size_t>(std::clamp(index, 0, lib::kQuickCount - 1))];
 }
 
 void LibrarySection::draw_header(const SectionDraw &d, const Listing &l, Mode m) const {
@@ -1155,10 +1199,8 @@ void LibrarySection::draw_header(const SectionDraw &d, const Listing &l, Mode m)
 	float left = kArea.x + kArea.w;
 	const std::string sort = lib::sort_label(shared_->sort);
 	draw_pill(d, Button::square, sort, kArea.x + kArea.w, kArea.y + 30.0f, &left);
-	std::string search = shared_->query.empty() ? (shared_->all ? "All providers" : "Search") : "\"" + shared_->query + "\"";
-	search = fitted(context_.fonts.semibold, search, 24.0f, 300.0f);
 	float left2 = left;
-	draw_pill(d, Button::triangle, search, left - 14.0f, kArea.y + 30.0f, &left2);
+	draw_pill(d, Button::triangle, search_label(), left - 14.0f, kArea.y + 30.0f, &left2);
 	left2 = draw_quick_chips(d, left2 - 14.0f, kArea.y + 30.0f);
 	// the status line, as wide as the pills and chips leave room; "All providers" leads it when the scope is wider than
 	// this provider and there is room for both
@@ -1175,15 +1217,9 @@ void LibrarySection::draw_header(const SectionDraw &d, const Listing &l, Mode m)
 float LibrarySection::draw_quick_chips(const SectionDraw &d, float right, float cy) const {
 	const Tokens &k = tokens();
 	const hui::ui::FontRef &font = context_.fonts.semibold;
-	const float size = 22.0f, h = 44.0f, pad = 18.0f, gap = 8.0f;
-	Rect r[lib::kQuickCount];
-	float x = right;
-	for (int i = lib::kQuickCount - 1; i >= 0; i--) {
-		const float w = font.measure(lib::quick_label(static_cast<lib::Quick>(i)), size) + 2.0f * pad;
-		x -= w;
-		r[i] = {x, cy - h / 2.0f, w, h};
-		x -= gap;
-	}
+	const float size = 22.0f, h = 44.0f, gap = 8.0f;
+	const std::array<Rect, lib::kQuickCount> r = quick_chip_rects(right, cy);
+	const float x = r[0].x;
 	Painter paint(d.list, context_.fonts, context_.theme);
 	// the focused chip last, so its lift is not cut by a neighbour
 	for (int pass = 0; pass < 2; pass++) {
@@ -1234,6 +1270,7 @@ void LibrarySection::draw_card(const SectionDraw &d, const lib::Entry &e, int in
 	paint.panel(c);
 	if (scope.dim() > 0.0f)
 		d.list.rounded_rect(c, context_.theme.radius_card, Color{0.0f, 0.0f, 0.0f, scope.dim()});
+	light_surface(d.list, d.light, c, context_.theme.radius_card);
 	paint.focus_ring(c, context_.theme.radius_card, f);
 
 	// the icon
@@ -1285,6 +1322,7 @@ void LibrarySection::draw_more_card(const SectionDraw &d, const Listing &l, int 
 	paint.panel(c);
 	if (scope.dim() > 0.0f)
 		d.list.rounded_rect(c, context_.theme.radius_card, Color{0.0f, 0.0f, 0.0f, scope.dim()});
+	light_surface(d.list, d.light, c, context_.theme.radius_card);
 	paint.focus_ring(c, context_.theme.radius_card, focus_amount(index));
 	hui::ui::text(d.list, context_.fonts.semibold, l.loading ? "Loading more..." : "Load more", c.cx(), c.cy() - 4.0f, 30.0f, scope.tint(k.text), Align::center);
 	hui::ui::text(d.list, context_.fonts.regular, "More of your library is available", c.cx(), c.cy() + 34.0f, 24.0f, scope.tint(k.muted), Align::center);
@@ -1387,7 +1425,7 @@ void LibrarySection::draw_state_card(const SectionDraw &d, const Listing &l, Mod
 		const char *label = primary_label(primary);
 		const float bw = std::max(260.0f, context_.fonts.semibold.measure(label, 28.0f) + 90.0f);
 		const Rect b{card.cx() - bw / 2.0f, card.y + h - 36.0f - 64.0f, bw, 64.0f};
-		paint.button(b, label, ButtonKind::primary, Look{d.focused ? 1.0f : 0.0f, 0.0f, false});
+		lit_button(d.list, paint, b, label, ButtonKind::primary, Look{d.focused ? 1.0f : 0.0f, 0.0f, false});
 	}
 }
 
@@ -1447,7 +1485,7 @@ void LibrarySection::draw_details(const SectionDraw &d) const {
 	for (size_t i = 0; i < acts.size(); i++) {
 		const Rect r = action_rect(g, i, acts);
 		const bool on = file_ < 0 && static_cast<int>(i) == action_ && d.focused;
-		paint.button(r, acts[i].label, acts[i].primary ? ButtonKind::primary : ButtonKind::secondary, Look{on ? 1.0f : 0.0f, 0.0f, !acts[i].enabled});
+		lit_button(list, paint, r, acts[i].label, acts[i].primary ? ButtonKind::primary : ButtonKind::secondary, Look{on ? 1.0f : 0.0f, 0.0f, !acts[i].enabled});
 	}
 
 	// the files
@@ -1555,8 +1593,8 @@ void LibrarySection::draw_confirm(const SectionDraw &d) const {
 	const float by = r.y + r.h - 40.0f - 64.0f;
 	const char *go = install ? "Install" : "Start";
 	const float bw = 220.0f;
-	paint.button({x, by, bw, 64.0f}, go, ButtonKind::primary, Look{confirm_focus_ == 0 ? 1.0f : 0.0f, 0.0f, false});
-	paint.button({x + bw + 20.0f, by, bw, 64.0f}, "Cancel", ButtonKind::secondary, Look{confirm_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
+	lit_button(list, paint, {x, by, bw, 64.0f}, go, ButtonKind::primary, Look{confirm_focus_ == 0 ? 1.0f : 0.0f, 0.0f, false});
+	lit_button(list, paint, {x + bw + 20.0f, by, bw, 64.0f}, "Cancel", ButtonKind::secondary, Look{confirm_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
 	list.pop_transform();
 	list.pop_opacity();
 }

@@ -15,6 +15,7 @@
 #include "filament.hpp"
 #include "icons.hpp"
 #include "theme.hpp"
+#include "light_draw.hpp"
 #include "ui_util.hpp"
 #include "ui/motion.hpp"
 
@@ -614,11 +615,11 @@ void InstallSection::update(const SectionFrame &f) {
 	focus_rect_ = {};
 	if (f.focused) {
 		if (in_strip_) {
-			const Rect r = strip_rect();
-			focus_rect_ = {r.cx(), r.cy(), 0.0f, 0.0f};
+			focus_rect_ = strip_rect();
 		} else if (n > 0) {
 			const Rect c = cell_rect(cell_);
-			focus_rect_ = {c.cx(), std::clamp(c.cy(), kArea.y, kArea.y + kArea.h), 0.0f, 0.0f};
+			const float y0 = std::max(c.y, kArea.y), y1 = std::min(c.y + c.h, kArea.y + kArea.h);
+			focus_rect_ = {c.x, y0, c.w, std::max(y1 - y0, 0.0f)};
 		}
 	}
 	build_hints();
@@ -850,6 +851,7 @@ void InstallSection::draw_strip(const SectionDraw &d) const {
 	DepthScope scope(d.list, c, strip_depth_, 0);
 	Painter paint(d.list, context_.fonts, context_.theme);
 	paint.panel(c);
+	light_surface(d.list, d.light, c, context_.theme.radius_card);
 	paint.focus_ring(c, context_.theme.radius_card, focus);
 	const float x = c.x + 28.0f, w = c.w - 56.0f;
 	const int pct = strip_fraction_ < 0.0 ? -1 : static_cast<int>(std::min(100.0, strip_fraction_ * 100.0));
@@ -882,6 +884,7 @@ void InstallSection::draw_card(const SectionDraw &d, size_t index, const Rect &c
 	paint.panel(c);
 	if (scope.dim() > 0.0f)
 		d.list.rounded_rect(c, context_.theme.radius_card, Color{0.0f, 0.0f, 0.0f, scope.dim()});
+	light_surface(d.list, d.light, c, context_.theme.radius_card);
 	paint.focus_ring(c, context_.theme.radius_card, focus);
 
 	const inst::Installs &in = context_.installs.value();
@@ -1143,7 +1146,7 @@ void InstallSection::draw_details(const SectionDraw &d) const {
 		}
 	}
 	if (action.kind != inst::ActionKind::None)
-		paint.button(b, action.label, action.kind == inst::ActionKind::Cancel ? ButtonKind::secondary : ButtonKind::primary, Look{d.focused ? 1.0f : 0.0f, 0.0f, !action.enabled});
+		lit_button(list, paint, b, action.label, action.kind == inst::ActionKind::Cancel ? ButtonKind::secondary : ButtonKind::primary, Look{d.focused ? 1.0f : 0.0f, 0.0f, !action.enabled});
 	list.pop_transform();
 	list.pop_opacity();
 }
@@ -1246,8 +1249,8 @@ void InstallSection::draw_prompt(const SectionDraw &d) const {
 	const float by = r.y + r.h - 40.0f - 64.0f;
 	const float yw = std::max(220.0f, context_.fonts.semibold.measure(p.yes, 26.0f) + 64.0f);
 	const float nw = std::max(220.0f, context_.fonts.semibold.measure(p.no, 26.0f) + 64.0f);
-	paint.button({x, by, yw, 64.0f}, p.yes, ButtonKind::primary, Look{prompt_focus_ == 0 ? 1.0f : 0.0f, 0.0f, false});
-	paint.button({x + yw + 20.0f, by, nw, 64.0f}, p.no, ButtonKind::secondary, Look{prompt_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
+	lit_button(list, paint, {x, by, yw, 64.0f}, p.yes, ButtonKind::primary, Look{prompt_focus_ == 0 ? 1.0f : 0.0f, 0.0f, false});
+	lit_button(list, paint, {x + yw + 20.0f, by, nw, 64.0f}, p.no, ButtonKind::secondary, Look{prompt_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
 	list.pop_transform();
 	list.pop_opacity();
 }

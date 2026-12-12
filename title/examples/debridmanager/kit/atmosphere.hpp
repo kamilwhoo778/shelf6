@@ -1,4 +1,5 @@
-// Debrid Manager - the atmosphere: the landscape, the fog, the amber light that follows the focus, the calm graphite
+// Debrid Manager - the atmosphere: the landscape, the fog, the amber light that follows the focus (and its bloom around the focused
+// card, which the cards are drawn over), the calm graphite
 // behind the rail and the strip, drawn by one fragment shader into an image of its own (the way mark3d.cpp renders the
 // startup mark), which the kit then draws first in the frame like any texture (renderer.import_texture, DrawList::image).
 //
@@ -13,11 +14,16 @@
 
 namespace dm::ui {
 
-// What the shader is given each frame: all of it uniforms, nothing else
+// What the shader is given each frame: all of it uniforms, nothing else (core/light.hpp says where the light is and how strong)
 struct AtmosphereParams {
 	float time = 0.0f;          // seconds; stands still under Reduce motion (fog and shafts stop)
-	float light_x = 960.0f;     // the focus, in canvas pixels
+	float light_x = 960.0f;     // the focus, in canvas pixels (the centre of the lit item)
 	float light_y = 540.0f;
+	// the lit item (the focused card) for the bloom that spills out of its edge: canvas pixels, and how much of it there is
+	float focus_x = 0.0f, focus_y = 0.0f, focus_w = 0.0f, focus_h = 0.0f;
+	float focus_radius = 22.0f;
+	float focus_reach = 1.0f;   // 1 for a card .. 0.45 for a chip: the bloom's size
+	float bloom = 0.0f;         // 0 .. 1.1: its strength (0: none; follows the light's breathing)
 	float strength = 1.0f;      // 0.9 .. 1.1: the light's breathing (1.0 while Reduce motion is on)
 	float shell = 1.0f;         // 0..1: how much the calm graphite areas are up (0 on the startup screen)
 	bool reduced = false;       // Reduce motion: the shafts stand still

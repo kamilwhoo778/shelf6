@@ -17,6 +17,7 @@
 #include "icons.hpp"
 #include "sounds.hpp"
 #include "theme.hpp"
+#include "light_draw.hpp"
 #include "ui_util.hpp"
 #include "ui/components/keyboard.hpp"
 #include "ui/motion.hpp"
@@ -689,11 +690,11 @@ void DownloadsSection::update(const SectionFrame &f) {
 	if (f.focused) {
 		if (bar_ >= 0) {
 			const Header h = header();
-			const Rect r = bar_ == 2 ? h.pill : h.chip[bar_];
-			focus_rect_ = {r.cx(), r.cy(), 0.0f, 0.0f};
+			focus_rect_ = bar_ == 2 ? h.pill : h.chip[bar_];
 		} else if (n > 0) {
 			const Rect c = card_rect(static_cast<size_t>(cell_));
-			focus_rect_ = {c.cx(), std::clamp(c.cy(), kArea.y, kArea.y + kArea.h), 0.0f, 0.0f};
+			const float y0 = std::max(c.y, kArea.y), y1 = std::min(c.y + c.h, kArea.y + kArea.h);
+			focus_rect_ = {c.x, y0, c.w, std::max(y1 - y0, 0.0f)};
 		}
 	}
 	(void)area;
@@ -1040,6 +1041,7 @@ void DownloadsSection::draw_card(const SectionDraw &d, size_t index, const Rect 
 	paint.panel(c);
 	if (scope.dim() > 0.0f)
 		d.list.rounded_rect(c, context_.theme.radius_card, Color{0.0f, 0.0f, 0.0f, scope.dim()});
+	light_surface(d.list, d.light, c, context_.theme.radius_card);
 	paint.focus_ring(c, context_.theme.radius_card, focus);
 
 	const hui::ui::FontRef &semibold = context_.fonts.semibold;
@@ -1324,7 +1326,7 @@ void DownloadsSection::draw_confirm(const SectionDraw &d) const {
 	list.bordered_rect(yes, context_.glass_theme.radius, yes_on ? k.danger : k.danger.with_alpha(0.10f), 1.5f, k.danger.with_alpha(yes_on ? 1.0f : 0.6f));
 	hui::ui::text(list, context_.fonts.semibold, confirm_action_.yes, yes.cx(), baseline(yes.cy(), 26.0f), 26.0f, yes_on ? k.accent_text : k.danger, Align::center);
 	paint.focus_ring(yes, context_.glass_theme.radius, yes_on ? 1.0f : 0.0f);
-	paint.button({x + yw + 20.0f, by, nw, 64.0f}, confirm_action_.no, ButtonKind::primary, Look{confirm_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
+	lit_button(list, paint, {x + yw + 20.0f, by, nw, 64.0f}, confirm_action_.no, ButtonKind::primary, Look{confirm_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
 	list.pop_transform();
 	list.pop_opacity();
 }

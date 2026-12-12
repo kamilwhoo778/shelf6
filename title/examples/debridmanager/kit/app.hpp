@@ -1,6 +1,7 @@
 // Debrid Manager - the title's app: the startup screen and the shell around the sections.
 //
-// The shell draws the landscape backdrop with its fog and the focus-following amber light, the left rail with
+// The shell draws the landscape backdrop with its fog and the focus-following amber light (a bloom around the focused card, a sheen
+// on the surfaces near it: core/light.hpp, kit/light_draw.hpp), the left rail with
 // its six sections, the status strip, the hint bar, toasts and the OPTIONS menu. It reads the service through a
 // DataSource (the Worker on the console, a scripted snapshot in the Mac preview) and never touches the network.
 // Everything inside the content area belongs to the Sections (section.hpp).
@@ -12,6 +13,7 @@
 #include "../core/focus_depth.hpp"
 #include "../core/image_cache.hpp"
 #include "../core/installs.hpp"
+#include "../core/light.hpp"
 #include "../core/mark_geometry.hpp"
 #include "../core/motion.hpp"
 #include "../core/pngdecode.hpp"
@@ -114,7 +116,14 @@ private:
 	void switch_section(int index, bool keep_zone, hui::ui::Feedback &fb);
 	void update_effects(float dt);
 	bool installs_wanted() const;   // debrid-manager: Task 10b: something on screen shows installs
-	hui::gfx::Rect light_target() const;
+	// debrid-manager: the focus light. What it is aimed at this frame: the focused item's rectangle (a zero-size box is a point: no
+	// bloom) and how much light there is (the rail's is gentler, a dialog or the menu over the screen dims it)
+	struct LightAim {
+		LightBox box;
+		float presence = 1.0f;
+	};
+	LightAim light_aim() const;
+	float light_gain() const;   // the breathing: 0.9 .. 1.1, and 1 under Reduce motion
 	bool atmosphere_ready() const;
 	AtmosphereParams atmosphere_params() const;
 
@@ -184,7 +193,7 @@ private:
 	hui::tween::Spring ring_;      // the Downloads ring's value
 	float ring_phase_ = 0.0f;      // how far the ring's shimmer has travelled, in radians (Task 7)
 	float rail_focus_ = 1.0f;      // 1: the rail has the pad, 0: the content has it
-	float light_x_ = 960.0f, light_y_ = 540.0f;
+	FocusLight light_;             // where the amber light is, on the spring of a card's lift (core/light.hpp)
 	float tab_pulse_ = 0.0f;
 	hui::ui::Pulse try_pulse_;
 	float celebrate_ = 0.0f;       // seconds the light bar stays amber after an account was signed in (Task 8)

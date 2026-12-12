@@ -6,6 +6,7 @@
 #include "depth.hpp"
 #include "filament.hpp"
 #include "icons.hpp"
+#include "light_draw.hpp"
 #include "sounds.hpp"
 #include "theme.hpp"
 #include "ui_util.hpp"
@@ -189,19 +190,32 @@ bool App::installs_wanted() const {
 
 bool App::atmosphere_ready() const { return res_.atmosphere && res_.atmosphere->ready() && res_.atmosphere_texture != 0; }
 
-// What the atmosphere shader is given this frame: the same numbers the old blobs used
+// What the atmosphere shader is given this frame: the light (where it is, the focused item for the bloom, the breathing) and the
+// slow drift
 AtmosphereParams App::atmosphere_params() const {
 	AtmosphereParams p;
 	p.time = fx_time_;
-	p.light_x = light_x_;
-	p.light_y = light_y_;
-	p.strength = 0.9f + 0.2f * (reduced_ ? 0.0f : hui::ui::breathe(fx_time_, 6.0f));
+	const LightBox &box = light_.box();
+	p.light_x = box.cx();
+	p.light_y = box.cy();
+	p.strength = light_gain();
+	// the focused item steps forward by kFocusScale: the bloom comes from its lifted edge
+	const float grow = (kFocusScale - 1.0f) * 0.5f;
+	p.focus_x = box.x - box.w * grow;
+	p.focus_y = box.y - box.h * grow;
+	p.focus_w = box.w * (1.0f + 2.0f * grow);
+	p.focus_h = box.h * (1.0f + 2.0f * grow);
+	p.focus_radius = std::min(graphite_amber().radius_card, std::min(box.w, box.h) * 0.5f);
+	p.focus_reach = light_.reach();
+	p.bloom = light_.bloom();
 	p.shell = (1.0f - smooth01(startup_amount_)) * smooth01(shell_in_);
 	p.reduced = reduced_;
 	p.drift_x = reduced_ ? 0.0f : 36.0f * std::sin(fx_time_ * 2.0f * kPi / 900.0f);
 	p.drift_y = reduced_ ? 0.0f : 12.0f * std::sin(fx_time_ * 2.0f * kPi / 700.0f + 1.0f);
 	return p;
 }
+
+float App::light_gain() const { return reduced_ ? 1.0f : 0.9f + 0.2f * hui::ui::breathe(fx_time_, 6.0f); }
 
 void App::record_offscreen(VkCommandBuffer cmd, std::uint32_t frame) {
 	if (atmosphere_ready())
@@ -233,18 +247,22 @@ void App::switch_section(int index, bool keep_zone, hui::ui::Feedback &fb) {
 	(void)fb;
 }
 
-Rect App::light_target() const {
+App::LightAim App::light_aim() const {
 	if (startup_amount_ > 0.5f)
-		return {960.0f, 380.0f, 0.0f, 0.0f};
+		return {{960.0f, 380.0f, 0.0f, 0.0f}, 1.0f};
+	// a dialog, a panel or the menu over the screen: the light stays where the focus is, much dimmer, under the veil
+	const bool covered = menu_.open || sections_[static_cast<size_t>(current_)]->dialog_open();
+	const float dim = covered ? 0.4f : 1.0f;
 	if (zone_ == Zone::Content) {
 		const Rect r = sections_[static_cast<size_t>(current_)]->focus_rect();
 		if (r.w > 0.0f && r.h > 0.0f)
-			return {r.cx(), r.cy(), 0.0f, 0.0f};
+			return {{r.x, r.y, r.w, r.h}, dim};
 		const Rect c = content_rect();
-		return {c.cx(), c.cy(), 0.0f, 0.0f};
+		return {{c.cx(), c.cy(), 0.0f, 0.0f}, 0.8f * dim};
 	}
+	// the rail: the item that has the pad, with a smaller and gentler light
 	const Rect item = rail_item_rect(current_);
-	return {item.cx(), item.cy(), 0.0f, 0.0f};
+	return {{item.x, item.y, item.w, item.h}, 0.75f * dim};
 }
 
 void App::update_effects(float dt) {
@@ -264,22 +282,12 @@ void App::update_effects(float dt) {
 		ring_.update(dt, 10.0f);
 		rail_focus_ = tween::lerp(rail_focus_, zone_ == Zone::Rail ? 1.0f : 0.0f, 1.0f - std::exp(-dt / 0.10f));
 	}
-	if (!started_ || reduced_) {
-		// Reduce motion: the light rests where the landscape's sun is, and the fog and drift stand still
-		light_x_ = 1180.0f;
-		light_y_ = 400.0f;
-		if (!started_) {
-			const Rect t = light_target();
-			light_x_ = t.x;
-			light_y_ = t.y;
-		}
-	} else {
-		const Rect t = light_target();
-		// debrid-manager: Polish P2. The light is no more than about 120 ms behind the focus (core/motion.hpp), and a held
-		// direction moves it evenly
-		light_x_ = light_follow(light_x_, t.x, dt);
-		light_y_ = light_follow(light_y_, t.y, dt);
-	}
+	// debrid-manager: the focus light. It rides the spring of a card's lift, so the light and the card arrive together (no more than about
+	// 0.1 s behind a steady move); under Reduce motion it goes to the focus at once and does nothing of its own
+	const LightAim aim = light_aim();
+	light_.aim(aim.box, aim.presence);
+	light_.set_gain(light_gain());
+	light_.update(dt, !started_ || reduced_);
 	rail_depth_.focus(zone_ == Zone::Rail ? current_ : -1);
 	rail_depth_.update(dt, !started_ || reduced_);
 	tab_pulse_ = std::max(0.0f, tab_pulse_ - dt * 5.0f);
@@ -621,11 +629,12 @@ void App::draw(hui::app::Frame &frame) const {
 			list.shadow({0.0f, -40.0f, 560.0f, kH + 80.0f}, 0.0f, 190.0f, fog.with_alpha(0.94f * shell));
 			list.shadow({300.0f, -150.0f, kW - 300.0f, 330.0f}, 0.0f, 150.0f, fog.with_alpha(0.90f * shell));
 		}
-		// the amber light that follows the focus
-		const float breathe = reduced_ ? 0.0f : hui::ui::breathe(fx_time_, 6.0f);
-		const float strength = 0.9f + 0.2f * breathe;
-		list.shadow({light_x_ - 470.0f, light_y_ - 290.0f, 940.0f, 580.0f}, 290.0f, 330.0f, k.accent.with_alpha(0.105f * strength));
-		list.shadow({light_x_ - 170.0f, light_y_ - 110.0f, 340.0f, 220.0f}, 110.0f, 170.0f, k.accent.with_alpha(0.085f * strength));
+		// the amber light that follows the focus: the wide glow, and the bloom out of the focused item's edge (the atmosphere shader's
+		// two terms, as two soft shapes)
+		const AtmosphereParams p = atmosphere_params();
+		list.shadow({p.light_x - 470.0f, p.light_y - 290.0f, 940.0f, 580.0f}, 290.0f, 330.0f, k.accent.with_alpha(0.105f * p.strength));
+		if (p.bloom > 0.003f)
+			list.shadow({p.focus_x, p.focus_y, p.focus_w, p.focus_h}, p.focus_radius, 150.0f * p.focus_reach, k.accent.with_alpha(0.17f * p.bloom));
 	}
 
 	const float startup_alpha = smooth01(startup_amount_);
@@ -750,7 +759,7 @@ void App::draw_section(hui::app::Frame &frame, int index, float alpha, float dy,
 	const Section &section = *sections_[static_cast<size_t>(index)];
 	EdgeFade fade;
 	SectionDraw d{list, live ? frame.overlay : discard_overlay_, live ? behind_ : discard_behind_, fade, frame.glass_texture, content_rect(), *snapshot_,
-	              live && zone_ == Zone::Content, time_};
+	              live && zone_ == Zone::Content, time_, light_};
 	const float shift = dy + (1.0f - in) * 18.0f;
 	if (alpha < 0.999f)
 		list.push_opacity(alpha);
@@ -806,6 +815,8 @@ void App::draw_rail(DrawList &list, float) const {
 	list.push_transform(1.0f, 0.0f, 0.0f, (1.0f - in) * -36.0f, 0.0f);
 	list.shadow({rail.x, rail.y + 8.0f, rail.w, rail.h}, 22.0f, 28.0f, Color{0, 0, 0, 0.45f});
 	list.bordered_rect(rail, 22.0f, k.card.with_alpha(0.92f), 1.0f, k.line.with_alpha(0.9f));
+	if (zone_ == Zone::Content)
+		light_surface(list, light_, rail, 22.0f);   // lit from the side of the content, by the focused card
 
 	// header: the mark and the name
 	draw_mark_flat(list, rail.x + 46.0f, rail.y + 56.0f, 46.0f, k.accent);
@@ -876,6 +887,8 @@ void App::draw_strip(DrawList &list, float) const {
 	list.push_transform(1.0f, 0.0f, 0.0f, 0.0f, (1.0f - in) * -20.0f);
 	list.shadow({strip.x, strip.y + 6.0f, strip.w, strip.h}, 22.0f, 22.0f, Color{0, 0, 0, 0.35f});
 	list.bordered_rect(strip, 22.0f, k.card.with_alpha(0.90f), 1.0f, k.line.with_alpha(0.9f));
+	if (zone_ == Zone::Content)
+		light_surface(list, light_, strip, 22.0f);
 
 	// the section's title
 	hui::ui::text(list, fonts.display, section_label(current()), strip.x + 30.0f, base(strip.cy(), 36.0f), 36.0f, k.text);

@@ -13,8 +13,10 @@ struct Push {
 	float a[4]; // time, light x, light y, strength
 	float b[4]; // shell, reduced motion, drift x, drift y
 	float c[4]; // target width, height
+	float d[4]; // the lit item: x, y, width, height
+	float e[4]; // its corner radius, reach, bloom
 };
-static_assert(sizeof(Push) == 48, "push constants must fit the 128 bytes every device has");
+static_assert(sizeof(Push) == 80, "push constants must fit the 128 bytes every device has");
 
 bool ok(VkResult r, const char *what) {
 	if (r == VK_SUCCESS)
@@ -365,6 +367,13 @@ void Atmosphere::record(VkCommandBuffer cmd, const AtmosphereParams &p) {
 	push.b[3] = p.drift_y;
 	push.c[0] = static_cast<float>(kWidth);
 	push.c[1] = static_cast<float>(kHeight);
+	push.d[0] = p.focus_x;
+	push.d[1] = p.focus_y;
+	push.d[2] = p.focus_w;
+	push.d[3] = p.focus_h;
+	push.e[0] = p.focus_radius;
+	push.e[1] = p.focus_reach;
+	push.e[2] = p.bloom;
 
 	VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
 	begin.renderPass = pass_;

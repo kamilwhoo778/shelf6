@@ -23,6 +23,7 @@
 #include "signin_card.hpp"
 #include "text_viewer.hpp"
 #include "theme.hpp"
+#include "light_draw.hpp"
 #include "ui_util.hpp"
 
 #include <algorithm>
@@ -876,11 +877,11 @@ void SettingsSection::update(const SectionFrame &f) {
 	focus_age_ += f.dt;
 
 	if (bar_) {
-		const Rect t = tab_rect(static_cast<int>(page_));
-		focus_rect_ = {t.cx(), t.cy(), 0.0f, 0.0f};
+		focus_rect_ = tab_rect(static_cast<int>(page_));
 	} else if (!rows_.empty()) {
 		const Rect c = row_rect(static_cast<size_t>(cell_));
-		focus_rect_ = {c.cx(), std::clamp(c.cy(), kArea.y, kArea.y + kArea.h), 0.0f, 0.0f};
+		const float y0 = std::max(c.y, kArea.y), y1 = std::min(c.y + c.h, kArea.y + kArea.h);
+		focus_rect_ = {c.x, y0, c.w, std::max(y1 - y0, 0.0f)};
 	}
 	build_hints();
 }
@@ -1114,6 +1115,7 @@ void SettingsSection::draw_row(const SectionDraw &d, size_t index, const Rect &r
 	paint.panel(r);
 	if (scope.dim() > 0.0f)
 		list.rounded_rect(r, context_.theme.radius_card, Color{0.0f, 0.0f, 0.0f, scope.dim()});
+	light_surface(list, d.light, r, context_.theme.radius_card);
 	paint.focus_ring(r, context_.theme.radius_card, f);
 
 	const float left = r.x + 36.0f;
@@ -1287,9 +1289,9 @@ void SettingsSection::draw_confirm(const SectionDraw &d) const {
 		hui::ui::text(list, context_.fonts.semibold, confirm_.yes, yes.cx(), baseline(yes.cy(), 26.0f), 26.0f, yes_on ? k.accent_text : k.danger, Align::center);
 		paint.focus_ring(yes, context_.glass_theme.radius, yes_on ? 1.0f : 0.0f);
 	} else {
-		paint.button(yes, confirm_.yes, ButtonKind::primary, Look{yes_on ? 1.0f : 0.0f, 0.0f, false});
+		lit_button(list, paint, yes, confirm_.yes, ButtonKind::primary, Look{yes_on ? 1.0f : 0.0f, 0.0f, false});
 	}
-	paint.button({x + yw + 20.0f, by, nw, 64.0f}, confirm_.no, confirm_.danger ? ButtonKind::primary : ButtonKind::secondary, Look{confirm_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
+	lit_button(list, paint, {x + yw + 20.0f, by, nw, 64.0f}, confirm_.no, confirm_.danger ? ButtonKind::primary : ButtonKind::secondary, Look{confirm_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
 	list.pop_transform();
 	list.pop_opacity();
 }

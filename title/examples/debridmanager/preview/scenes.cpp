@@ -155,6 +155,12 @@ SceneSetup library(const SceneEnv &env, SectionId section, bool signed_in, std::
 }
 
 SceneSetup library_torbox(const SceneEnv &env) { return library(env, SectionId::TorBox, true); }
+// debrid-manager: the focus light with Reduce motion on: it still sits on the focused card, with no breathing and no travel
+SceneSetup library_torbox_reduced(const SceneEnv &env) {
+	SceneSetup setup = library(env, SectionId::TorBox, true);
+	setup.reduced_motion = true;
+	return setup;
+}
 // debrid-manager: Polish P6. The frame-time readout, top right: a steady 60 fps with a slow frame now and then (debridmanager.cpp feeds it)
 SceneSetup frametime_overlay(const SceneEnv &env) {
 	SceneSetup setup = library(env, SectionId::TorBox, true);
@@ -404,6 +410,8 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("library-torbox", "TorBox library: two columns of cards, the card with a very long name focused", "cross,down,down,right", library_torbox) \
 	DM_SCENE("atmosphere-focus-left", "The atmosphere with the focus on a card in the left column: the amber light gathers there", "cross,down", library_torbox) \
 	DM_SCENE("atmosphere-focus-right", "The same screen with the focus moved to the right column: the light has followed", "cross,down,right", library_torbox) \
+	DM_SCENE_AT("atmosphere-focus-travel", "The focus has just moved from the left card to the right one (4 frames in): the bloom is on its way, the card lifts on the same spring", "cross,down,right", 166, library_torbox) \
+	DM_SCENE("atmosphere-focus-reduced", "The same with Reduce motion on: the light still sits on the focused card, no breathing, no travel", "cross,down,right", library_torbox_reduced) \
 	DM_SCENE_AT("transition-section-out", "R1 was pressed: the TorBox content fading out and sliding up, nothing of Real-Debrid yet (3 frames into the move)", "r1", 153, library_torbox) \
 	DM_SCENE_AT("transition-section-mid", "The swap point of the move: the old content is gone and the new one has not come yet, never two texts on top of each other (5 frames in)", "r1", 155, library_torbox) \
 	DM_SCENE_AT("transition-section-in", "Real-Debrid rising into place and fading in, nothing of TorBox left (7 frames in)", "r1", 157, library_torbox) \

@@ -1,4 +1,4 @@
-// Motion between places: the panels' presence, the section swap, the art's zoom, the light's lag (core/motion.hpp).
+// Motion between places: the panels' presence, the section swap, the art's zoom (core/motion.hpp). The light's own spring is core/light.hpp, tests/test_light.cpp.
 #include "check.hpp"
 #include "motion.hpp"
 
@@ -326,42 +326,6 @@ TEST(the_art_zooms_from_106_to_100_percent_in_1_2_s_then_breathes_slowly) {
 	CHECK(art_zoom(0.0f, true) == 1.0f);
 	CHECK(art_zoom(30.0f, true) == 1.0f);
 	CHECK(art_drift(30.0f, true) == 0.0f);
-}
-
-TEST(the_light_is_within_120_ms_of_the_focus_in_the_sense_of_one_time_constant) {
-	// it has covered 63% of the way after 120 ms, and is practically there (under 5%) after 0.36 s
-	float x = 0.0f;
-	for (int i = 0; i < 7; i++)   // 0.1167 s
-		x = light_follow(x, 100.0f, kDt);
-	CHECK(x > 60.0f);
-	for (int i = 0; i < 15; i++)
-		x = light_follow(x, 100.0f, kDt);
-	CHECK(x > 95.0f);
-	CHECK(light_follow(5.0f, 100.0f, 0.0f) == 5.0f);
-}
-
-TEST(a_held_direction_moves_the_light_evenly) {
-	// the focus steps 650 px every 110 ms (a held direction on a wide grid); the light's speed between steps stays within a
-	// narrow band instead of lurching: compare its per-frame step once it has caught the rhythm
-	float x = 0.0f, target = 0.0f;
-	float last = 0.0f, slowest = 1e9f, fastest = 0.0f;
-	for (int frame = 0; frame < 120; frame++) {
-		if (frame % 7 == 0)
-			target += 650.0f;
-		const float before = x;
-		x = light_follow(x, target, kDt);
-		if (frame > 40) {
-			const float step = x - before;
-			slowest = std::min(slowest, step);
-			fastest = std::max(fastest, step);
-		}
-		last = x;
-	}
-	(void)last;
-	CHECK(slowest > 0.0f);
-	CHECK(fastest / slowest < 5.0f);   // never stalls, never runs away: (a hard jump would be unbounded)
-	// and it is never more than 0.2 s of the focus's travel behind it (5570 px/s here)
-	CHECK(target - x < 5570.0f * 0.2f);
 }
 
 TEST_MAIN()

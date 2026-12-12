@@ -7,6 +7,7 @@
 // On success the card turns into a still page: a check mark in an amber disc, "Signed in", the account, Done.
 #include "signin_card.hpp"
 
+#include "light_draw.hpp"
 #include "theme.hpp"
 #include "ui_util.hpp"
 
@@ -246,7 +247,7 @@ void SigninCard::draw(const SectionDraw &d, const SigninView &view, const Accoun
 			hui::ui::text(list, context_.fonts.regular, fitted(context_.fonts.regular, account.detail, 26.0f, C.w - 160.0f), C.cx(), C.y + 436.0f, 26.0f, k.muted,
 			              Align::center);
 		const Rect b{C.cx() - 115.0f, C.y + C.h - 52.0f - 64.0f, 230.0f, 64.0f};
-		paint.button(b, "Done", ButtonKind::primary, Look{focus == 0 ? 1.0f : 0.0f, 0.0f, false});
+		lit_button(list, paint, b, "Done", ButtonKind::primary, Look{focus == 0 ? 1.0f : 0.0f, 0.0f, false});
 		list.pop_transform();
 		list.pop_opacity();
 		return;
@@ -293,7 +294,7 @@ void SigninCard::draw(const SectionDraw &d, const SigninView &view, const Accoun
 	}
 	for (int i = 0; i < count; i++) {
 		const bool primary = phase == SigninPhase::Failed && i == 0;
-		paint.button(button_rect(i, count), button_label(phase, i), primary ? ButtonKind::primary : ButtonKind::secondary, Look{focus == i ? 1.0f : 0.0f, 0.0f, false});
+		lit_button(list, paint, button_rect(i, count), button_label(phase, i), primary ? ButtonKind::primary : ButtonKind::secondary, Look{focus == i ? 1.0f : 0.0f, 0.0f, false});
 	}
 	list.pop_transform();
 	list.pop_opacity();

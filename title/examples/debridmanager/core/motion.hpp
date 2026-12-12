@@ -9,7 +9,7 @@
 //     rail's side and fades in over the rest.
 //   - art_zoom(): the full-screen art of the Install details comes in with a slow zoom (1.06 -> 1.0 over 1.2 s) and then
 //     breathes very slowly.
-//   - light_follow(): how fast the amber light chases the focus (no more than about 120 ms behind it).
+//   (the amber light that follows the focus has its own file, core/light.hpp: it rides the same spring as a card's lift.)
 #pragma once
 
 #include <algorithm>
@@ -24,7 +24,6 @@ constexpr float kPanelFrom = 0.96f;      // a panel opens from this scale
 constexpr float kSwapDistance = 24.0f;   // px a section's content travels when it changes places
 constexpr float kFadeIn = 0.12f;         // Reduce motion: plain fades
 constexpr float kFadeOut = 0.08f;
-constexpr float kLightLag = 0.12f;       // s: the light's time constant toward the focus
 
 // One step of a damped spring toward `target`: the exact solution (so it is the same at any frame rate), underdamped for
 // damping < 1 and critically damped from 1 on.
@@ -184,15 +183,6 @@ inline float art_zoom(float t, bool reduced) {
 // How far the picture drifts sideways, as a fraction of the zoom it has to spare ((zoom - 1) * width / 2): -1 .. 1
 inline float art_drift(float t, bool reduced) {
 	return reduced ? 0.0f : std::sin(std::max(t, 0.0f) * 6.2831853f / 70.0f);
-}
-
-// The amber light's position, one step toward the focus: an exponential approach with a time constant of kLightLag, so a held
-// direction (a focus step every 110 ms) moves it evenly instead of in jumps, and it is within a tenth of a step of the focus
-// 0.3 s after the last one
-inline float light_follow(float value, float target, float dt) {
-	if (dt <= 0.0f)
-		return value;
-	return target + (value - target) * std::exp(-dt / kLightLag);
 }
 
 } // namespace dm
