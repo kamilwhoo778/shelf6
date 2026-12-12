@@ -74,5 +74,10 @@ target_sources(samples PRIVATE
 	${CMAKE_CURRENT_LIST_DIR}/overlay_theme.cpp
 	${CMAKE_CURRENT_LIST_DIR}/hui_platform.cpp)
 target_include_directories(samples PRIVATE ${PS5_UI_KIT}/src ${CMAKE_CURRENT_LIST_DIR})
+# debrid-manager: the program's own headers (kit/app.hpp, which prelude.h includes) are found from here. Added
+# after the kit's include path, so the kit's own headers (core/version.hpp...) keep winning name clashes.
+foreach(id IN LISTS PS5_SAMPLES)
+	target_include_directories(samples PRIVATE ${ROOT}/examples/${id})
+endforeach()
 target_compile_definitions(samples PRIVATE PS5_UI)
 file(WRITE ${CMAKE_BINARY_DIR}/ui.txt "${PS5_UI_KIT}\n")

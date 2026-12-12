@@ -8,6 +8,7 @@ submodule) stay out, and the samples that use them get the replacements here.
 | Path under `/app0/assets/` | Asset | Author | Licence | Samples |
 | --- | --- | --- | --- | --- |
 | `Roboto-Medium.ttf` | [Roboto Medium](https://fonts.google.com/specimen/Roboto) | Christian Robertson (Google Fonts) | Apache-2.0 | all |
+| `dm/app-backdrop.png` | [Debrid Manager backdrop](https://github.com/JohninNLD/debrid-manager-ps5) (title/art/home-backdrop.png (the home-screen landscape) scaled to 1920x1080; debrid-manager: the shell dims it to about 35%) | The Debrid Manager project | GPL-3.0-or-later | all |
 | `hui/fonts/inter-regular.huifont` | [Inter Regular](https://github.com/rsms/inter) (a signed-distance-field atlas, made by ps5-homebrew-ui's tools/bake-fonts.sh) | The Inter Project Authors | OFL-1.1 | the UI module |
 | `hui/fonts/inter-semibold.huifont` | [Inter SemiBold](https://github.com/rsms/inter) (a signed-distance-field atlas, made by ps5-homebrew-ui's tools/bake-fonts.sh) | The Inter Project Authors | OFL-1.1 | the UI module |
 | `hui/fonts/montserrat-medium.huifont` | [Montserrat Medium](https://github.com/JulietaUla/Montserrat) (a signed-distance-field atlas, made by ps5-homebrew-ui's tools/bake-fonts.sh) | The Montserrat Project Authors | OFL-1.1 | the UI module |

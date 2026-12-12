@@ -1,13 +1,11 @@
 /*
  * Debrid Manager - its program, made from the PS5 Vulkan Template's UI starter.
  *
- * One complete design of PS5_VKHomebrewUI's kit (ps5/ui/kit.hpp) fills the
- * screen: its procedural backdrop, its scene, its frosted overlay and its post
- * overlay, its sounds on the console's audio output, its rumble and its light
- * bar colour. There is no switcher: every button is the design's, and holding
- * OPTIONS for a second leaves (back to the menu, or out of a title of one
- * program). The design is this title's copy of the kit's "settings", in
- * kit/screen.cpp, to change at will.
+ * The title is the full-screen front end of the Debrid Manager service. The kit (ps5/ui/kit.hpp) draws it:
+ * its renderer, fonts, sounds, rumble and light bar; the screens are this title's own (kit/app.cpp: the
+ * startup screen and the shell, kit/sections.cpp: the rail's sections, kit/mark3d.cpp: the lit 3D mark).
+ * The service's data comes from a worker thread over loopback HTTP (core/). There is no screen switcher and
+ * no hold-to-leave: the OPTIONS menu closes the title, as does the PS button.
  *
  * Copyright (C) 2026 Mihawk
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -15,30 +13,18 @@
 
 #include "kit.hpp"
 
-// The design on screen: this title's own, in kit/screen.cpp
-std::unique_ptr<hui::app::Concept> makeScreen(hui::app::Context &context)
-{
-#if defined(DM_PREVIEW)
-	// debrid-manager: the Mac preview draws the scene DM_PREVIEW_SCENE names (preview/scenes.cpp)
-	return dm::preview::chosen_scene().make(context, dm::preview::environment());
-#else
-	return ps5ui::make_screen(context);
-#endif
-}
-
 class VulkanExample : public ps5ui::KitExample
 {
 public:
-	// What a design receives: the fonts, the sample content, the live numbers
-	// it may show and the settings it may change
+	// What the screens receive: the fonts, the sample content, the live numbers they may show and the
+	// settings they may change (Reduce motion is one)
 	hui::Settings choices;
 	hui::app::Telemetry telemetry;
 	std::unique_ptr<hui::app::Context> context;
-	std::unique_ptr<hui::app::Concept> screen;
+	std::unique_ptr<dm::ui::App> app;
+	dm::ui::Mark3D mark;
 	hui::app::Frame frame;
 	hui::ui::Feedback feedback;
-	ps5ui::HoldToLeave leaving;
-	hui::gfx::DrawList leavingList;
 	double fpsSeconds{ 0.0 };
 	int fpsFrames{ 0 };
 
@@ -50,6 +36,27 @@ public:
 		settings.overlay = false;
 		ps5.ownOverlay = true;
 		defaultClearColor = { { 0.0f, 0.0f, 0.0f, 1.0f } };
+	}
+
+	// The landscape the shell draws under everything: a PNG in the title's assets, decoded here (core/pngdecode.cpp)
+	// and uploaded as a texture. Without it the shell still draws, on graphite.
+	std::uint32_t loadBackdrop(int &width, int &height)
+	{
+		std::string root = kit.assets;
+		const size_t slash = root.rfind("/hui");
+		if (slash != std::string::npos) {
+			root.resize(slash);
+		}
+		const std::vector<uint8_t> file = dm::read_file(root + "/dm/app-backdrop.png");
+		dm::Image image;
+		std::string error;
+		if (file.empty() || !dm::decode_png(file.data(), file.size(), image, &error)) {
+			std::fprintf(stderr, "[Debrid Manager] no backdrop (%s)\n", file.empty() ? "file missing" : error.c_str());
+			return 0;
+		}
+		width = image.width;
+		height = image.height;
+		return kit.renderer.create_texture(image.width, image.height, image.rgba.data());
 	}
 
 	void prepare() override
@@ -65,20 +72,30 @@ public:
 		prepareKit();
 #endif
 		context = std::make_unique<hui::app::Context>(hui::app::Context{ kit.fonts, kit.catalog, telemetry, choices });
-		screen = makeScreen(*context);
-		screen->enter();
+
+		dm::ui::Resources resources;
+		resources.backdrop_texture = loadBackdrop(resources.backdrop_width, resources.backdrop_height);
+		if (mark.init(physicalDevice, device, pipelineCache, maxConcurrentFrames)) {
+			resources.mark = &mark;
+			resources.mark_texture = kit.renderer.import_texture(mark.view());
+		}
+
+		std::shared_ptr<dm::DataSource> source;
+		dm::SectionId first = dm::SectionId::TorBox;
+#if defined(DM_PREVIEW)
+		// debrid-manager: the Mac preview feeds the shell a scripted Snapshot (preview/scenes.cpp)
+		const dm::preview::SceneSetup setup = dm::preview::chosen_scene().make(dm::preview::environment());
+		source = setup.source;
+		first = setup.section;
+		choices.reduced_motion = setup.reduced_motion;
+#else
+		source = std::make_shared<dm::WorkerSource>();
+#endif
+		app = std::make_unique<dm::ui::App>(*context, resources, source, first);
+		app->enter();
 		kit.apply(choices);
 		feedback.play(hui::audio::Cue::welcome);
 		prepared = true;
-	}
-
-	// Holding OPTIONS for a second leaves; a press is the design's
-	void holdOptions(float dt)
-	{
-		leaving.label = ps5.optionsEnds ? "Back to the menu" : "Close";
-		if (!ps5.frameBudget && leaving.update(dt, (ps5_pad().held & PAD_OPTIONS) != 0)) {
-			quit = true;
-		}
 	}
 
 	void updateTelemetry()
@@ -111,7 +128,7 @@ public:
 		}
 		prepareFrame();
 		const float dt = std::min(frameTimer, 0.05f);
-		// A test run ignores the pad: the design shows its entrance and rests
+		// A test run ignores the pad: the screen shows its entrance and rests
 		hui::InputFrame input = kit.input();
 		if (ps5.frameBudget) {
 			input = hui::InputFrame{};
@@ -121,28 +138,27 @@ public:
 			input = dm::preview::input_at(ps5.framesDrawn);
 #endif
 		}
-		holdOptions(dt);
 		updateTelemetry();
-		screen->update(input, dt, feedback);
-		// CIRCLE the design did not take (it answers the CIRCLE it uses with a cue) leaves
-		if (!ps5.frameBudget && input.is_pressed(hui::Action::back) && feedback.cues.empty()) {
+		app->update(input, dt, feedback);
+		// OPTIONS, Close: the app asks to leave. Nothing else does (CIRCLE goes back inside the app).
+		if (app->close_requested()) {
 			quit = true;
 		}
 		if (context->settings_changed) {
 			context->settings_changed = false;
 			kit.apply(choices);
 		}
-		kit.play(feedback, screen->info().sounds, choices.haptics);
+		kit.play(feedback, app->info().sounds, choices.haptics);
 		feedback.clear();
 		if (choices.light_bar) {
-			kit.light_bar(screen->info().accent);
+			kit.light_bar(app->info().accent);
 		}
 		kit.tick(dt);
 
-		// backdrop, scene, [the glass copy], overlay, post: the order a design is drawn in
+		// backdrop, scene, [the glass copy], overlay, post: the order a screen is drawn in
 		frame.reset();
 		frame.glass_texture = kit.renderer.glass_texture();
-		screen->draw(frame);
+		app->draw(frame);
 		kit.renderer.begin();
 		kit.renderer.backdrop(frame.backdrop);
 		kit.renderer.draw(frame.scene);
@@ -151,10 +167,8 @@ public:
 		}
 		kit.renderer.draw(frame.overlay);
 		kit.renderer.backdrop(frame.post);
-		leavingList.clear();
-		leaving.draw(leavingList, kit.fonts, ps5ui::active_theme());
-		kit.renderer.draw(leavingList);
-		buildKitCommandBuffer();
+		// the 3D mark's pass runs ahead of the kit's own
+		buildKitCommandBuffer(nullptr, [this](VkCommandBuffer cmd) { app->record_offscreen(cmd, currentBuffer); });
 		submitFrame();
 	}
 
@@ -163,6 +177,7 @@ public:
 		if (device) {
 			vkDeviceWaitIdle(device);
 		}
+		mark.release();
 	}
 };
 

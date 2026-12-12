@@ -1,0 +1,85 @@
+// Debrid Manager - the rail's sections as they stand today: an empty state for each, behind the Section
+// interface (section.hpp). Tasks 6 to 10 swap the real screens in here, one entry at a time.
+#include "section.hpp"
+
+#include <string>
+
+#include "icons.hpp"
+#include "theme.hpp"
+
+namespace dm::ui {
+
+using hui::gfx::Color;
+using hui::gfx::Rect;
+
+namespace {
+
+struct Words {
+	std::string headline;
+	std::string body;
+};
+
+// What each section says while it has nothing to show. Plain language, one idea per line.
+Words empty_words(SectionId id, bool signed_in, int active) {
+	if (id == SectionId::Downloads && active > 0)
+		return {std::to_string(active) + (active == 1 ? " download is running" : " downloads are running"),
+		        "The full list, with each file's speed and progress, comes next."};
+	switch (id) {
+	case SectionId::TorBox:
+		return signed_in ? Words{"TorBox is signed in", "Your TorBox library will be listed here."}
+		                 : Words{"Sign in to TorBox", "Your TorBox library appears here once you sign in."};
+	case SectionId::RealDebrid:
+		return signed_in ? Words{"Real-Debrid is signed in", "Your Real-Debrid downloads will be listed here."}
+		                 : Words{"Sign in to Real-Debrid", "Your Real-Debrid downloads appear here once you sign in."};
+	case SectionId::Premiumize:
+		return signed_in ? Words{"Premiumize is signed in", "Your Premiumize cloud will be listed here."}
+		                 : Words{"Sign in to Premiumize", "Your Premiumize cloud appears here once you sign in."};
+	case SectionId::Downloads:
+		return {"No downloads yet", "Pick something from a provider and it shows up here with its speed and progress."};
+	case SectionId::Install:
+		return {"Nothing to install yet", "Finished downloads that can be installed on this console are listed here."};
+	case SectionId::Settings:
+		return {"Settings", "Download folder, speed and sound options will be listed here."};
+	}
+	return {"", ""};
+}
+
+class PlaceholderSection final : public Section {
+public:
+	PlaceholderSection(SectionContext &context, SectionId id) : context_(context), id_(id) {}
+
+	SectionId id() const override { return id_; }
+	void update(const SectionFrame &) override {}
+
+	void draw(const SectionDraw &d) const override {
+		const Tokens &k = tokens();
+		const Words words = empty_words(id_, provider_signed_in(d.snapshot, id_), d.snapshot.summary.active);
+		const float w = 860.0f, h = 400.0f;
+		const Rect card{d.area.cx() - w / 2, d.area.cy() - h / 2 - 10.0f, w, h};
+		hui::ui::Painter paint(d.list, context_.fonts, context_.theme);
+		paint.panel(card);
+		// the section's icon in a soft amber disc
+		const float icon_y = card.y + 108.0f;
+		d.list.circle(card.cx(), icon_y, 58.0f, k.accent.with_alpha(0.12f));
+		d.list.ring(card.cx(), icon_y, 58.0f, 2.0f, k.accent.with_alpha(0.45f));
+		draw_section_icon(d.list, context_.fonts, id_, card.cx(), icon_y, 58.0f, k.accent);
+		hui::ui::text(d.list, context_.fonts.display, words.headline, card.cx(), card.y + 232.0f, 44.0f, k.text, hui::gfx::Align::center);
+		hui::ui::paragraph(d.list, context_.fonts.regular, words.body, card.cx(), card.y + 288.0f, 28.0f, w - 140.0f, 40.0f, k.muted, 3,
+		                   hui::gfx::Align::center);
+	}
+
+private:
+	SectionContext &context_;
+	SectionId id_;
+};
+
+} // namespace
+
+std::vector<std::unique_ptr<Section>> make_sections(SectionContext &context) {
+	std::vector<std::unique_ptr<Section>> sections;
+	for (int i = 0; i < kSectionCount; i++)
+		sections.push_back(std::make_unique<PlaceholderSection>(context, static_cast<SectionId>(i)));
+	return sections;
+}
+
+} // namespace dm::ui

@@ -1,0 +1,39 @@
+// Debrid Manager - "Graphite + Amber", the title's design language, as a kit theme.
+//
+// The tokens are the web page's (web/style.css) so the title and the phone-era page share one identity:
+// graphite surfaces, warm off-white text and one amber accent. The theme restyles every kit widget; the
+// shell's own drawing reads the same tokens through tokens().
+#pragma once
+
+#include "gfx/draw_list.hpp"
+#include "ui/theme.hpp"
+
+namespace dm::ui {
+
+struct Tokens {
+	hui::gfx::Color page;        // #101215
+	hui::gfx::Color card;        // #191d23
+	hui::gfx::Color raised;      // #22272e
+	hui::gfx::Color text;        // #f1f0eb
+	hui::gfx::Color muted;       // #a9b0ba
+	hui::gfx::Color line;        // #343b45
+	hui::gfx::Color control;     // #657180
+	hui::gfx::Color accent;      // #e8b86d
+	hui::gfx::Color accent_text; // #17130d
+	hui::gfx::Color danger;      // #f0a29b
+	hui::gfx::Color success;     // #97c9ac
+	hui::gfx::Color warn;        // #e8b86d
+};
+const Tokens &tokens();
+
+// The theme everything is drawn in: soft surfaces (a card on a drop shadow), radius 14, card radius 22,
+// glass sounds, springs with omega 18 and damping 0.9.
+const hui::ui::Theme &graphite_amber();
+// The same theme with frosted-glass surfaces, for panels that float over the screen (menus, toasts, the
+// details panel). Draw them on the overlay list with the frame's glass copy.
+const hui::ui::Theme &graphite_amber_glass();
+
+constexpr float kSpringOmega = 18.0f;
+constexpr float kSpringDamping = 0.9f;
+
+} // namespace dm::ui

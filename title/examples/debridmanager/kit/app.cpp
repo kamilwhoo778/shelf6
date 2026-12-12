@@ -1,0 +1,721 @@
+#include "app.hpp"
+
+#include "../core/version.hpp"
+#include "icons.hpp"
+#include "theme.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <string>
+
+namespace dm::ui {
+
+using hui::gfx::Align;
+using hui::gfx::Color;
+using hui::gfx::DrawList;
+using hui::gfx::Rect;
+using hui::InputFrame;
+using hui::audio::Cue;
+namespace tween = hui::tween;
+
+namespace {
+
+constexpr float kW = hui::gfx::kVirtualWidth;
+constexpr float kH = hui::gfx::kVirtualHeight;
+constexpr float kPi = 3.14159265f;
+
+// The text's baseline for a line of `size` pixels centred vertically on cy
+float base(float cy, float size) { return cy + size * 0.36f; }
+
+float smooth01(float t) {
+	t = std::clamp(t, 0.0f, 1.0f);
+	return t * t * (3.0f - 2.0f * t);
+}
+
+Color tone_color(Tone tone) {
+	const Tokens &k = tokens();
+	switch (tone) {
+	case Tone::Good: return k.success;
+	case Tone::Busy: return k.accent;
+	case Tone::Warning: return k.warn;
+	case Tone::Bad: return k.danger;
+	default: return k.muted;
+	}
+}
+
+Color toast_color(ToastKind kind) {
+	const Tokens &k = tokens();
+	switch (kind) {
+	case ToastKind::Success: return k.success;
+	case ToastKind::Warning: return k.warn;
+	case ToastKind::Error: return k.danger;
+	default: return k.accent;
+	}
+}
+
+// The rail's items, separators and the rest of the layout, in the 1920x1080 canvas. Everything sits inside
+// the 96 px / 54 px safe margins.
+constexpr float kRailX = 96.0f, kRailY = 54.0f, kRailW = 320.0f, kRailH = 880.0f;
+constexpr float kContentX = 456.0f;
+constexpr float kRight = 1824.0f;
+constexpr float kStripH = 64.0f;
+constexpr float kHintY = 996.0f;
+
+} // namespace
+
+// ---------- layout ----------
+
+Rect App::rail_rect() { return {kRailX, kRailY, kRailW, kRailH}; }
+
+Rect App::rail_item_rect(int index) {
+	const float y = 166.0f + static_cast<float>(index) * 88.0f + (index >= 3 ? 20.0f : 0.0f);
+	return {kRailX + 16.0f, y, kRailW - 32.0f, 80.0f};
+}
+
+Rect App::strip_rect() { return {kContentX, kRailY, kRight - kContentX, kStripH}; }
+
+Rect App::content_rect() { return {kContentX, 142.0f, kRight - kContentX, 790.0f}; }
+
+std::vector<App::MenuItem> App::menu_items() const {
+	std::vector<MenuItem> items;
+	if (!startup_showing())
+		items.push_back(MenuItem::Settings);
+	items.push_back(MenuItem::ReduceMotion);
+	items.push_back(MenuItem::Close);
+	return items;
+}
+
+Rect App::menu_rect() const {
+	const float h = 96.0f + static_cast<float>(menu_items().size()) * 72.0f + 24.0f;
+	return {kRight - 520.0f, 134.0f, 520.0f, h};
+}
+
+Rect App::menu_row_rect(int index) const {
+	const Rect m = menu_rect();
+	return {m.x + 16.0f, m.y + 88.0f + static_cast<float>(index) * 72.0f, m.w - 32.0f, 64.0f};
+}
+
+// ---------- construction ----------
+
+App::App(hui::app::Context &context, Resources resources, std::shared_ptr<DataSource> source, SectionId first)
+    : context_(context),
+      res_(resources),
+      source_(std::move(source)),
+      snapshot_(source_->snapshot()),
+      section_context_{*source_, context.fonts, graphite_amber(), graphite_amber_glass(), toasts_, reduced_},
+      sections_(make_sections(section_context_)),
+      current_(static_cast<int>(first)) {}
+
+App::~App() = default;
+
+const hui::app::ConceptInfo &App::info() const {
+	static const hui::app::ConceptInfo kInfo{
+	    "debridmanager",
+	    "Debrid Manager",
+	    "Downloads from your debrid services, on the console",
+	    "title/examples/debridmanager/kit/app.cpp",
+	    hui::audio::SoundSet::glass,
+	    tokens().accent,
+	    {},
+	};
+	return kInfo;
+}
+
+void App::enter() {
+	sections_[static_cast<size_t>(current_)]->enter();
+	source_->set_downloads_open(current() == SectionId::Downloads);
+}
+
+void App::record_offscreen(VkCommandBuffer cmd, std::uint32_t frame) {
+	// The mark is drawn only while the startup screen is up
+	if (res_.mark && res_.mark->ready() && startup_amount_ > 0.01f)
+		res_.mark->record(cmd, frame, anim_);
+}
+
+// ---------- update ----------
+
+void App::switch_section(int index, bool keep_zone, hui::ui::Feedback &fb) {
+	if (index == current_)
+		return;
+	sections_[static_cast<size_t>(current_)]->leave();
+	current_ = index;
+	sections_[static_cast<size_t>(current_)]->enter();
+	source_->set_downloads_open(current() == SectionId::Downloads);
+	if (!keep_zone || !sections_[static_cast<size_t>(current_)]->focusable())
+		zone_ = Zone::Rail;
+	tab_pulse_ = 1.0f;
+	(void)fb;
+}
+
+Rect App::light_target() const {
+	if (startup_amount_ > 0.5f)
+		return {960.0f, 380.0f, 0.0f, 0.0f};
+	if (zone_ == Zone::Content) {
+		const Rect r = sections_[static_cast<size_t>(current_)]->focus_rect();
+		if (r.w > 0.0f && r.h > 0.0f)
+			return {r.cx(), r.cy(), 0.0f, 0.0f};
+		const Rect c = content_rect();
+		return {c.cx(), c.cy(), 0.0f, 0.0f};
+	}
+	const Rect item = rail_item_rect(current_);
+	return {item.cx(), item.cy(), 0.0f, 0.0f};
+}
+
+void App::update_effects(float dt) {
+	const float omega = graphite_amber().omega;
+	pill_.target(rail_item_rect(current_));
+	const Progress progress = aggregate_progress(*snapshot_);
+	ring_.target = progress.known ? static_cast<float>(progress.fraction) : 0.0f;
+	if (!started_ || reduced_) {
+		pill_.snap(rail_item_rect(current_));
+		ring_.snap(ring_.target);
+		rail_focus_ = zone_ == Zone::Rail ? 1.0f : 0.0f;
+	} else {
+		pill_.update(dt, omega);
+		ring_.update(dt, 10.0f);
+		rail_focus_ = tween::lerp(rail_focus_, zone_ == Zone::Rail ? 1.0f : 0.0f, 1.0f - std::exp(-dt / 0.10f));
+	}
+	if (!started_ || reduced_) {
+		// Reduce motion: the light rests where the landscape's sun is, and the fog and drift stand still
+		light_x_ = 1180.0f;
+		light_y_ = 400.0f;
+		if (!started_) {
+			const Rect t = light_target();
+			light_x_ = t.x;
+			light_y_ = t.y;
+		}
+	} else {
+		const Rect t = light_target();
+		light_x_ = ease_toward(light_x_, t.x, dt, 0.6f);
+		light_y_ = ease_toward(light_y_, t.y, dt, 0.6f);
+	}
+	tab_pulse_ = std::max(0.0f, tab_pulse_ - dt * 5.0f);
+	try_pulse_.update(dt, 6.0f);
+}
+
+void App::open_menu(hui::ui::Feedback &fb) {
+	menu_.open = true;
+	menu_.index = 0;
+	menu_.pill.snap(menu_row_rect(0));
+	fb.play(Cue::modal_open);
+}
+
+void App::close_menu(hui::ui::Feedback &fb) {
+	menu_.open = false;
+	fb.play(Cue::modal_close);
+}
+
+void App::update_menu(const InputFrame &input, hui::ui::Feedback &fb) {
+	const std::vector<MenuItem> items = menu_items();
+	const int n = static_cast<int>(items.size());
+	if (input.is_pressed(hui::Action::back) || input.is_pressed(hui::Action::menu)) {
+		close_menu(fb);
+		return;
+	}
+	if (input.nav == hui::Direction::down && menu_.index + 1 < n) {
+		menu_.index++;
+		fb.play(Cue::focus);
+	} else if (input.nav == hui::Direction::up && menu_.index > 0) {
+		menu_.index--;
+		fb.play(Cue::focus);
+	}
+	if (input.is_pressed(hui::Action::confirm)) {
+		switch (items[static_cast<size_t>(menu_.index)]) {
+		case MenuItem::Settings:
+			menu_.open = false;
+			switch_section(static_cast<int>(SectionId::Settings), false, fb);
+			fb.play(Cue::select);
+			break;
+		case MenuItem::ReduceMotion:
+			context_.settings.reduced_motion = !context_.settings.reduced_motion;
+			context_.settings_changed = true;
+			fb.play(Cue::toggle);
+			break;
+		case MenuItem::Close:
+			close_requested_ = true;
+			fb.play(Cue::back);
+			break;
+		}
+	}
+}
+
+void App::update_startup(const InputFrame &input, float, hui::ui::Feedback &fb) {
+	if (snapshot_->daemon.state == DaemonState::Failed && input.is_pressed(hui::Action::confirm)) {
+		source_->retry();
+		try_pulse_.trigger();
+		fb.play(Cue::select);
+	}
+}
+
+void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb) {
+	Section &section = *sections_[static_cast<size_t>(current_)];
+	InputFrame forward = input;
+
+	const bool dialog = section.dialog_open();
+	// L1 and R1 cycle the sections from anywhere (not under a dialog)
+	if (!dialog) {
+		if (input.is_pressed(hui::Action::page_next)) {
+			switch_section(static_cast<int>(cycle_section(current(), 1)), true, fb);
+			fb.play(Cue::tab);
+		} else if (input.is_pressed(hui::Action::page_prev)) {
+			switch_section(static_cast<int>(cycle_section(current(), -1)), true, fb);
+			fb.play(Cue::tab);
+		}
+	}
+
+	Section &now = *sections_[static_cast<size_t>(current_)];
+	if (input.is_pressed(hui::Action::back)) {
+		BackState state;
+		state.dialog_open = now.dialog_open();
+		state.zone = zone_;
+		state.section_depth = now.depth();
+		switch (next_back(state)) {
+		case BackAction::CloseDialog:
+		case BackAction::SectionBack:
+			if (!now.back() && !state.dialog_open)
+				zone_ = Zone::Rail;
+			fb.play(Cue::back);
+			forward.pressed &= ~hui::action_bit(hui::Action::back);
+			break;
+		case BackAction::FocusRail:
+			zone_ = Zone::Rail;
+			fb.play(Cue::back);
+			forward.pressed &= ~hui::action_bit(hui::Action::back);
+			break;
+		default: break;
+		}
+	}
+
+	if (zone_ == Zone::Rail) {
+		if (input.nav == hui::Direction::down || input.nav == hui::Direction::up) {
+			const SectionId next = step_section(current(), input.nav == hui::Direction::down ? 1 : -1);
+			if (next != current()) {
+				switch_section(static_cast<int>(next), false, fb);
+				fb.play(Cue::focus);
+			}
+		}
+		if ((input.is_pressed(hui::Action::confirm) || input.nav == hui::Direction::right) && now.focusable()) {
+			zone_ = Zone::Content;
+			fb.play(Cue::select);
+			forward.pressed &= ~hui::action_bit(hui::Action::confirm);
+			forward.nav = hui::Direction::none;
+		}
+	}
+
+	// The section always updates; it sees the pad only while it has the focus
+	InputFrame seen = zone_ == Zone::Content ? forward : InputFrame{};
+	seen.connected = input.connected;
+	SectionFrame frame{seen, zone_ == Zone::Content, dt, *snapshot_, fb};
+	now.update(frame);
+	if (zone_ == Zone::Content && now.wants_rail())
+		zone_ = Zone::Rail;
+}
+
+void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback) {
+	dt = std::min(dt, 0.05f);
+	source_->tick(dt);
+	snapshot_ = source_->snapshot();
+	reduced_ = context_.settings.reduced_motion;
+	time_ += dt;
+	if (!reduced_)
+		fx_time_ += dt;
+	toasts_.update(dt);
+
+	// A replacement that failed leaves the older service running: say so once, in plain words
+	const std::string &warning = snapshot_->daemon.warning;
+	if (warning != last_warning_) {
+		last_warning_ = warning;
+		if (!warning.empty()) {
+			toasts_.push(warning, ToastKind::Warning, 9.0f);
+			feedback.play(Cue::notify);
+		}
+	}
+
+	// The startup screen runs until the service answers and the strands have merged
+	const bool connected = snapshot_->connected();
+	const bool failed = snapshot_->daemon.state == DaemonState::Failed;
+	if (startup_active_) {
+		anim_.update(dt, connected, failed, reduced_);
+		if (connected && anim_.state() == mark::MarkState::Done)
+			startup_active_ = false;
+	} else if (failed) {
+		startup_active_ = true;
+		anim_ = mark::MarkAnim();
+	}
+	const auto settle = [&](float &value, float target, float tau) {
+		value = (reduced_ || !started_) ? target : ease_toward(value, target, dt, tau);
+		if (std::fabs(value - target) < 0.002f)
+			value = target;
+	};
+	settle(startup_amount_, startup_active_ ? 1.0f : 0.0f, 0.22f);
+	settle(failed_amount_, startup_active_ && failed ? 1.0f : 0.0f, 0.30f);
+	settle(shell_in_, startup_active_ ? 0.0f : 1.0f, 0.30f);
+
+	// The menu eases open and closed
+	menu_.amount = ease_toward(menu_.amount, menu_.open ? 1.0f : 0.0f, reduced_ ? 1.0f : dt, 0.08f);
+	if (std::fabs(menu_.amount - (menu_.open ? 1.0f : 0.0f)) < 0.01f)
+		menu_.amount = menu_.open ? 1.0f : 0.0f;
+	if (menu_.open) {
+		const Rect target = menu_row_rect(menu_.index);
+		menu_.pill.target(target);
+		if (reduced_)
+			menu_.pill.snap(target);
+		else
+			menu_.pill.update(dt, graphite_amber().omega);
+	}
+
+	if (menu_.open) {
+		update_menu(input, feedback);
+	} else if (input.is_pressed(hui::Action::menu)) {
+		open_menu(feedback);
+	} else if (startup_showing()) {
+		update_startup(input, dt, feedback);
+	} else {
+		update_shell(input, dt, feedback);
+	}
+
+	update_effects(dt);
+	started_ = true;
+}
+
+// ---------- drawing ----------
+
+void App::draw(hui::app::Frame &frame) const {
+	const Tokens &k = tokens();
+	frame.backdrop = graphite_amber().backdrop;
+	frame.backdrop.time = fx_time_ * 0.35f;
+	// A soft vignette over everything: the edges fall into graphite so the text near them stays readable
+	frame.post.mode = hui::gfx::BackdropMode::vignette;
+	frame.post.colors[0] = Color{0.04f, 0.045f, 0.055f, 1.0f};
+	frame.post.params[0] = 0.55f;
+
+	DrawList &list = frame.scene;
+	// the landscape, dimmed to about 35% and drifting very slowly (under 1% of the width a minute)
+	if (res_.backdrop_texture) {
+		const float dx = reduced_ ? 0.0f : 36.0f * std::sin(fx_time_ * 2.0f * kPi / 900.0f);
+		const float dy = reduced_ ? 0.0f : 12.0f * std::sin(fx_time_ * 2.0f * kPi / 700.0f + 1.0f);
+		list.image(res_.backdrop_texture, {-kW * 0.02f + dx, -kH * 0.02f + dy, kW * 1.04f, kH * 1.04f}, hui::gfx::kFullUv,
+		           Color{0.36f, 0.36f, 0.36f, 0.88f});
+	}
+	// the amber light that follows the focus
+	{
+		const float breathe = reduced_ ? 0.0f : hui::ui::breathe(fx_time_, 6.0f);
+		const float strength = 0.9f + 0.2f * breathe;
+		list.shadow({light_x_ - 470.0f, light_y_ - 290.0f, 940.0f, 580.0f}, 290.0f, 330.0f, k.accent.with_alpha(0.105f * strength));
+		list.shadow({light_x_ - 170.0f, light_y_ - 110.0f, 340.0f, 220.0f}, 110.0f, 170.0f, k.accent.with_alpha(0.085f * strength));
+	}
+
+	const float startup_alpha = smooth01(startup_amount_);
+	if (startup_amount_ > 0.003f)
+		draw_startup(list, startup_alpha);
+	if (startup_amount_ < 0.997f)
+		draw_shell(frame, 1.0f - startup_alpha);
+
+	// Floating panels: toasts and the menu sit on frosted glass
+	const bool toasts = !toasts_.empty();
+	const bool dialog = !startup_showing() && sections_[static_cast<size_t>(current_)]->dialog_open();
+	frame.glass = toasts || menu_.amount > 0.01f || dialog;
+	if (frame.glass) {
+		draw_menu(frame.overlay, frame.glass_texture);
+		draw_toasts(frame.overlay, frame.glass_texture);
+	}
+}
+
+void App::draw_startup(DrawList &list, float alpha) const {
+	const Tokens &k = tokens();
+	const hui::ui::Fonts &fonts = context_.fonts;
+	const float fail = smooth01(failed_amount_);
+	const StartupText text = startup_text(snapshot_->daemon);
+	list.push_opacity(alpha);
+
+	// the mark: a 3D image when the program made one, the flat emblem when it did not
+	const float size = tween::lerp(700.0f, 560.0f, fail);
+	const float cy = tween::lerp(372.0f, 292.0f, fail);
+	const float glow = anim_.glow();
+	list.shadow({960.0f - 230.0f, cy - 150.0f, 460.0f, 300.0f}, 150.0f, 200.0f, k.accent.with_alpha(0.20f * glow));
+	if (res_.mark_texture && res_.mark && res_.mark->ready()) {
+		list.image(res_.mark_texture, {960.0f - size / 2, cy - size / 2, size, size}, hui::gfx::kFullUv, Color{1, 1, 1, 1});
+	} else {
+		draw_mark_flat(list, 960.0f, cy, size * 0.62f, k.accent);
+	}
+
+	// the name, what is happening, and why when it failed
+	const float name_y = tween::lerp(748.0f, 640.0f, fail);
+	hui::ui::text(list, fonts.display, "Debrid Manager", 960.0f, name_y, 54.0f, k.text, Align::center);
+	const Color headline = text.failed ? k.danger : k.accent;
+	hui::ui::text(list, fonts.semibold, text.headline, 960.0f, name_y + 58.0f, 30.0f, headline, Align::center);
+	if (!text.failed) {
+		hui::ui::paragraph(list, fonts.regular, text.detail, 960.0f, name_y + 104.0f, 26.0f, 900.0f, 36.0f, k.muted, 2, Align::center);
+	} else {
+		// the reason in a card, and the one thing to do
+		list.push_opacity(fail);
+		const Rect card{960.0f - 480.0f, name_y + 92.0f, 960.0f, 132.0f};
+		hui::ui::Painter paint(list, fonts, graphite_amber());
+		paint.panel(card);
+		draw_warning_icon(list, card.x + 54.0f, card.cy(), 44.0f, k.danger);
+		hui::ui::paragraph(list, fonts.regular, text.detail, card.x + 100.0f, card.y + 52.0f, 28.0f, card.w - 140.0f, 38.0f, k.text, 2);
+		const Rect button{960.0f - 150.0f, card.y + card.h + 24.0f, 300.0f, 64.0f};
+		hui::ui::Look look;
+		look.focus = 1.0f;
+		look.press = try_pulse_.value;
+		paint.button(button, "Try again", hui::ui::ButtonKind::primary, look);
+		paint.focus_ring(button, graphite_amber().radius, 1.0f);
+		list.pop_opacity();
+	}
+	list.pop_opacity();
+	draw_hints(list, alpha);
+}
+
+void App::draw_shell(hui::app::Frame &frame, float alpha) const {
+	DrawList &list = frame.scene;
+	const float in = smooth01(shell_in_);
+	list.push_opacity(alpha * in);
+	// the sections: the area is the content rectangle, with a slight rise on entry
+	const Rect area = content_rect();
+	const Section &section = *sections_[static_cast<size_t>(current_)];
+	SectionDraw d{list, frame.overlay, frame.glass_texture, area, *snapshot_, zone_ == Zone::Content, time_};
+	list.push_transform(1.0f, 0.0f, 0.0f, 0.0f, (1.0f - in) * 18.0f);
+	section.draw(d);
+	list.pop_transform();
+	draw_rail(list, 1.0f);
+	draw_strip(list, 1.0f);
+	list.pop_opacity();
+	draw_hints(list, alpha * in);
+}
+
+void App::draw_rail(DrawList &list, float) const {
+	const Tokens &k = tokens();
+	const hui::ui::Fonts &fonts = context_.fonts;
+	const Rect rail = rail_rect();
+	const float in = smooth01(shell_in_);
+	list.push_transform(1.0f, 0.0f, 0.0f, (1.0f - in) * -36.0f, 0.0f);
+	list.shadow({rail.x, rail.y + 8.0f, rail.w, rail.h}, 22.0f, 28.0f, Color{0, 0, 0, 0.45f});
+	list.bordered_rect(rail, 22.0f, k.card.with_alpha(0.82f), 1.0f, k.line.with_alpha(0.9f));
+
+	// header: the mark and the name
+	draw_mark_flat(list, rail.x + 46.0f, rail.y + 56.0f, 46.0f, k.accent);
+	hui::ui::text(list, fonts.display, "Debrid Manager", rail.x + 80.0f, base(rail.y + 56.0f, 25.0f), 25.0f, k.text);
+	list.rounded_rect({rail.x + 20.0f, rail.y + 100.0f, rail.w - 40.0f, 1.5f}, 0.0f, k.line);
+
+	// the amber pill glides to the current section
+	const Rect pill = pill_.value();
+	const float on_rail = rail_focus_;
+	list.shadow({pill.x, pill.y + 4.0f, pill.w, pill.h}, 20.0f, 18.0f, k.accent.with_alpha(0.28f * on_rail));
+	list.rounded_rect(pill, 20.0f, k.accent.with_alpha(0.16f + 0.80f * on_rail));
+	if (on_rail < 0.99f)
+		list.bordered_rect(pill, 20.0f, Color{0, 0, 0, 0}, 2.0f, k.accent.with_alpha(0.55f * (1.0f - on_rail)));
+
+	const Progress progress = aggregate_progress(*snapshot_);
+	for (int i = 0; i < kSectionCount; i++) {
+		const SectionId id = static_cast<SectionId>(i);
+		const Rect r = rail_item_rect(i);
+		// how much of the pill is under this item right now: 1 on it, 0 two items away
+		const float under = smooth01(1.0f - std::fabs(pill.cy() - r.cy()) / 70.0f);
+		const Color on_pill = mix(k.accent, k.accent_text, on_rail);
+		const Color ink = mix(k.muted, on_pill, under);
+		const float icon_x = r.x + 40.0f, icon_y = r.cy();
+		draw_section_icon(list, fonts, id, icon_x, icon_y, 44.0f, ink);
+		if (id == SectionId::Downloads && progress.active > 0) {
+			// the aggregate progress ring around the icon, and how many are active at the row's end
+			const Color track = mix(k.line, k.accent_text, under * on_rail).with_alpha(0.55f);
+			const Color fill = mix(k.accent, k.accent_text, under * on_rail);
+			list.ring(icon_x, icon_y, 27.0f, 3.0f, track);
+			if (ring_.value > 0.004f)
+				list.arc(icon_x, icon_y, 28.5f, 5.0f, 0.0f, std::max(ring_.value, 0.03f) * 2.0f * kPi, fill, true);
+			const float bx = r.x + r.w - 26.0f;
+			list.circle(bx, icon_y, 16.0f, fill);
+			const std::string count = progress.active > 9 ? "9+" : std::to_string(progress.active);
+			hui::ui::text(list, fonts.semibold, count, bx, base(icon_y, 24.0f), 24.0f, mix(k.accent_text, k.accent, under * on_rail), Align::center);
+		}
+		hui::ui::text(list, fonts.semibold, section_label(id), r.x + 84.0f, base(r.cy(), 28.0f), 28.0f, mix(k.text, on_pill, under));
+		if (is_provider(id)) {
+			// signed in or not, at a glance
+			const bool signed_in = provider_signed_in(*snapshot_, id);
+			const float dx = r.x + r.w - 26.0f;
+			if (signed_in) {
+				list.circle(dx, r.cy(), 10.0f, mix(k.card, k.accent_text, under * on_rail).with_alpha(under > 0.5f ? 0.9f : 0.0f));
+				list.circle(dx, r.cy(), 7.5f, k.success);
+			} else {
+				list.ring(dx, r.cy(), 8.0f, 2.0f, mix(k.control, k.accent_text, under * on_rail));
+			}
+		}
+		if (i == 2)
+			list.rounded_rect({rail.x + 20.0f, r.y + r.h + 14.0f, rail.w - 40.0f, 1.5f}, 0.0f, k.line);
+	}
+
+	// the footer: which version of the service this is
+	list.rounded_rect({rail.x + 20.0f, rail.y + rail.h - 76.0f, rail.w - 40.0f, 1.5f}, 0.0f, k.line);
+	const std::string version = std::string("Version ") + kAppVersion;
+	hui::ui::text(list, fonts.mono, version, rail.x + 28.0f, base(rail.y + rail.h - 38.0f, 24.0f), 24.0f, k.muted);
+	list.pop_transform();
+}
+
+void App::draw_strip(DrawList &list, float) const {
+	const Tokens &k = tokens();
+	const hui::ui::Fonts &fonts = context_.fonts;
+	const Rect strip = strip_rect();
+	const float in = smooth01(shell_in_);
+	list.push_transform(1.0f, 0.0f, 0.0f, 0.0f, (1.0f - in) * -20.0f);
+	list.shadow({strip.x, strip.y + 6.0f, strip.w, strip.h}, 22.0f, 22.0f, Color{0, 0, 0, 0.35f});
+	list.bordered_rect(strip, 22.0f, k.card.with_alpha(0.74f), 1.0f, k.line.with_alpha(0.9f));
+
+	// the section's title
+	hui::ui::text(list, fonts.display, section_label(current()), strip.x + 30.0f, base(strip.cy(), 36.0f), 36.0f, k.text);
+
+	// the service, free space and the transfers, right to left
+	const StripText t = strip_text(*snapshot_);
+	float x = strip.x + strip.w - 30.0f;
+	const float cy = strip.cy();
+	const auto separator = [&] {
+		list.rounded_rect({x - 18.0f, cy - 13.0f, 2.0f, 26.0f}, 1.0f, k.line);
+		x -= 36.0f;
+	};
+	bool any = false;
+	if (!t.transfers.empty()) {
+		const float w = fonts.mono.measure(t.transfers, 24.0f);
+		hui::ui::text(list, fonts.mono, t.transfers, x, base(cy, 24.0f), 24.0f, t.transfers_active ? k.accent : k.muted, Align::right);
+		x -= w;
+		any = true;
+	}
+	if (!t.space.empty()) {
+		if (any)
+			separator();
+		const float w = fonts.mono.measure(t.space, 24.0f);
+		hui::ui::text(list, fonts.mono, t.space, x, base(cy, 24.0f), 24.0f, k.muted, Align::right);
+		x -= w;
+		any = true;
+	}
+	if (any)
+		separator();
+	{
+		const Color c = tone_color(t.service_tone);
+		const float w = fonts.regular.measure(t.service, 26.0f);
+		hui::ui::text(list, fonts.regular, t.service, x, base(cy, 26.0f), 26.0f, k.text, Align::right);
+		x -= w + 22.0f;
+		const float pulse = t.service_tone == Tone::Busy && !reduced_ ? 0.6f + 0.4f * hui::ui::breathe(fx_time_, 1.4f) : 1.0f;
+		list.circle(x, cy, 9.0f, c.with_alpha(0.25f * pulse));
+		list.circle(x, cy, 5.5f, c.with_alpha(pulse));
+		x -= 18.0f;
+	}
+	if (!t.warning.empty()) {
+		separator();
+		const float w = fonts.regular.measure("Not updated", 26.0f);
+		hui::ui::text(list, fonts.regular, "Not updated", x, base(cy, 26.0f), 26.0f, k.warn, Align::right);
+		x -= w + 18.0f;
+		draw_warning_icon(list, x - 12.0f, cy, 30.0f, k.warn);
+	}
+	list.pop_transform();
+}
+
+void App::draw_hints(DrawList &list, float alpha) const {
+	const Tokens &k = tokens();
+	using hui::ui::Button;
+	using hui::ui::Hint;
+	// a scrim so the hints read over the landscape
+	list.push_opacity(alpha);
+	list.gradient_rect({0.0f, kH - 190.0f, kW, 190.0f}, 0.0f, Color{0.04f, 0.045f, 0.055f, 0.0f}, Color{0.04f, 0.045f, 0.055f, 0.78f});
+
+	std::vector<Hint> hints;
+	if (startup_showing()) {
+		if (snapshot_->daemon.state == DaemonState::Failed)
+			hints.push_back({Button::cross, "Try again"});
+		hints.push_back({Button::options, "Menu"});
+	} else if (menu_.open) {
+		hints.push_back({Button::dpad, "Choose"});
+		hints.push_back({Button::cross, "Select"});
+		hints.push_back({Button::circle, "Close"});
+	} else {
+		const Section &section = *sections_[static_cast<size_t>(current_)];
+		const bool content = zone_ == Zone::Content;
+		if (content) {
+			for (const Hint &h : section.hints(true))
+				hints.push_back(h);
+			hints.push_back({Button::circle, section.depth() > 0 || section.dialog_open() ? "Back" : "Sections"});
+		} else {
+			hints.push_back({Button::dpad, "Choose"});
+			if (section.focusable())
+				hints.push_back({Button::cross, "Open"});
+		}
+		hints.push_back({Button::l1, "Switch section", Button::r1});
+		hints.push_back({Button::options, "Menu"});
+	}
+	hui::ui::GlyphStyle style = hui::ui::GlyphStyle::dark();
+	style.label = k.text.with_alpha(0.86f);
+	hui::ui::HintLayout layout;
+	layout.size = 38.0f;
+	layout.text_size = 26.0f;
+	layout.cy = kHintY;
+	layout.item_gap = 40.0f;
+	hui::ui::draw_hints(list, context_.fonts, style, hints.data(), static_cast<int>(hints.size()), kRight, true, layout);
+	// the left end of the bar: the app's name and version
+	const std::string name = std::string(kAppName) + " " + kAppVersion;
+	hui::ui::text(list, context_.fonts.regular, name, 96.0f, base(kHintY, 24.0f), 24.0f, k.muted);
+	list.pop_opacity();
+}
+
+void App::draw_toasts(DrawList &list, std::uint32_t glass) const {
+	const Tokens &k = tokens();
+	const hui::ui::Fonts &fonts = context_.fonts;
+	float y = 134.0f;
+	for (const Toast &toast : toasts_.items()) {
+		const float presence = ToastQueue::presence(toast);
+		const float w = 600.0f;
+		const std::vector<std::string> lines = fonts.semibold.font->wrap(toast.text, 26.0f, w - 92.0f);
+		const int n = static_cast<int>(std::min<size_t>(lines.size(), 3));
+		const float h = 36.0f + 34.0f * static_cast<float>(std::max(n, 1));
+		const float x = kRight - w + (1.0f - smooth01(presence)) * (w + 60.0f);
+		const Rect r{x, y, w, h};
+		list.push_opacity(std::clamp(presence * 1.6f, 0.0f, 1.0f));
+		hui::ui::Painter paint(list, fonts, graphite_amber_glass(), glass);
+		paint.panel(r);
+		const Color c = toast_color(toast.kind);
+		list.rounded_rect({r.x + 18.0f, r.y + 20.0f, 6.0f, r.h - 40.0f}, 3.0f, c);
+		hui::ui::paragraph(list, fonts.semibold, toast.text, r.x + 44.0f, r.y + 20.0f + 26.0f, 26.0f, w - 92.0f, 34.0f, k.text, 3);
+		list.pop_opacity();
+		y += h + 14.0f;
+	}
+}
+
+void App::draw_menu(DrawList &list, std::uint32_t glass) const {
+	const float a = smooth01(menu_.amount);
+	if (a < 0.005f)
+		return;
+	const Tokens &k = tokens();
+	const hui::ui::Fonts &fonts = context_.fonts;
+	list.push_opacity(a);
+	list.rounded_rect({0.0f, 0.0f, kW, kH}, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.55f});
+	const Rect m = menu_rect();
+	list.push_transform(1.0f, 0.0f, 0.0f, (1.0f - a) * 40.0f, 0.0f);
+	hui::ui::Painter paint(list, fonts, graphite_amber_glass(), glass);
+	paint.panel(m);
+	hui::ui::text(list, fonts.display, "Menu", m.x + 32.0f, m.y + 58.0f, 34.0f, k.text);
+	const Rect pill = menu_.pill.value();
+	list.shadow({pill.x, pill.y + 4.0f, pill.w, pill.h}, 16.0f, 16.0f, k.accent.with_alpha(0.25f));
+	list.rounded_rect(pill, 16.0f, k.accent);
+	const std::vector<MenuItem> items = menu_items();
+	for (size_t i = 0; i < items.size(); i++) {
+		const Rect r = menu_row_rect(static_cast<int>(i));
+		const bool focused = static_cast<int>(i) == menu_.index;
+		const float under = smooth01(1.0f - std::fabs(pill.cy() - r.cy()) / 60.0f);
+		const Color ink = mix(k.text, k.accent_text, under);
+		const char *label = "";
+		const char *value = nullptr;
+		switch (items[i]) {
+		case MenuItem::Settings: label = "Settings"; break;
+		case MenuItem::ReduceMotion:
+			label = "Reduce motion";
+			value = context_.settings.reduced_motion ? "On" : "Off";
+			break;
+		case MenuItem::Close: label = "Close Debrid Manager"; break;
+		}
+		hui::ui::text(list, fonts.semibold, label, r.x + 24.0f, base(r.cy(), 28.0f), 28.0f, ink);
+		if (value)
+			hui::ui::text(list, fonts.mono, value, r.x + r.w - 24.0f, base(r.cy(), 26.0f), 26.0f, mix(k.muted, k.accent_text, under), Align::right);
+		(void)focused;
+	}
+	list.pop_transform();
+	list.pop_opacity();
+}
+
+} // namespace dm::ui

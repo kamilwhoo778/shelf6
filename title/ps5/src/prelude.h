@@ -65,6 +65,11 @@
 #include "kit.hpp"
 #endif
 
+// debrid-manager: the app of the Debrid Manager title (examples/<id>/kit/: the shell, the sections, the 3D mark)
+#if defined(PS5_UI)
+#include "kit/app.hpp"
+#endif
+
 // debrid-manager: the Mac preview's scenes and scripted pad (examples/<id>/preview/, DM_PREVIEW only)
 #if defined(DM_PREVIEW)
 #include "preview.hpp"

@@ -1,0 +1,95 @@
+// Debrid Manager - the interface of one rail section.
+//
+// The shell (app.cpp) owns the rail, the status strip, the hint bar, toasts, the OPTIONS menu, the backdrop and
+// the focus light. A section owns what is inside the content area: its pages, its focus, its dialogs. Tasks
+// 6 to 10 replace the placeholder (sections.cpp) of each rail entry with the real screen by implementing
+// this class; nothing else in the shell changes.
+//
+// Rules the shell relies on:
+//  - update() and draw() run every frame while the section is current, focused or not.
+//  - draw() must not change state (the shell may draw twice, for the glass copy).
+//  - Everything a section draws sits inside `area` (the 1920x1080 canvas minus the 96/54 px safe margins,
+//    the rail, the status strip and the hint bar) except dialogs, which use the overlay list.
+//  - Text is at least 24 px. Sounds and rumble go through `feedback`.
+#pragma once
+
+#include "../core/shell_model.hpp"
+#include "../core/source.hpp"
+#include "core/input.hpp"
+#include "gfx/draw_list.hpp"
+#include "ui/feedback.hpp"
+#include "ui/fonts.hpp"
+#include "ui/glyphs.hpp"
+#include "ui/theme.hpp"
+#include "ui/widgets.hpp"
+
+#include <memory>
+#include <span>
+#include <vector>
+
+namespace dm::ui {
+
+// What a section may use. Lives as long as the app; hold references, not copies.
+struct SectionContext {
+	DataSource &source;                  // the data (the Worker on the console), and where actions go
+	const hui::ui::Fonts &fonts;
+	const hui::ui::Theme &theme;         // graphite_amber()
+	const hui::ui::Theme &glass_theme;   // graphite_amber_glass(): for floating panels on the overlay list
+	ToastQueue &toasts;                  // completions and failures slide in at the top right
+	const bool &reduced_motion;          // Reduce motion: no shimmer, no scan line, no springs that overshoot
+};
+
+struct SectionFrame {
+	const hui::InputFrame &pad;
+	bool focused;                        // the pad belongs to the content (otherwise to the rail)
+	float dt;                            // seconds, at most 0.05
+	const Snapshot &snapshot;            // the service's state and data
+	hui::ui::Feedback &feedback;
+};
+
+struct SectionDraw {
+	hui::gfx::DrawList &list;            // the screen
+	hui::gfx::DrawList &overlay;         // dialogs and the details panel, above the glass copy
+	std::uint32_t glass_texture;         // for theme.glass surfaces on the overlay list
+	hui::gfx::Rect area;                 // the content area
+	const Snapshot &snapshot;
+	bool focused;
+	float time;                          // seconds since the app opened; stands still under Reduce motion
+};
+
+class Section {
+public:
+	virtual ~Section() = default;
+
+	virtual SectionId id() const = 0;
+
+	// The section became the current one, or stopped being it
+	virtual void enter() {}
+	virtual void leave() {}
+
+	// Is there anything to focus? When false, → and ✕ on the rail stay on the rail.
+	virtual bool focusable() const { return false; }
+
+	virtual void update(const SectionFrame &frame) = 0;
+	virtual void draw(const SectionDraw &draw) const = 0;
+
+	// ○ while the content is focused. Return true when a page was closed; false hands focus back to the rail.
+	virtual bool back() { return false; }
+	// How many pages deep the section is (0: its first page)
+	virtual int depth() const { return 0; }
+	// A dialog or the details panel is open: ○ closes it before anything else, and L1/R1 are ignored
+	virtual bool dialog_open() const { return false; }
+	// ← at the leftmost control: the section asks for the rail
+	virtual bool wants_rail() const { return false; }
+
+	// The hints specific to this section (✕ Select, △ Search, ...). The shell adds ○ Back, L1/R1 and OPTIONS.
+	virtual std::span<const hui::ui::Hint> hints(bool focused) const { return {}; }
+	// The centre of what has focus, for the amber light to follow. A zero-size rect: no preference.
+	virtual hui::gfx::Rect focus_rect() const { return {}; }
+};
+
+// The six sections in rail order. Today each is a placeholder with an empty state; the real ones replace
+// the entries here (sections.cpp) as Tasks 6 to 10 land.
+std::vector<std::unique_ptr<Section>> make_sections(SectionContext &context);
+
+} // namespace dm::ui

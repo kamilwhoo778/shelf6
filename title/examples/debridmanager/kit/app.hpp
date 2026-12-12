@@ -1,0 +1,127 @@
+// Debrid Manager - the title's app: the startup screen and the shell around the sections.
+//
+// The shell draws the landscape backdrop with its fog and the focus-following amber light, the left rail with
+// its six sections, the status strip, the hint bar, toasts and the OPTIONS menu. It reads the service through a
+// DataSource (the Worker on the console, a scripted snapshot in the Mac preview) and never touches the network.
+// Everything inside the content area belongs to the Sections (section.hpp).
+#pragma once
+
+#include "app/concept.hpp"
+#include "../core/mark_geometry.hpp"
+#include "../core/pngdecode.hpp"
+#include "../core/shell_model.hpp"
+#include "../core/source.hpp"
+#include "mark3d.hpp"
+#include "section.hpp"
+#include "ui/motion.hpp"
+
+#include <vulkan/vulkan.h>
+
+#include <memory>
+#include <vector>
+
+namespace dm::ui {
+
+// What the program makes on the GPU for the app. Zero or null: the app draws without it.
+struct Resources {
+	std::uint32_t backdrop_texture = 0; // the landscape, uploaded with Renderer::create_texture
+	int backdrop_width = 0;
+	int backdrop_height = 0;
+	std::uint32_t mark_texture = 0; // the 3D mark's image (Renderer::import_texture of Mark3D::view())
+	Mark3D *mark = nullptr;
+};
+
+class App final : public hui::app::Concept {
+public:
+	App(hui::app::Context &context, Resources resources, std::shared_ptr<DataSource> source, SectionId first = SectionId::TorBox);
+	~App() override;
+
+	const hui::app::ConceptInfo &info() const override;
+	void enter() override;
+	void update(const hui::InputFrame &input, float dt, hui::ui::Feedback &feedback) override;
+	void draw(hui::app::Frame &frame) const override;
+
+	// The OPTIONS menu's "Close" was chosen: the program leaves
+	bool close_requested() const { return close_requested_; }
+	// Records the Vulkan work that must run ahead of the frame (the 3D mark); call it from the offscreen callback
+	void record_offscreen(VkCommandBuffer cmd, std::uint32_t frame);
+
+	// For tests and scenes
+	SectionId current() const { return static_cast<SectionId>(current_); }
+	bool content_focused() const { return zone_ == Zone::Content; }
+	bool menu_open() const { return menu_.open; }
+	bool startup_showing() const { return startup_amount_ > 0.5f; }
+	ToastQueue &toasts() { return toasts_; }
+
+private:
+	struct Menu {
+		bool open = false;
+		int index = 0;
+		float amount = 0.0f; // 0 closed .. 1 open
+		hui::ui::SpringRect pill;
+	};
+	enum class MenuItem { Settings, ReduceMotion, Close };
+
+	// layout
+	static hui::gfx::Rect rail_rect();
+	static hui::gfx::Rect rail_item_rect(int index);
+	static hui::gfx::Rect strip_rect();
+	static hui::gfx::Rect content_rect();
+	std::vector<MenuItem> menu_items() const;
+	hui::gfx::Rect menu_rect() const;
+	hui::gfx::Rect menu_row_rect(int index) const;
+
+	// logic
+	void update_startup(const hui::InputFrame &input, float dt, hui::ui::Feedback &fb);
+	void update_shell(const hui::InputFrame &input, float dt, hui::ui::Feedback &fb);
+	void update_menu(const hui::InputFrame &input, hui::ui::Feedback &fb);
+	void open_menu(hui::ui::Feedback &fb);
+	void close_menu(hui::ui::Feedback &fb);
+	void switch_section(int index, bool keep_zone, hui::ui::Feedback &fb);
+	void update_effects(float dt);
+	hui::gfx::Rect light_target() const;
+
+	// drawing
+	void draw_backdrop(hui::app::Frame &frame) const;
+	void draw_startup(hui::gfx::DrawList &list, float alpha) const;
+	void draw_shell(hui::app::Frame &frame, float alpha) const;
+	void draw_rail(hui::gfx::DrawList &list, float alpha) const;
+	void draw_strip(hui::gfx::DrawList &list, float alpha) const;
+	void draw_hints(hui::gfx::DrawList &list, float alpha) const;
+	void draw_toasts(hui::gfx::DrawList &list, std::uint32_t glass) const;
+	void draw_menu(hui::gfx::DrawList &list, std::uint32_t glass) const;
+
+	hui::app::Context &context_;
+	Resources res_;
+	std::shared_ptr<DataSource> source_;
+	std::shared_ptr<const Snapshot> snapshot_;
+	SectionContext section_context_;
+	std::vector<std::unique_ptr<Section>> sections_;
+	ToastQueue toasts_;
+
+	int current_ = 0;
+	Zone zone_ = Zone::Rail;
+	Menu menu_;
+	bool close_requested_ = false;
+	bool reduced_ = false;
+	bool started_ = false;
+
+	float time_ = 0.0f;      // seconds since the app opened
+	float fx_time_ = 0.0f;   // the same, but stopped under Reduce motion: fog, drift, shimmer
+	bool startup_active_ = true;
+	float startup_amount_ = 1.0f;  // 1: the startup screen, 0: the shell
+	float failed_amount_ = 0.0f;   // 1 while the service did not start
+	float shell_in_ = 0.0f;        // the shell's entrance, 0..1
+	mark::MarkAnim anim_;
+	std::string last_warning_;
+	std::string last_error_toast_;
+
+	hui::ui::SpringRect pill_;
+	hui::tween::Spring ring_;      // the Downloads ring's value
+	float rail_focus_ = 1.0f;      // 1: the rail has the pad, 0: the content has it
+	float light_x_ = 960.0f, light_y_ = 540.0f;
+	float tab_pulse_ = 0.0f;
+	hui::ui::Pulse try_pulse_;
+};
+
+} // namespace dm::ui
