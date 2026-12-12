@@ -1,0 +1,27 @@
+{
+ "ok": true,
+ "roots": [
+  "/data",
+  "/mnt/usb0",
+  "/mnt/usb1"
+ ],
+ "path": "/data/debrid-manager/downloads",
+ "parent": "/data/debrid-manager",
+ "free": 442381631488,
+ "dirs": [
+  "Games",
+  "Movies",
+  "Silent.Lantern.PS5",
+  "Updates"
+ ],
+ "files": [
+  {
+   "name": "Paper.Comet.update.pkg",
+   "size": 2147483648
+  },
+  {
+   "name": "notes.txt",
+   "size": 1210
+  }
+ ]
+}

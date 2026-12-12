@@ -1,0 +1,98 @@
+// The title's own preferences, kept in its own save data (never in /data/debrid-manager, which belongs to the service):
+// Reduce motion, and the library's last provider, sort order and quick filters.
+//
+// The file is JSON in the template's save folder (/app0/hui/ on the console), written atomically: a temporary file in the
+// same folder, flushed, then renamed over the real one, so a power cut leaves the old file or the new one, never half
+// of one. Loading never fails: a missing, unreadable or corrupt file gives the defaults; one field that is wrong gives
+// that field's default and keeps the others.
+//
+//   {"version":1,"reduce_motion":false,"library":{"provider":"torbox","sort":"date-desc","quick":["ps5","pkg"]}}
+#pragma once
+
+#include "library.hpp"
+#include "shell_model.hpp"
+
+#include <string>
+
+namespace dm {
+
+inline constexpr int kPreferencesVersion = 1;
+
+struct Preferences {
+	bool reduce_motion = false;
+	SectionId provider = SectionId::TorBox;   // the provider section the library was last open on
+	lib::Sort sort = lib::Sort::DateDesc;
+	lib::QuickSet quick;
+
+	bool operator==(const Preferences &o) const {
+		if (reduce_motion != o.reduce_motion || provider != o.provider || sort != o.sort)
+			return false;
+		for (int i = 0; i < lib::kQuickCount; i++)
+			if (quick.on[i] != o.quick.on[i])
+				return false;
+		return true;
+	}
+	bool operator!=(const Preferences &o) const { return !(*this == o); }
+};
+
+std::string serialise_preferences(const Preferences &p);
+
+struct PreferencesParse {
+	Preferences value;
+	bool ok = false;        // the text was a preferences document (false: defaults were used for all of it)
+	std::string note;       // what was wrong, for the log
+};
+PreferencesParse parse_preferences(const std::string &text);
+
+// Stable names (also the web page's for the sort): "name-asc" "name-desc" "size-desc" "size-asc" "date-desc" "date-asc"
+const char *sort_id(lib::Sort sort);
+bool sort_from_id(const std::string &id, lib::Sort &sort);
+const char *quick_id(lib::Quick q);   // "ps4" "ps5" "fpkg" "pkg" "ppsa"
+
+// The file. An empty path keeps nothing (the Mac preview): load gives the defaults and save does nothing.
+class PreferencesFile {
+public:
+	explicit PreferencesFile(std::string path = std::string()) : path_(std::move(path)) {}
+	const std::string &path() const { return path_; }
+	bool persistent() const { return !path_.empty(); }
+	PreferencesParse load() const;
+	// Returns "" or a short error text
+	std::string save(const Preferences &p) const;
+
+private:
+	std::string path_;
+};
+
+// Writes `data` to `path` atomically (temporary file beside it, fsync, rename). Returns "" or an error text. The folder is
+// made when it is missing (one level). The permissive modes the template's save files use (the folder 0777, the file 0666).
+std::string write_file_atomic(const std::string &path, const std::string &data);
+// The whole file, up to max_bytes; false when it cannot be read
+bool read_whole_file(const std::string &path, std::string &out, size_t max_bytes = 1 << 20);
+
+// Decides when to write: a change must hold still for kSettleSeconds before it is saved (a stepper held down is one write),
+// and nothing is written while nothing changed. `now` is the title's current preferences, once a frame.
+class PreferencesKeeper {
+public:
+	static constexpr double kSettleSeconds = 0.6;
+
+	PreferencesKeeper(PreferencesFile file, Preferences loaded) : file_(std::move(file)), saved_(loaded), seen_(loaded) {}
+
+	// Returns true when a write was made this call (the error, if any, in last_error())
+	bool update(double dt, const Preferences &now);
+	// Writes at once when something is unsaved (on leaving)
+	void flush(const Preferences &now);
+	int writes() const { return writes_; }
+	const std::string &last_error() const { return error_; }
+	const Preferences &saved() const { return saved_; }
+
+private:
+	void write(const Preferences &now);
+	PreferencesFile file_;
+	Preferences saved_;      // what the file holds (as far as we know)
+	Preferences seen_;       // what it was last frame
+	double quiet_ = 0.0;     // seconds `seen_` has been the same, while different from saved_
+	int writes_ = 0;
+	std::string error_;
+};
+
+} // namespace dm

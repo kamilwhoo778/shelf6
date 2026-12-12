@@ -10,6 +10,9 @@
 //   pm/folder                        -> pm-root.json;  pm/folder?id=X -> pm-folder-X.json
 //   pm/transfers                     -> pm-transfers.json
 //   settings -> settings.json, space?... -> space.json, POST download / install -> {"ok":true}
+//   (Task 8) signin?provider= -> signin-idle.json, POST signin -> signin-waiting.json, update[?fresh=1] -> update-current.json,
+//   POST update -> update-started.json, POST settings -> settings.json, dirs?path=/a/b -> dirs-a_b.json (the path with / as _),
+//   dirs (no path) -> dirs-data.json, POST mkdir -> {"ok":true}
 //
 // Overrides, checked first: fail(prefix, text) answers a route with an error; hold(prefix) never answers;
 // slow(prefix, seconds) delays the answer; a missing file is a 404 ("not logged in" for a provider route).
@@ -17,6 +20,7 @@
 
 #include "source.hpp"
 
+#include <cctype>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -116,11 +120,51 @@ private:
 		return std::string();
 	}
 
+	// %XX escapes and + undone
+	static std::string decode(const std::string &s) {
+		std::string out;
+		for (size_t i = 0; i < s.size(); i++) {
+			if (s[i] == '%' && i + 2 < s.size() && std::isxdigit(static_cast<unsigned char>(s[i + 1])) && std::isxdigit(static_cast<unsigned char>(s[i + 2]))) {
+				out += static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16));
+				i += 2;
+			} else if (s[i] == '+') {
+				out += ' ';
+			} else {
+				out += s[i];
+			}
+		}
+		return out;
+	}
+
 	std::string route(const Request &r) const {
 		const std::string &p = r.path;
 		auto starts = [&](const char *prefix) { return p.compare(0, std::string(prefix).size(), prefix) == 0; };
-		if (r.post)
+		if (r.post) {
+			if (starts("signin/cancel"))
+				return std::string();
+			if (starts("signin"))
+				return "signin-waiting.json";
+			if (starts("settings"))
+				return "settings.json";
+			if (starts("update"))
+				return "update-started.json";
 			return std::string();
+		}
+		if (starts("signin"))
+			return "signin-idle.json";
+		if (starts("update"))
+			return "update-current.json";
+		if (starts("dirs")) {
+			std::string path = decode(query(p, "path"));
+			while (path.size() > 1 && path.back() == '/')
+				path.pop_back();
+			if (path.empty())
+				return "dirs-data.json";
+			for (char &c : path)
+				if (c == '/')
+					c = '_';
+			return "dirs-" + path.substr(1) + ".json";
+		}
 		if (starts("list?"))
 			return "torbox-" + query(p, "kind") + ".json";
 		if (starts("rd/torrents") || starts("rd/downloads")) {

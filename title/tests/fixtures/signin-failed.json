@@ -1,0 +1,10 @@
+{
+ "ok": true,
+ "provider": "torbox",
+ "phase": "failed",
+ "user_code": "",
+ "verification_url": "",
+ "message": "The code expired before it was approved.",
+ "available": true,
+ "logged_in": false
+}

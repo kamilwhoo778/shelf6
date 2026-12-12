@@ -1,0 +1,18 @@
+{
+ "ok": true,
+ "roots": [
+  "/data",
+  "/mnt/usb0",
+  "/mnt/usb1"
+ ],
+ "path": "/data",
+ "parent": null,
+ "free": 442381631488,
+ "dirs": [
+  "debrid-manager",
+  "homebrew",
+  "etaHEN",
+  "sandbox"
+ ],
+ "files": []
+}

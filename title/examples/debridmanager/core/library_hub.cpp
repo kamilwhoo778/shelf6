@@ -367,7 +367,7 @@ lib::Inventory LibraryHub::inventory(const Entry &e) const {
 
 // ---------- doing ----------
 
-void LibraryHub::start(const lib::Plan &plan) {
+void LibraryHub::start(const lib::Plan &plan, const std::string &folder) {
 	if (!plan.ok) {
 		toasts_.push(plan.why.empty() ? "That cannot be done right now." : plan.why, ToastKind::Warning, 6.0f);
 		return;
@@ -386,7 +386,7 @@ void LibraryHub::start(const lib::Plan &plan) {
 		});
 		return;
 	}
-	auto run = std::make_shared<Run>(plan.jobs, folder_, plan.title);
+	auto run = std::make_shared<Run>(plan.jobs, folder.empty() ? folder_ : folder, plan.title);
 	runs_.push_back(run);
 	const int n = run->queue.total();
 	toasts_.push(n == 1 ? "Adding " + plan.title + " to the queue..." : "Adding " + std::to_string(n) + " downloads to the queue...", ToastKind::Info);

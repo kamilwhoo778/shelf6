@@ -82,7 +82,13 @@ public:
 
 	// ---- doing ----
 	// Runs a plan: downloads queue one after another, an install is one call. Toasts tell how it went.
-	void start(const lib::Plan &plan);
+	// debrid-manager: Task 8. `folder` (empty: the service's default) is where the downloads go: the one the folder picker chose.
+	void start(const lib::Plan &plan, const std::string &folder = std::string());
+	// debrid-manager: Task 8. Reads the date format again (Settings may have changed it since the library was last open)
+	void reload_settings() {
+		settings_asked_ = false;
+		load_settings();
+	}
 	int working() const { return static_cast<int>(runs_.size()) + installs_; }
 
 	// For the group lookup of merge_premiumize

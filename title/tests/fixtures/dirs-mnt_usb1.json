@@ -1,0 +1,13 @@
+{
+ "ok": true,
+ "roots": [
+  "/data",
+  "/mnt/usb0",
+  "/mnt/usb1"
+ ],
+ "path": "/mnt/usb1",
+ "parent": null,
+ "free": 0,
+ "dirs": [],
+ "files": []
+}
