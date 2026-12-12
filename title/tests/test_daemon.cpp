@@ -3,8 +3,11 @@
 #include "http.hpp"
 #include "fakes.hpp"
 #include "listener.hpp"
+#include "logcapture.hpp"
 
+#include <cerrno>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -706,7 +709,81 @@ TEST(loopback_net_send_errors) {
 	SendResult r = nobody.send_elf(good);
 	CHECK(r.status == SendStatus::NoLoader);
 	CHECK(!r.detail.empty());
+	// the detail says which call failed with which errno: that is what the klog line of a console without a reachable loader needs
+	CHECK(r.detail.find("error " + std::to_string(ECONNREFUSED)) != std::string::npos);
+	CHECK(r.detail.find(std::strerror(ECONNREFUSED)) != std::string::npos);
 	unlink(good.c_str());
+}
+
+TEST(loopback_net_a_loader_that_hangs_up_gives_the_errno) {
+	std::string big = write_file("sendhangup", std::string("\x7f" "ELF") + std::string(8u << 20, 'x'));
+	Listener loader(Listener::DropAtOnce);
+	LoopbackNet net(loader.port());
+	SendResult r = net.send_elf(big);
+	CHECK(r.status == SendStatus::Failed);
+	CHECK(r.detail.find("error ") != std::string::npos);
+	unlink(big.c_str());
+}
+
+// ---------- the log: what the supervisor found or did, once per launch ----------
+
+static bool any_line_has(const std::vector<std::string> &lines, const std::string &part) {
+	for (const std::string &l : lines)
+		if (l.find(part) != std::string::npos)
+			return true;
+	return false;
+}
+
+TEST(supervisor_logs_a_missing_loader_with_its_errno_once) {
+	LogCapture log;
+	FakeNet net;
+	FakeClock clock;
+	net.send_result = {SendStatus::NoLoader, "Could not connect to the service on port 9021 (error 61, Connection refused)"};
+	Supervisor s(net, clock, config());
+	s.tick();
+	s.tick();
+	CHECK_EQ(name_of(s), std::string("failed"));
+	CHECK(any_line_has(log.all(), "[Debrid Manager] service: the payload loader is not reachable"));
+	CHECK(any_line_has(log.all(), "error 61, Connection refused"));
+	const size_t said = log.all().size();
+	s.retry();
+	s.tick();
+	s.tick();
+	CHECK_EQ(log.all().size(), said); // the same outcome again is not said again
+}
+
+TEST(supervisor_logs_what_it_found_and_what_it_sent) {
+	{
+		LogCapture log;
+		FakeNet net;
+		FakeClock clock;
+		net.service(8091, "2.0.0");
+		Supervisor s(net, clock, config());
+		s.tick();
+		CHECK(any_line_has(log.all(), "service: found it on port 8091 (version 2.0.0)"));
+		s.tick();
+		s.tick();
+		CHECK_EQ(log.all().size(), (size_t)1);
+	}
+	{
+		LogCapture log;
+		FakeNet net;
+		FakeClock clock;
+		Supervisor s(net, clock, config());
+		s.tick();
+		s.tick();
+		CHECK(any_line_has(log.all(), "service: sent the bundled file to the payload loader"));
+	}
+	{
+		LogCapture log;
+		FakeNet net;
+		FakeClock clock;
+		net.send_result = {SendStatus::Failed, "the loader stopped taking the file (error 32, Broken pipe)"};
+		Supervisor s(net, clock, config());
+		s.tick();
+		s.tick();
+		CHECK(any_line_has(log.all(), "the payload loader refused the bundled file: the loader stopped taking the file (error 32"));
+	}
 }
 
 TEST(real_supervisor_against_the_fake_service) {

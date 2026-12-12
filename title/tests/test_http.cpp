@@ -2,9 +2,14 @@
 #include "http.hpp"
 #include "json.hpp"
 #include "listener.hpp"
+#include "logcapture.hpp"
 #include "version.hpp"
 
+#include <cerrno>
 #include <chrono>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/time.h>
 #include <thread>
 
 using namespace dm;
@@ -227,6 +232,144 @@ TEST(http_an_answer_over_the_limit_says_so) {
 	HttpResponse fine = http_request(fake(), "GET", "/length", std::string(), small);
 	CHECK(fine.ok());
 	CHECK(!fine.too_large);
+}
+
+// ---------- blocking sockets, and what is logged when one fails (the console fix for 127.0.0.1) ----------
+
+static bool has(const std::string &text, const std::string &part) { return text.find(part) != std::string::npos; }
+
+TEST(http_a_connect_to_a_closed_port_fails_fast_and_says_the_errno) {
+	LogCapture log;
+	const int port = unused_port();
+	std::string error;
+	int64_t t0 = steady_ms();
+	int fd = connect_loopback(port, 500, error);
+	CHECK(fd < 0);
+	CHECK_EQ(errno, ECONNREFUSED);
+	CHECK(steady_ms() - t0 < 300);
+	CHECK(has(error, "Could not connect to the service on port " + std::to_string(port)));
+	CHECK(has(error, "error " + std::to_string(ECONNREFUSED)));
+	CHECK(has(error, std::strerror(ECONNREFUSED)));
+	// the same through a request, and nothing was connected
+	HttpResponse r = get(port, "/api/health");
+	CHECK(!r.connected);
+	CHECK(has(r.error, "error " + std::to_string(ECONNREFUSED)));
+	// and the failure of the connect step is in the log, with the port and the errno
+	std::vector<std::string> lines = log.all();
+	CHECK_EQ(lines.size(), (size_t)1); // the second one is the same step, port and errno inside 30 s
+	if (!lines.empty()) {
+		CHECK(has(lines[0], "[Debrid Manager] "));
+		CHECK(has(lines[0], "connect"));
+		CHECK(has(lines[0], "127.0.0.1:" + std::to_string(port)));
+		CHECK(has(lines[0], "error " + std::to_string(ECONNREFUSED)));
+		CHECK(has(lines[0], std::strerror(ECONNREFUSED)));
+	}
+}
+
+TEST(http_a_socket_is_blocking_with_a_short_timeout_on_each_call) {
+	std::string error;
+	int fd = connect_loopback(fake(), 500, error);
+	CHECK(fd >= 0);
+	if (fd < 0)
+		return;
+	CHECK((fcntl(fd, F_GETFL, 0) & O_NONBLOCK) == 0);
+	struct timeval tv;
+	socklen_t len = sizeof tv;
+	CHECK_EQ(getsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, &len), 0);
+	CHECK(tv.tv_sec == 0 && tv.tv_usec > 0 && tv.tv_usec <= 250000);
+	len = sizeof tv;
+	CHECK_EQ(getsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, &len), 0);
+	CHECK(tv.tv_sec == 0 && tv.tv_usec > 0 && tv.tv_usec <= 250000);
+	close_socket(fd);
+}
+
+TEST(http_a_receive_timeout_ends_at_its_deadline_with_blocking_sockets) {
+	LogCapture log;
+	Listener mute; // accepts, reads, never answers
+	HttpOptions o;
+	o.total_timeout_ms = 450;
+	int64_t t0 = steady_ms();
+	HttpResponse r = http_request(mute.port(), "GET", "/never", "", o);
+	int64_t took = steady_ms() - t0;
+	CHECK(r.connected);
+	CHECK_EQ(r.status, 0);
+	CHECK_EQ(r.error, std::string("The service did not answer in time"));
+	CHECK(took >= 400 && took < 800);
+	// it is logged as a receive that timed out, on that port
+	std::vector<std::string> lines = log.all();
+	CHECK_EQ(lines.size(), (size_t)1);
+	if (!lines.empty()) {
+		CHECK(has(lines[0], "receive"));
+		CHECK(has(lines[0], "timed out"));
+		CHECK(has(lines[0], "127.0.0.1:" + std::to_string(mute.port())));
+	}
+	// a deadline shorter than one slice still ends in about one slice
+	o.total_timeout_ms = 20;
+	t0 = steady_ms();
+	r = http_request(mute.port(), "GET", "/never", "", o);
+	CHECK_EQ(r.error, std::string("The service did not answer in time"));
+	CHECK(steady_ms() - t0 < 400);
+}
+
+TEST(http_the_same_failure_is_logged_once_in_thirty_seconds) {
+	LogCapture log;
+	const int a = unused_port();
+	const int b = unused_port();
+	for (int i = 0; i < 5; i++)
+		get(a, "/api/health");
+	CHECK_EQ(log.all().size(), (size_t)1);
+	get(b == a ? a + 1 : b, "/api/health"); // another port is another line
+	CHECK_EQ(log.all().size(), (size_t)2);
+	log_failure("receive", a, ECONNRESET); // another step, another errno
+	log_failure("connect", a, ETIMEDOUT, true);
+	CHECK_EQ(log.all().size(), (size_t)4);
+	log_failure("receive", a, ECONNRESET);
+	CHECK_EQ(log.all().size(), (size_t)4);
+	// a new sink forgets what was said
+	set_log_sink([](const std::string &) {});
+	set_log_sink(nullptr);
+}
+
+TEST(http_the_log_never_holds_a_request_body_or_a_header) {
+	LogCapture log;
+	Listener dropper(Listener::DropAtOnce); // closes at once: the send or the receive fails
+	post_form(dropper.port(), "/api/accounts", {{"token", "secret-token-4711"}}, 600);
+	post_form(unused_port(), "/api/accounts", {{"token", "secret-token-4711"}}, 600);
+	HttpOptions o;
+	o.total_timeout_ms = 300;
+	Listener mute;
+	http_request(mute.port(), "POST", "/api/accounts?key=secret-token-4711", "token=secret-token-4711", o);
+	for (const std::string &line : log.all()) {
+		CHECK(!has(line, "secret-token-4711"));
+		CHECK(!has(line, "/api/accounts"));
+		CHECK(!has(line, "X-Debrid-Manager"));
+		CHECK(!has(line, "Content-"));
+	}
+	CHECK(!log.all().empty());
+}
+
+TEST(http_nothing_is_logged_while_the_title_closes) {
+	LogCapture log;
+	abort_requests(true);
+	get(unused_port(), "/api/health");
+	HttpResponse r = get(fake(), "/slow", 5000);
+	abort_requests(false);
+	CHECK_EQ(r.error, std::string("The app is closing"));
+	CHECK(log.all().empty());
+}
+
+TEST(http_a_closing_title_ends_a_receive_within_a_slice) {
+	Listener mute;
+	HttpResponse r;
+	std::thread caller([&] { r = get(mute.port(), "/never", 20000); });
+	std::this_thread::sleep_for(std::chrono::milliseconds(300));
+	int64_t t0 = steady_ms();
+	abort_requests(true);
+	caller.join();
+	int64_t took = steady_ms() - t0;
+	abort_requests(false);
+	CHECK_EQ(r.error, std::string("The app is closing"));
+	CHECK(took < 400);
 }
 
 TEST_MAIN()

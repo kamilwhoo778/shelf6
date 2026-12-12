@@ -7,6 +7,7 @@
 #include "version.hpp"
 
 #include <cstdint>
+#include <set>
 #include <string>
 
 namespace dm {
@@ -164,6 +165,7 @@ private:
 	};
 	Scan scan();
 	void fail(const std::string &reason);
+	void note_outcome(const std::string &text);
 	void connect(const Scan &s);
 	bool incompatible(const Health &h) const { return h.protocol != config_.protocol; }
 	void fail_incompatible(const Health &h);
@@ -186,6 +188,7 @@ private:
 	int64_t hold_until_ms_ = 0;
 	int64_t deadline_ms_ = 0;
 	int misses_ = 0;
+	std::set<std::string> outcomes_logged_;
 };
 
 } // namespace dm

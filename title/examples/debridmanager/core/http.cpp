@@ -6,15 +6,17 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <mutex>
 
 #include <arpa/inet.h>
-#include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <poll.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -55,30 +57,30 @@ int remaining_ms(int64_t deadline_ms) {
 	return left < 0 ? 0 : left > 1000000 ? 1000000 : static_cast<int>(left);
 }
 
-// Waits until the socket has the event; 1 ready, 0 timed out, -1 error (or the title is closing). The wait is cut into
-// short slices so that abort_requests() ends it within a few tens of milliseconds, whatever the timeout was.
-int wait_for(int fd, short events, int64_t deadline_ms) {
-	constexpr int kSliceMs = 40;
-	while (true) {
-		if (g_aborting.load(std::memory_order_relaxed))
-			return -1;
-		struct pollfd p;
-		p.fd = fd;
-		p.events = events;
-		p.revents = 0;
-		const int left = remaining_ms(deadline_ms);
-		int n = poll(&p, 1, left < kSliceMs ? left : kSliceMs);
-		if (n > 0)
-			return 1;
-		if (n == 0) {
-			if (left <= kSliceMs)
-				return 0;
-			continue;
-		}
-		if (errno != EINTR)
-			return -1;
-	}
+// Every socket here is blocking, as the other titles' sockets that reach 127.0.0.1 from inside the app sandbox are. A send or a
+// receive waits at most this long for one call, then the loop around it looks at the deadline and at abort_requests(): so a
+// request that is cut short (the title closing, a total timeout) ends within one slice, whatever its timeout was.
+constexpr int kSliceMs = 100;
+
+void set_slice(int fd) {
+	struct timeval tv;
+	tv.tv_sec = kSliceMs / 1000;
+	tv.tv_usec = (kSliceMs % 1000) * 1000;
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
 }
+
+bool would_block(int err) { return err == EAGAIN || err == EWOULDBLOCK; }
+
+// ---------- diagnostics ----------
+
+constexpr int64_t kLogEveryMs = 30000;
+
+std::mutex g_log_mutex;
+LogSink g_log_sink; // empty: standard error
+std::map<std::string, int64_t> g_last_logged;
+
+std::string errno_text(int err) { return "error " + std::to_string(err) + ", " + std::strerror(err); }
 
 } // namespace
 
@@ -90,6 +92,42 @@ int64_t steady_ms() {
 	return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
+void set_log_sink(LogSink sink) {
+	std::lock_guard<std::mutex> lock(g_log_mutex);
+	g_log_sink = std::move(sink);
+	g_last_logged.clear();
+}
+
+void log_line(const std::string &text) {
+	const std::string line = "[Debrid Manager] " + text;
+	LogSink sink;
+	{
+		std::lock_guard<std::mutex> lock(g_log_mutex);
+		sink = g_log_sink;
+	}
+	if (sink)
+		sink(line);
+	else
+		std::fprintf(stderr, "%s\n", line.c_str());
+}
+
+void log_failure(const char *step, int port, int err, bool timed_out) {
+	if (requests_aborted())
+		return; // the title is closing: every wait ends in an error then, and none of them is news
+	const std::string key = std::string(step) + ":" + std::to_string(port) + ":" + std::to_string(err);
+	const int64_t now = steady_ms();
+	{
+		std::lock_guard<std::mutex> lock(g_log_mutex);
+		auto at = g_last_logged.find(key);
+		if (at != g_last_logged.end() && now - at->second < kLogEveryMs)
+			return;
+		if (g_last_logged.size() > 256)
+			g_last_logged.clear(); // a bound, not a policy: the ports and errors that occur are few
+		g_last_logged[key] = now;
+	}
+	log_line(std::string(step) + " 127.0.0.1:" + std::to_string(port) + (timed_out ? " timed out: " : " failed: ") + errno_text(err));
+}
+
 void close_socket(int fd) {
 	if (fd >= 0)
 		close(fd);
@@ -98,13 +136,10 @@ void close_socket(int fd) {
 int connect_loopback(int port, int timeout_ms, std::string &error) {
 	int fd = socket(AF_INET, SOCK_STREAM, 0);
 	if (fd < 0) {
-		error = "The network is not available";
-		return -1;
-	}
-	int flags = fcntl(fd, F_GETFL, 0);
-	if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
-		close(fd);
-		error = "The network is not available";
+		const int err = errno;
+		log_failure("socket", port, err);
+		error = "The network is not available (" + errno_text(err) + ")";
+		errno = err;
 		return -1;
 	}
 #ifdef SO_NOSIGPIPE
@@ -113,53 +148,73 @@ int connect_loopback(int port, int timeout_ms, std::string &error) {
 #endif
 	int nodelay = 1;
 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof nodelay);
+	set_slice(fd);
 
 	struct sockaddr_in addr;
 	std::memset(&addr, 0, sizeof addr);
+#if defined(__FreeBSD__) || defined(__APPLE__) || defined(__OpenBSD__) || defined(__NetBSD__)
+	addr.sin_len = sizeof addr;
+#endif
 	addr.sin_family = AF_INET;
 	addr.sin_port = htons(static_cast<uint16_t>(port));
 	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
-	int rc = connect(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof addr);
-	if (rc == 0)
-		return fd;
-	if (errno != EINPROGRESS && errno != EINTR) {
-		close(fd);
-		error = "Could not connect to the service on port " + std::to_string(port);
-		return -1;
+	// A blocking connect: on this console's loopback it ends at once, accepted or refused. Only an interrupted call is
+	// repeated (the connection goes on in the background: the second call says EISCONN when it is made, EALREADY while not).
+	const int64_t deadline = steady_ms() + timeout_ms;
+	int err = 0;
+	while (true) {
+		if (connect(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof addr) == 0) {
+			err = 0;
+			break;
+		}
+		err = errno;
+		if (err == EISCONN) {
+			err = 0;
+			break;
+		}
+		if ((err == EINTR || err == EALREADY) && !requests_aborted() && remaining_ms(deadline) > 0) {
+			if (err == EALREADY)
+				usleep(2000);
+			continue;
+		}
+		break;
 	}
-	int ready = wait_for(fd, POLLOUT, steady_ms() + timeout_ms);
-	if (ready <= 0) {
+	if (err != 0) {
 		close(fd);
-		error = ready == 0 ? "The service on port " + std::to_string(port) + " did not accept the connection"
-		                   : "Could not connect to the service on port " + std::to_string(port);
-		return -1;
-	}
-	int soerr = 0;
-	socklen_t len = sizeof soerr;
-	if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &len) < 0 || soerr != 0) {
-		close(fd);
-		error = "Could not connect to the service on port " + std::to_string(port);
+		const bool timed_out = would_block(err) || err == ETIMEDOUT || err == EINPROGRESS || err == EINTR || err == EALREADY;
+		log_failure("connect", port, err, timed_out);
+		error = (timed_out ? "The service on port " + std::to_string(port) + " did not accept the connection"
+		                   : "Could not connect to the service on port " + std::to_string(port)) +
+		        " (" + errno_text(err) + ")";
+		errno = err;
 		return -1;
 	}
 	return fd;
 }
 
-bool send_all(int fd, const char *data, size_t size, int64_t deadline_ms) {
+bool send_all(int fd, const char *data, size_t size, int64_t deadline_ms, int port) {
 	size_t sent = 0;
 	while (sent < size) {
+		if (requests_aborted()) {
+			errno = ECANCELED;
+			return false;
+		}
 		ssize_t n = send(fd, data + sent, size - sent, kSendFlags);
 		if (n > 0) {
 			sent += static_cast<size_t>(n);
 			continue;
 		}
-		if (n < 0 && errno == EINTR)
-			continue;
-		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-			if (wait_for(fd, POLLOUT, deadline_ms) <= 0)
-				return false;
-			continue;
+		const int err = n < 0 ? errno : EPIPE;
+		if (n < 0 && (err == EINTR || would_block(err))) {
+			if (remaining_ms(deadline_ms) > 0)
+				continue; // one slice passed: the deadline and the closing are looked at above
+			log_failure("send", port, err, true);
+			errno = ETIMEDOUT;
+			return false;
 		}
+		log_failure("send", port, err);
+		errno = err;
 		return false;
 	}
 	return true;
@@ -284,7 +339,7 @@ HttpResponse request_once(int port, const std::string &method, const std::string
 	if (method == "POST")
 		request += body;
 
-	if (!send_all(fd, request.data(), request.size(), deadline)) {
+	if (!send_all(fd, request.data(), request.size(), deadline, port)) {
 		close_socket(fd);
 		res.error = requests_aborted() ? "The app is closing"
 		            : remaining_ms(deadline) == 0 ? "The service did not answer in time"
@@ -333,23 +388,26 @@ HttpResponse request_once(int port, const std::string &method, const std::string
 		if (closed)
 			break;
 
-		int ready = wait_for(fd, POLLIN, deadline);
-		if (ready == 0) {
+		if (requests_aborted()) {
 			close_socket(fd);
-			res.error = "The service did not answer in time";
-			return res;
-		}
-		if (ready < 0) {
-			close_socket(fd);
-			res.error = requests_aborted() ? "The app is closing" : "The connection to the service failed";
+			res.error = "The app is closing";
 			return res;
 		}
 		ssize_t n = recv(fd, buf, sizeof buf, 0);
 		if (n < 0) {
-			if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
-				continue;
+			const int err = errno;
+			if (err == EINTR || would_block(err)) {
+				// One slice passed without data: the deadline decides whether to wait on (the closing is looked at before the next call)
+				if (remaining_ms(deadline) > 0)
+					continue;
+				close_socket(fd);
+				log_failure("receive", port, err, true);
+				res.error = "The service did not answer in time";
+				return res;
+			}
 			close_socket(fd);
-			res.error = "The connection to the service failed";
+			log_failure("receive", port, err);
+			res.error = "The connection to the service failed (" + errno_text(err) + ")";
 			return res;
 		}
 		if (n == 0) {

@@ -178,8 +178,12 @@ SendResult LoopbackNet::send_elf(const std::string &path) {
 	char buf[32768];
 	size_t n;
 	bool ok = true;
-	while (ok && (n = std::fread(buf, 1, sizeof buf, f)) > 0)
-		ok = send_all(fd, buf, n, deadline);
+	int err = 0;
+	while (ok && (n = std::fread(buf, 1, sizeof buf, f)) > 0) {
+		ok = send_all(fd, buf, n, deadline, loader_port_);
+		if (!ok)
+			err = errno; // before anything else can change it
+	}
 	std::fclose(f);
 	if (ok) {
 		// The loader reads until the stream ends, then starts the program
@@ -188,7 +192,7 @@ SendResult LoopbackNet::send_elf(const std::string &path) {
 	close_socket(fd);
 	if (!ok) {
 		r.status = SendStatus::Failed;
-		r.detail = "the loader closed the connection while the file was sent";
+		r.detail = "the loader stopped taking the file (error " + std::to_string(err) + ", " + std::strerror(err) + ")";
 		return r;
 	}
 	r.status = SendStatus::Sent;
@@ -216,6 +220,12 @@ Supervisor::Scan Supervisor::scan() {
 		}
 	}
 	return s;
+}
+
+// What the supervisor found or did, once per launch for each distinct line: klog is the only place to read it on the console
+void Supervisor::note_outcome(const std::string &text) {
+	if (outcomes_logged_.insert(text).second)
+		log_line("service: " + text);
 }
 
 void Supervisor::fail(const std::string &reason) {
@@ -247,6 +257,7 @@ void Supervisor::connect(const Scan &s) {
 		fail_incompatible(s.best.health);
 		return;
 	}
+	note_outcome("found it on port " + std::to_string(s.port) + " (version " + s.best.health.version + ")");
 	status_.state = DaemonState::Connected;
 	status_.port = s.port;
 	status_.health = s.best.health;
@@ -281,6 +292,12 @@ std::string Supervisor::send_reason(const SendResult &r, bool replacing) const {
 
 void Supervisor::do_send(bool replacing) {
 	SendResult r = net_.send_elf(config_.elf_path);
+	switch (r.status) {
+	case SendStatus::Sent: note_outcome(replacing ? "sent the bundled file to the payload loader to replace the older one" : "sent the bundled file to the payload loader"); break;
+	case SendStatus::NoLoader: note_outcome("the payload loader is not reachable: " + r.detail); break;
+	case SendStatus::Failed: note_outcome("the payload loader refused the bundled file: " + r.detail); break;
+	default: note_outcome("the bundled file cannot be sent: " + r.detail); break;
+	}
 	if (!r.ok()) {
 		if (replacing) {
 			// The older service still works: stay with it and say why it was not replaced
