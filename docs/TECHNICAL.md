@@ -324,20 +324,25 @@ A `.pkg` goes through the existing shsrv path (`pkg_install` to port 2323; the P
 folders and images needs ShadowMountPlus".
 
 The install itself never says how it went: the monitor only sees that the console read the whole package. So after that
-the records are looked at for up to four times the usual wait (2 minutes, every second): the same version installed (a
-patch's `patch.pkg` version, a base's `app.pkg` version, a DLC's folder) is confirmed, and with `delete_after_install` the
-package is removed. Another version, a package that never shows up, a package whose header could not be read and any
-unknown keep the files, with `kept_reason` ("A different version is installed." or "The installation could not be
-confirmed.").
+the records are looked at for up to four times the usual wait (2 minutes, every second). Because an installed package can
+appear before the install has finished, the records alone confirm (and so allow a delete) only when all of this holds:
+the installed package (a base's `app.pkg`, a patch's `patch.pkg`, or the `.pkg` inside a DLC's folder) has the title's
+version in its header (a DLC: exactly the item's content id) and is the same size as the downloaded file; for a base,
+`app.db` (when it can be read) has a row for the title; and the same answer with the same size has stood for 15 seconds.
+Anything less keeps the files, with `kept_reason`: "A different version is installed.", "The installed package is not the
+same size as the download.", "No installed package with this content id was found.", "The system's app list has no entry
+for this game.", "The installation was not finished long enough to be sure." or "The installation could not be
+confirmed." The same rules fill in what SMP leaves out (its `games/info` saying a patch is installed without a version).
 
 Firmware caveats (not seen on a console yet): the database's name and columns are those ShadowMountPlus reads on the
 firmwares it supports; if they differ, the lookup fails and the files answer (or it is unknown). The `addcont` layout
 (`<TITLE_ID>/<label>/`) is taken from how the system names its content folders; if a firmware lays it out differently the
-answer is "not installed", which keeps the files. A base's `app.pkg` can appear while the install is still finishing, so a
-confirmation can come a little early; the package was already read completely by then.
+answer is "not installed", which keeps the files. A base's `app.pkg` can appear while the install is still finishing, which is why
+the size and the 15 seconds are required. The size check assumes the console keeps the package as it was read; if it does
+not, the files are simply never deleted.
 
 Host tests read `DEBRID_SMP_PORT`, `DEBRID_TEST_DATA`/`DEBRID_TEST_MNT`/`DEBRID_TEST_USER` (stand-ins for `/data`, `/mnt`
-and `/user`), `DEBRID_TEST_APP_DB`, `DEBRID_TEST_VERIFY_MS` and `DEBRID_TEST_DESTS_TTL_MS` (never on the console).
+and `/user`), `DEBRID_TEST_APP_DB`, `DEBRID_TEST_VERIFY_MS`, `DEBRID_TEST_SETTLE_MS` (the 15 seconds) and `DEBRID_TEST_DESTS_TTL_MS` (never on the console).
 
 ## Security notes
 

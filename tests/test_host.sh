@@ -1066,7 +1066,7 @@ pids+=($!)
 for _ in $(seq 50); do curl -s -o /dev/null "$imockurl/control/state" && break; sleep 0.1; done
 echo "/user 1000000000000" > "$work/inst-free"
 ienv=("${app_env[@]}" TORBOX_PORT=$iport TORBOX_APP_DIR=$work/app-inst TORBOX_DOWNLOADS=$idl DEBRID_SMP_PORT=$imock
-    DEBRID_TEST_FREE_FILE=$work/inst-free DEBRID_TEST_DATA=$idata DEBRID_TEST_MNT=$imnt DEBRID_TEST_VERIFY_MS=3000 DEBRID_TEST_DESTS_TTL_MS=200 DEBRID_TEST_USER=$work/inst/user DEBRID_TEST_APP_DB=$work/inst/app.db
+    DEBRID_TEST_FREE_FILE=$work/inst-free DEBRID_TEST_DATA=$idata DEBRID_TEST_MNT=$imnt DEBRID_TEST_VERIFY_MS=3000 DEBRID_TEST_SETTLE_MS=2500 DEBRID_TEST_DESTS_TTL_MS=200 DEBRID_TEST_USER=$work/inst/user DEBRID_TEST_APP_DB=$work/inst/app.db
     DEBRID_HOMEBREW_DIR=$work/inst/brew)
 env "${ienv[@]}" "$bin" >> "$work/app-inst.log" 2>&1 &
 ipid=$!
@@ -1121,6 +1121,8 @@ export ibase imockurl idl idata imnt
 set_storage 500000000000 500000000000 500000000000
 drives_refresh() { sleep 0.3; curl -s "$ibase/api/installs/destinations" > /dev/null; } # the list is trusted for 0.2 s here
 reset_free() { echo "/user 1000000000000" > "$work/inst-free"; }
+mkrec() { python3 -I "$here/tests/make_console_records.py" "$@"; }
+iu=$work/inst/user
 
 # --- the allow-list: one function builds every request, from a table of the endpoints that may be used
 for ep in games/delete games/uninstall games/content/uninstall sources/delete storage/eject backports/delete packages/stream \
@@ -1350,6 +1352,21 @@ check "delete: it is confirmed through games/info, then its package is removed" 
 check "delete: the record says so and the file is gone" bash -c "[[ \$(ifield PPSA55001-base.pkg deleted_after_install) == True && \$(ifield PPSA55001-base.pkg confirmed) == True ]] && test ! -e $b5"
 check "delete: only that package went, the others of the download are still there" bash -c "test -s $p5 && test -s $d5 && test -d $g5"
 check "delete: a removed item cannot be installed again" bash -c "[[ \$(icode PPSA55001-base.pkg) == 409 ]]"
+
+# another install still needs these files: an entry in ShadowMountPlus's queue (put there by someone else) that lies inside
+# the item's path keeps the item's files, with that reason, even though the install itself is confirmed
+mkpack pack5b.zip "pkg,PPSA55101-base.pkg,PPSA55101,base,01.000.000" "pkg,PPSA55102-base.pkg,PPSA55102,base,01.000.000"
+ifetch pack5b.zip pack5b > /dev/null
+wait_item PPSA55101-base.pkg 15 || true
+b51=$(ipath PPSA55101-base.pkg); b52=$(ipath PPSA55102-base.pkg)
+ictl install_ms=2500
+ireq PPSA55101-base.pkg > /dev/null
+wait_field PPSA55101-base.pkg state installing 15 > /dev/null || true
+curl -s -m 5 --data-binary "{\"path\":\"$b51/part.bin\",\"title_id\":\"PPSA55199\"}" "$imockurl/control/queue" > /dev/null
+check "guard: the confirmed install keeps its package while another queue entry lies inside its path" wait_field PPSA55101-base.pkg cleanup kept 40
+check "guard: ... with the reason 'Another install still needs these files.', confirmed, the file is there" bash -c "[[ \$(ifield PPSA55101-base.pkg kept_reason) == 'Another install still needs these files.' && \$(ifield PPSA55101-base.pkg confirmed) == True && \$(ifield PPSA55101-base.pkg deleted_after_install) == False ]] && test -s $b51"
+check "guard: an unrelated package of the same download is not held by it" bash -c "test -s $b52"
+ictl install_ms=600
 ireq PPSA55001-patch.pkg > /dev/null
 check "delete: a patch (its version equals the package's) is removed" wait_field PPSA55001-patch.pkg cleanup deleted 25
 check "delete: the patch file is gone" test ! -e "$p5"
@@ -1383,6 +1400,23 @@ ictl skip_register=PPSA66006
 ireq PPSA66006-base.pkg > /dev/null
 check "keep: a package ShadowMountPlus did not register is kept (not confirmed)" wait_field PPSA66006-base.pkg cleanup kept 25
 check "keep: ... and its file is there" test -s "$(ipath PPSA66006-base.pkg)"
+
+# ShadowMountPlus answers but gives no patch version: the console's records may say, under the same rules
+mkpack pack6b.zip "pkg,PPSA66011-base.pkg,PPSA66011,base,01.000.000" "pkg,PPSA66011-patch.pkg,PPSA66011,patch,01.001.000" \
+    "pkg,PPSA66012-base.pkg,PPSA66012,base,01.000.000" "pkg,PPSA66012-patch.pkg,PPSA66012,patch,01.001.000"
+ifetch pack6b.zip pack6b > /dev/null
+wait_item PPSA66012-patch.pkg 15 || true
+ireq PPSA66011-base.pkg > /dev/null
+ireq PPSA66012-base.pkg > /dev/null
+check "records fill in: (bases, to have something to patch)" bash -c "for _ in \$(seq 250); do [[ \$(ifield PPSA66011-base.pkg state) == installed && \$(ifield PPSA66012-base.pkg state) == installed ]] && exit 0; sleep 0.1; done; exit 1"
+ictl patch_version=
+mkrec install "$iu" PPSA66011 patch 01.001.000 size=100000
+ireq PPSA66011-patch.pkg > /dev/null
+check "records fill in: no patch version from ShadowMountPlus, the installed patch.pkg agrees and settled: removed" wait_field PPSA66011-patch.pkg cleanup deleted 40
+check "records fill in: ... confirmed, the file is gone" bash -c "[[ \$(ifield PPSA66011-patch.pkg confirmed) == True ]] && test ! -e $(ipath PPSA66011-patch.pkg 2>/dev/null || echo /nonexistent)"
+ireq PPSA66012-patch.pkg > /dev/null
+check "records fill in: no patch version and nothing in the records: kept" wait_field PPSA66012-patch.pkg cleanup kept 40
+check "records fill in: ... with 'The installed patch version could not be read.'" bash -c "[[ \$(ifield PPSA66012-patch.pkg kept_reason) == 'The installed patch version could not be read.' ]] && test -s $(ipath PPSA66012-patch.pkg)"
 ictl skip_register=
 ictl drop_eboot=1
 ireq Keep1 > /dev/null
@@ -1475,7 +1509,9 @@ mkrec install "$iu" PPSA84001 patch 01.005
 mkrec install "$iu" PPSA84001 dlc 01.000
 mkrec pkg "$work/inst/extra/PPSA84002/app.pkg" PPSA84002 base 02.000
 mkrec install "$iu" PPSA84003 base 01.000
-mkrec db "$work/inst/app.db" "PPSA84001=$iu/appmeta/PPSA84001/sce_sys" "PPSA84002=$work/inst/extra/PPSA84002/sce_sys" "PPSA84005=$iu/appmeta/PPSA84005/sce_sys"
+mkrec db "$work/inst/app.db" "PPSA84001=$iu/appmeta/PPSA84001/sce_sys" "PPSA84002=$work/inst/extra/PPSA84002/sce_sys" "PPSA84005=$iu/appmeta/PPSA84005/sce_sys" \
+    "PPSA85001=$iu/appmeta/PPSA85001/sce_sys" "PPSA85007=$iu/appmeta/PPSA85007/sce_sys" "PPSA85010=$iu/appmeta/PPSA85010/sce_sys" \
+    "PPSA85011=$iu/appmeta/PPSA85011/sce_sys"
 check "records: an installed base is found, with its version (app.db row and app.pkg)" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84001 -d kind=base | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d[\"state\"], d[\"version\"], d[\"source\"])') == 'installed 01.000 app.db and app.pkg' ]]"
 check "records: the package is found where app.db says, outside the usual folders" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84002 -d kind=base | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d[\"state\"], d[\"version\"])') == 'installed 02.000' ]]"
 check "records: a base with no row in app.db is found from its files" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84003 -d kind=base | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d[\"state\"], d[\"source\"])') == 'installed app.pkg' ]]"
@@ -1492,7 +1528,7 @@ check "records: another DLC of the title is not installed" bash -c "[[ \$(curl -
 check "records: a DLC without a content id is unknown" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84001 -d kind=dlc | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"state\"])') == unknown ]]"
 check "records: a package of another edition (content id) does not give its version" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84001 -d kind=base -d content_id=EP0000-PPSA84001_00-OTHEREDITION0000 | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d[\"state\"], repr(d[\"version\"]))') == \"installed ''\" ]]"
 check "records: a title id that is not one is unknown and looks at nothing" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=ppsa84001 -d kind=base | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"state\"])') == unknown ]]"
-check "records: nothing was written to app.db" bash -c "[[ \$(python3 -I -c 'import sqlite3; print(sqlite3.connect(\"file:$work/inst/app.db?mode=ro\", uri=True).execute(\"select count(*) from tbl_contentinfo\").fetchone()[0])') == 3 ]]"
+check "records: nothing was written to app.db" bash -c "[[ \$(python3 -I -c 'import sqlite3; print(sqlite3.connect(\"file:$work/inst/app.db?mode=ro\", uri=True).execute(\"select count(*) from tbl_contentinfo\").fetchone()[0])') == 7 ]]"
 
 # a package's own header tells what it is, with no help from ShadowMountPlus
 mkpack pack9.zip "realpkg,b9.pkg,PPSA85001,base,01.000" "realpkg,d9.pkg,PPSA85001,dlc,01.000" \
@@ -1539,11 +1575,59 @@ check "shsrv confirmation: ... with that reason, not confirmed, file there" bash
 ireq n9.pkg > /dev/null
 check "shsrv confirmation: a package that never shows in the records is kept after the wait" wait_field n9.pkg cleanup kept 40
 check "shsrv confirmation: ... with the reason, file there" bash -c "[[ \$(ifield n9.pkg kept_reason) == 'The installation could not be confirmed.' ]] && test -s $n9"
+# the records alone never make a delete: the installed package must be the download's size, app.db (when it can be read)
+# must list a base, and the same answer must stand for the settle time (2.5 s here, 15 s on the console)
+mkpack pack9c.zip "realpkg,z1.pkg,PPSA85010,base,01.000" "realpkg,z2.pkg,PPSA85011,base,01.000" "realpkg,z3.pkg,PPSA85012,base,01.000" \
+    "realpkg,z4.pkg,PPSA85013,dlc,01.000" "realpkg,z5.pkg,PPSA85014,dlc,01.000"
+mkrec install "$iu" PPSA85013 base 01.000
+mkrec install "$iu" PPSA85014 base 01.000
+ifetch pack9c.zip pack9c > /dev/null
+ipost installs/rescan -X POST > /dev/null
+wait_item z5.pkg 15 || true
+z1=$(ipath z1.pkg); z2=$(ipath z2.pkg); z3=$(ipath z3.pkg); z4=$(ipath z4.pkg); z5=$(ipath z5.pkg)
+ireq z1.pkg > /dev/null
+sleep 2
+mkrec install "$iu" PPSA85010 base 01.000 size=60000
+check "settle: an installed package of another size than the download is kept" wait_field z1.pkg cleanup kept 40
+check "settle: ... with that reason, the file is there" bash -c "[[ \$(ifield z1.pkg kept_reason) == 'The installed package is not the same size as the download.' && \$(ifield z1.pkg confirmed) == False ]] && test -s $z1"
+ireq z2.pkg > /dev/null
+( for _ in $(seq 24); do mkrec install "$iu" PPSA85011 base 01.000 size=70000; sleep 0.6; mkrec install "$iu" PPSA85011 base 01.000 size=70001; sleep 0.6; done ) &
+flip=$!
+check "settle: a package whose size keeps changing never settles and is kept at the deadline" wait_field z2.pkg cleanup kept 40
+kill $flip 2>/dev/null || true; wait $flip 2>/dev/null || true
+check "settle: ... not confirmed, the file is there, with a reason" bash -c "[[ \$(ifield z2.pkg confirmed) == False && -n \$(ifield z2.pkg kept_reason) ]] && test -s $z2"
+ireq z3.pkg > /dev/null
+sleep 2
+mkrec install "$iu" PPSA85012 base 01.000
+check "settle: a base with no row in a readable app.db is kept" wait_field z3.pkg cleanup kept 40
+check "settle: ... with that reason, the file is there" bash -c "[[ \$(ifield z3.pkg kept_reason) == \"The system's app list has no entry for this game.\" ]] && test -s $z3"
+ireq z4.pkg > /dev/null
+sleep 2
+mkrec install "$iu" PPSA85013 dlc 01.000 junk=1
+check "settle: a DLC folder without a package of that content id is kept" wait_field z4.pkg cleanup kept 40
+check "settle: ... with that reason, the file is there" bash -c "[[ \$(ifield z4.pkg kept_reason) == 'No installed package with this content id was found.' ]] && test -s $z4"
+ireq z5.pkg > /dev/null
+sleep 2
+mkrec install "$iu" PPSA85014 dlc 01.000 size=50000
+check "settle: a DLC package of another size than the download is kept" wait_field z5.pkg cleanup kept 40
+check "settle: ... with that reason, the file is there" bash -c "[[ \$(ifield z5.pkg kept_reason) == 'The installed package is not the same size as the download.' ]] && test -s $z5"
 ictl caps=
 ictl version_status=500
 ipost installs/rescan -X POST > /dev/null
 for _ in $(seq 100); do [[ $(iget installs | jq_ 'd["smp"]["available"]') == False ]] && break; sleep 0.1; done
 check "fallback: with ShadowMountPlus down the PKG is still offered" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d[\"smp\"][\"available\"], d[\"queue\"], d[\"current\"])') == 'False None None' ]]"
+# no ShadowMountPlus at all: there is no queue to ask, and the confirmed shsrv install is still cleaned up
+mkpack pack9b.zip "realpkg,r9.pkg,PPSA85007,base,01.000" "realpkg,s9.pkg,PPSA85008,base,01.000"
+ifetch pack9b.zip pack9b > /dev/null
+ipost installs/rescan -X POST > /dev/null
+wait_item r9.pkg 15 || true
+r9=$(ipath r9.pkg); s9=$(ipath s9.pkg)
+check "no ShadowMountPlus: the package is classified from its header" bash -c "[[ \$(ifield r9.pkg classified_by) == 'package header' && \$(ifield r9.pkg via) == shsrv ]]"
+ireq r9.pkg > /dev/null
+sleep 2
+mkrec install "$iu" PPSA85007 base 01.000
+check "no ShadowMountPlus: a confirmed shsrv install is cleaned up (nothing to ask about a queue)" wait_field r9.pkg cleanup deleted 30
+check "no ShadowMountPlus: ... confirmed, its package gone, the other one still there" bash -c "[[ \$(ifield r9.pkg confirmed) == True ]] && test ! -e $r9 && test -s $s9"
 ictl version_status=200
 ictl "caps=$(python3 -I -c 'print(",".join(["web_ui","storage_space","list_images","list_games","game_info","game_data_sizes","pkg_install","pkg_browser_stream","game_icon","install_game_source","storage_job_status","storage_job_cancel","add_manual_source","rescan"]))')"
 

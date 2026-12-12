@@ -19,6 +19,7 @@ Test control (not part of the real API):
                                   drop_eboot, inplace (1: the game is registered from its source), fail (comma list of title ids
                                   whose install fails), skip_register (title ids that finish without being installed),
                                   patch_version (what an installed patch reports), no_icon, delay_ms (every answer waits)
+    POST /control/queue           put an entry into the queue as another client would: {"path", "title_id", ...}
     POST /control/storage         the "mounts" and "destinations" of the storage listing, as JSON
     GET  /control/state           the games, the queue, the jobs started
     GET  /control/reset           forget everything
@@ -494,6 +495,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/control/storage":
             with LOCK:
                 S.storage = json.loads(raw)
+        if path == "/control/queue":  # an entry in the queue that nothing of ours put there: {"path", "title_id", ...}
+            with LOCK:
+                e = json.loads(raw)
+                e.setdefault("title_name", "Game " + e["title_id"])
+                e.setdefault("content_id", "")
+                e.setdefault("version", "01.000.000")
+                e.setdefault("kind", "base")
+                e.setdefault("size_bytes", 1)
+                e.setdefault("has_icon", False)
+                e.setdefault("icon_revision", "r1")
+                S.queue.append(e)
+                S.total += 1
         if path == "/control/game":  # a title that is installed already
             with LOCK:
                 g = json.loads(raw)

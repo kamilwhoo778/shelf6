@@ -263,7 +263,34 @@ static void package_version(const char *path, const char *title_id, const char *
     snprintf(version, vlen, "%s", m.app_ver);
 }
 
-int installed_state(const char *title_id, const char *kind, const char *content_id, char *version, size_t vlen, char *source, size_t slen) {
+static long long file_size(const char *path) {
+    struct stat st;
+    return !lstat(path, &st) && S_ISREG(st.st_mode) ? (long long)st.st_size : 0;
+}
+
+// A regular .pkg file in a DLC folder whose header has exactly this content id: its size, 0 when there is none.
+static long long dlc_package_size(const char *dir, const char *content_id) {
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    long long size = 0;
+    struct dirent *e;
+    while (!size && (e = readdir(d))) {
+        size_t l = strlen(e->d_name);
+        if (l < 5 || strcasecmp(e->d_name + l - 4, ".pkg")) continue;
+        char path[1100];
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        pkg_meta m;
+        if (file_size(path) > 0 && !pkg_read_meta(path, &m) && !strcmp(m.content_id, content_id)) size = file_size(path);
+    }
+    closedir(d);
+    return size;
+}
+
+int installed_detail(const char *title_id, const char *kind, const char *content_id, installed_info *out) {
+    memset(out, 0, sizeof *out);
+    out->appdb = -2; // not asked
+    char *version = out->version, *source = out->source;
+    size_t vlen = sizeof out->version, slen = sizeof out->source;
     if (version && vlen) version[0] = 0;
     say(source, slen, "");
     if (!title_id_ok(title_id) || !kind) {
@@ -278,6 +305,7 @@ int installed_state(const char *title_id, const char *kind, const char *content_
         if (!find_package("patch", "patch.pkg", title_id, NULL, found, sizeof found)) {
             package_version(found, title_id, content_id, ver, sizeof ver);
             if (version && vlen) snprintf(version, vlen, "%s", ver);
+            out->size = file_size(found);
             say(source, slen, "patch.pkg");
             return INST_YES;
         }
@@ -310,6 +338,8 @@ int installed_state(const char *title_id, const char *kind, const char *content_
                 if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) any = 1;
             if (d) closedir(d);
             if (any) {
+                out->size = dlc_package_size(dir, content_id);
+                out->pkg_ok = out->size > 0;
                 say(source, slen, "addcont folder");
                 return INST_YES;
             }
@@ -324,9 +354,11 @@ int installed_state(const char *title_id, const char *kind, const char *content_
     // A base game.
     char meta[800];
     int row = appdb_lookup(title_id, meta, sizeof meta);
+    out->appdb = row;
     if (!find_package("app", "app.pkg", title_id, row == 1 ? meta : NULL, found, sizeof found)) {
         package_version(found, title_id, content_id, ver, sizeof ver);
         if (version && vlen) snprintf(version, vlen, "%s", ver);
+        out->size = file_size(found);
         say(source, slen, row == 1 ? "app.db and app.pkg" : "app.pkg");
         return INST_YES;
     }
@@ -340,4 +372,12 @@ int installed_state(const char *title_id, const char *kind, const char *content_
     }
     say(source, slen, "app.db could not be read and there is no app.pkg");
     return INST_UNKNOWN;
+}
+
+int installed_state(const char *title_id, const char *kind, const char *content_id, char *version, size_t vlen, char *source, size_t slen) {
+    installed_info d;
+    int st = installed_detail(title_id, kind, content_id, &d);
+    if (version && vlen) snprintf(version, vlen, "%s", d.version);
+    say(source, slen, d.source);
+    return st;
 }

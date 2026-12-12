@@ -6,9 +6,10 @@ and the console's own records the service reads to see what is installed (the ap
         a .pkg with a package header and a param.sfo (kind base, patch or dlc); the bytes after them are i % 251
     make_console_records.py db OUT.db TITLE_ID=METADATA_PATH ...
         an app.db with tbl_contentinfo(titleId, contentId, titleName, metaDataPath) and one row for each argument
-    make_console_records.py install USER_ROOT TITLE_ID KIND VERSION [content_id=...]
+    make_console_records.py install USER_ROOT TITLE_ID KIND VERSION [content_id=...] [size=N] [junk=1]
         what the system leaves when it installs: USER_ROOT/app/<id>/app.pkg, USER_ROOT/patch/<id>/patch.pkg, or
-        USER_ROOT/addcont/<id>/<label>/ with a file in it (the label is the end of the DLC's content id)
+        USER_ROOT/addcont/<id>/<label>/ with the DLC's package in it (the label is the end of the DLC's content id);
+        junk=1: a DLC folder with a file that is not a package
 """
 import os
 import sqlite3
@@ -73,11 +74,14 @@ if __name__ == "__main__":
     elif cmd == "install":
         root, tid, kind, ver, *rest = sys.argv[2:]
         o = opts(rest)
-        data, cid = real_pkg(tid, kind, ver, o.get("content_id"))
+        data, cid = real_pkg(tid, kind, ver, o.get("content_id"), int(o.get("size", 70000)))
         if kind == "dlc":
             d = os.path.join(root, "addcont", tid, cid[20:])
             os.makedirs(d, exist_ok=True)
-            open(os.path.join(d, "ac.pkg"), "wb").write(data[:4096])
+            if o.get("junk"):
+                open(os.path.join(d, "readme.txt"), "wb").write(b"not a package\n")
+            else:
+                open(os.path.join(d, "ac.pkg"), "wb").write(data)
         else:
             d = os.path.join(root, "app" if kind == "base" else "patch", tid)
             os.makedirs(d, exist_ok=True)

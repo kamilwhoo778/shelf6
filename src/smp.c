@@ -56,6 +56,16 @@ static int64_t verify_ms(void) {
     return 30000;
 }
 
+// How long what the console's records show must stay the same before it counts as finished (the installed package can
+// appear before the installation ends).
+static int64_t settle_ms(void) {
+#ifndef __PROSPERO__
+    const char *e = getenv("DEBRID_TEST_SETTLE_MS"); // host tests do not wait the 15 s
+    if (e && atoi(e) > 0) return atoi(e);
+#endif
+    return 15000;
+}
+
 static int64_t now_ms(void) { return plat_now_ms(); }
 
 static int64_t dests_ttl_ms(void) { // how long the list of drives is trusted
@@ -283,6 +293,7 @@ typedef struct {
     int cleanup, confirmed;
     char kept_reason[200];
     int64_t verify_deadline_ms, next_check_ms;
+    int64_t settle_size, settle_since_ms; // a records-only answer seen with this size since then (verify_from_records)
     int verifying;
 } item;
 
@@ -926,7 +937,8 @@ static int remove_download(const char *folder, const char *root, const char *pat
 
 // ---------- checking an installation ----------
 
-enum { V_NOT_YET, V_UNKNOWN, V_INSTALLED, V_STRICT };
+// V_SETTLING: the records show it installed as it should be (or nearly); only a repeated answer makes it V_STRICT.
+enum { V_NOT_YET, V_UNKNOWN, V_INSTALLED, V_STRICT, V_SETTLING };
 
 static int read_param(const char *dir, char *id, size_t idlen, char *ver, size_t verlen) {
     char path[1200];
@@ -958,34 +970,55 @@ static int is_file(const char *path, long long *size) {
 
 // Is this item installed, as SMP and the disk show it now? why gets the reason when it is installed but not
 // confirmed enough to delete its files, or when it cannot be told.
-// A package, from the console's own records (installed.c): installed with this version is a strict yes; installed with
-// another or an unreadable version is a plain yes; nothing yet, or records that cannot say, is "not yet".
-static int verify_from_records(const item *it, char *why, size_t wlen) {
-    char ver[24] = "", src[120] = "";
-    int st = installed_state(it->title_id, it->kind, it->content_id, ver, sizeof ver, src, sizeof src);
+// A package, from the console's own records (installed.c), which is all there is without ShadowMountPlus. The package can
+// show up before the installation ends, so these records alone never make a delete: a strict answer needs
+//   (a) the installed package (a base's app.pkg, a patch's patch.pkg, the .pkg in a DLC's folder) to be the same size as the
+//       downloaded one, with the title's version (a DLC: exactly its content id) in its header,
+//   (b) for a base, app.db (when it can be read) to have a row for the title, and
+//   (c) the same answer, with the same size, on two looks that are settle_ms() apart (the caller keeps the time).
+// This gives V_SETTLING with *seen set to that size when (a) and (b) hold now; with *seen 0 and why set when something is
+// still missing (kept with that reason at the deadline); V_INSTALLED for another version; V_NOT_YET when not installed.
+static int verify_from_records(const item *it, char *why, size_t wlen, long long *seen) {
+    installed_info d;
+    int st = installed_detail(it->title_id, it->kind, it->content_id, &d);
     if (st != INST_YES) {
         snprintf(why, wlen, "The installation could not be confirmed.");
         return V_NOT_YET;
     }
-    if (!strcmp(it->kind, "dlc")) return V_STRICT; // its folder is there (the system names it after the content id)
-    int c = ver_cmp(it->version, ver);
-    if (c == 0) return V_STRICT;
-    snprintf(why, wlen, c == 2 ? "The installed version could not be read." : "A different version is installed.");
-    return V_INSTALLED;
+    long long want = 0;
+    int dlc = !strcmp(it->kind, "dlc");
+    if (!dlc) {
+        int c = ver_cmp(it->version, d.version);
+        if (c != 0) {
+            snprintf(why, wlen, c == 2 ? "The installed version could not be read." : "A different version is installed.");
+            return V_INSTALLED;
+        }
+    }
+    if (dlc && !d.pkg_ok) snprintf(why, wlen, "No installed package with this content id was found.");
+    else if (!is_file(it->path, &want) || want <= 0 || d.size != want)
+        snprintf(why, wlen, "The installed package is not the same size as the download.");
+    else if (!dlc && !strcmp(it->kind, "base") && d.appdb == 0) snprintf(why, wlen, "The system's app list has no entry for this game.");
+    else {
+        *seen = d.size;
+        snprintf(why, wlen, "The installation was not finished long enough to be sure.");
+        return V_SETTLING;
+    }
+    return V_SETTLING; // with *seen 0
 }
 
-static int verify_item(const item *it, char *why, size_t wlen) {
+static int verify_item(const item *it, char *why, size_t wlen, long long *seen) {
     why[0] = 0;
+    *seen = 0;
     if (!it->title_id[0]) {
         snprintf(why, wlen, "The installation could not be confirmed.");
         return V_UNKNOWN;
     }
-    if (it->token[0]) return verify_from_records(it, why, wlen); // installed through shsrv: only the records can say
+    if (it->token[0]) return verify_from_records(it, why, wlen, seen); // installed through shsrv: only the records can say
     smp_resp r;
     int ok = game_info(it->title_id, &r);
     if (!ok) { // SMP gave no answer: the console's records are the cross-check
         resp_free(&r);
-        if (!strcmp(it->source_type, "pkg")) return verify_from_records(it, why, wlen);
+        if (!strcmp(it->source_type, "pkg")) return verify_from_records(it, why, wlen, seen);
         return V_NOT_YET;
     }
     const char *info = r.body.data;
@@ -1003,9 +1036,21 @@ static int verify_item(const item *it, char *why, size_t wlen) {
             if (patch && jbool(patch, "installed")) {
                 jstr(patch, "version", ver, sizeof ver);
                 if (ver[0] && ver_cmp(ver, it->version) == 0) rc = V_STRICT;
-                else {
-                    snprintf(why, wlen, ver[0] ? "A different patch version is installed." : "The installed patch version could not be read.");
+                else if (ver[0]) {
+                    snprintf(why, wlen, "A different patch version is installed.");
                     rc = V_INSTALLED;
+                } else { // installed, but ShadowMountPlus gives no version: the console's records may say
+                    char rwhy[300] = "";
+                    long long rseen = 0;
+                    int rv = verify_from_records(it, rwhy, sizeof rwhy, &rseen);
+                    if (rv == V_SETTLING) {
+                        rc = rv;
+                        *seen = rseen;
+                        snprintf(why, wlen, "%s", rwhy);
+                    } else {
+                        snprintf(why, wlen, "The installed patch version could not be read.");
+                        rc = V_INSTALLED;
+                    }
                 }
             }
         } else if (!strcmp(it->kind, "dlc")) {
@@ -1423,6 +1468,7 @@ static int add_checked(const char *path, const char *dest_arg, int confirm, int 
     it->queued_in_smp = 0;
     it->verifying = 0;
     it->ok_evidence = 0;
+    it->settle_size = it->settle_since_ms = 0;
     it->done = it->total = 0;
     snprintf(it->dest, sizeof it->dest, "%s", dest_path);
     g_revision++;
@@ -1923,6 +1969,7 @@ static int in_use_locked(const item *it) {
         if (o == it || !(item_busy(o) || (o->verifying))) continue;
         if (inside(it->path, o->path) || inside(o->path, it->path)) return 1;
     }
+    if (!caps_usable(&g_caps)) return 0; // no ShadowMountPlus, no queue of its own
     for (int i = 0; i < g_queue.n; i++)
         if (inside(it->path, g_queue.e[i].path) || inside(g_queue.e[i].path, it->path)) return 1;
     if (g_cur.valid && g_cur.active && g_cur.source[0] && (inside(it->path, g_cur.source) || inside(g_cur.source, it->path))) return 1;
@@ -1945,8 +1992,13 @@ static void clean_up(const char *path) {
         free(snap);
         return;
     }
+    // Without a usable ShadowMountPlus there is no queue to ask: its installs cannot exist, and a stream or shsrv install
+    // that still reads the file is an item that is busy or verifying (checked by in_use_locked above).
+    pthread_mutex_lock(&g_lock);
+    int has_queue = caps_usable(&g_caps);
+    pthread_mutex_unlock(&g_lock);
     if (busy) snprintf(why, sizeof why, "Another install still needs these files.");
-    else if (!fetch_queue()) snprintf(why, sizeof why, "ShadowMountPlus could not be asked about its queue.");
+    else if (has_queue && !fetch_queue()) snprintf(why, sizeof why, "ShadowMountPlus could not be asked about its queue.");
     else {
         pthread_mutex_lock(&g_lock); // the queue as it is now
         busy = in_use_locked(snap);
@@ -2002,7 +2054,8 @@ static void process_verifications(void) {
         pthread_mutex_unlock(&g_lock);
         if (!go) continue;
         char why[300];
-        int v = verify_item(snap, why, sizeof why);
+        long long seen = 0;
+        int v = verify_item(snap, why, sizeof why, &seen);
         int del = 0;
         dl_install_settings_get(NULL, &del, NULL, 0);
         now = now_ms();
@@ -2013,6 +2066,20 @@ static void process_verifications(void) {
             pthread_mutex_unlock(&g_lock);
             continue;
         }
+        if (v == V_SETTLING) { // the records agree: it counts once the same answer has stood for settle_ms()
+            if (seen > 0 && it->settle_size == seen && it->settle_since_ms && now - it->settle_since_ms >= settle_ms()) v = V_STRICT;
+            else {
+                if (seen <= 0) it->settle_size = it->settle_since_ms = 0;
+                else if (it->settle_size != seen) it->settle_size = seen, it->settle_since_ms = now;
+                if (now < it->verify_deadline_ms) {
+                    it->next_check_ms = now + 1000;
+                    pthread_mutex_unlock(&g_lock);
+                    continue;
+                }
+                v = V_INSTALLED; // out of time: installed, but not sure enough to delete anything
+                if (!why[0]) snprintf(why, sizeof why, "The installation was not finished long enough to be sure.");
+            }
+        } else it->settle_size = it->settle_since_ms = 0;
         if (v == V_NOT_YET && now < it->verify_deadline_ms) {
             it->next_check_ms = now + 1000;
             pthread_mutex_unlock(&g_lock);
