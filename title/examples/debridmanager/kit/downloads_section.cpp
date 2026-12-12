@@ -16,6 +16,7 @@
 #include "../core/download_settings.hpp"
 #include "icons.hpp"
 #include "theme.hpp"
+#include "ui_util.hpp"
 #include "ui/components/keyboard.hpp"
 #include "ui/motion.hpp"
 
@@ -40,6 +41,7 @@ using hui::ui::ButtonKind;
 using hui::ui::Hint;
 using hui::ui::Look;
 using hui::ui::Painter;
+using util::glass_panel;
 
 namespace {
 
@@ -151,12 +153,7 @@ bool has_suffix(const std::string &s, const char *suffix) {
 	return true;
 }
 
-// A floating panel on the overlay list: frosted glass, then graphite over it
-void glass_panel(DrawList &list, Painter &paint, const hui::ui::Theme &theme, const Rect &r, float cover = 0.94f) {
-	paint.panel(r);
-	list.rounded_rect(r, theme.radius_card, tokens().card.with_alpha(cover));
-}
-
+// debrid-manager: Polish P3. The one glass_panel lives in ui_util.hpp (kit/ui_util.hpp)
 // What kind of thing a row is, drawn small: a package, an archive, a Stream Install (a package with a play mark), a file
 void draw_kind_glyph(DrawList &l, const dl::Item &it, float cx, float cy, Color c) {
 	const bool archive = has_suffix(it.name, ".rar") || has_suffix(it.name, ".zip") || has_suffix(it.name, ".7z") ||

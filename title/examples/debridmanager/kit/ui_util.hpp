@@ -1,5 +1,5 @@
-// Debrid Manager - small drawing helpers the Settings screens share (debrid-manager: Task 8). The other sections keep their
-// own copies in anonymous namespaces; these live in dm::ui::util so a file that includes both never sees two of a name.
+// Debrid Manager - small drawing helpers the screens share (debrid-manager: Task 8, and Polish P3: glass_panel is now the one copy
+// every section uses). They live in dm::ui::util so a file that has its own helper of the same name never sees two of a name.
 #pragma once
 
 #include "gfx/draw_list.hpp"
@@ -32,7 +32,10 @@ inline std::string fitted(const hui::ui::FontRef &font, const std::string &text,
 constexpr float kGlassCover = 0.72f;
 constexpr float kUnderFade = 0.82f;   // how far the section beneath dims (0..1) when the glass is fully up
 
-// A floating panel on the overlay list: frosted glass, then graphite over it
+// A floating panel on the overlay list: frosted glass (the kit blurs what the frame drew behind it before the glass copy:
+// the landscape, the cards, and the full-screen art of the Install details when that draws into App's `behind` list), then
+// graphite over it. `cover` is how much graphite: 0.94 hides the icons of the cards behind (they would show as blurred
+// blobs); a panel that wants the frosted picture to read passes less.
 inline void glass_panel(hui::gfx::DrawList &list, hui::ui::Painter &paint, const hui::ui::Theme &theme, const hui::gfx::Rect &r, float cover = 0.94f) {
 	paint.panel(r);
 	list.rounded_rect(r, theme.radius_card, tokens().card.with_alpha(cover));

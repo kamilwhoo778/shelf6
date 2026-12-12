@@ -15,6 +15,7 @@
 #include "folder_picker.hpp"
 #include "icons.hpp"
 #include "theme.hpp"
+#include "ui_util.hpp"
 #include "ui/components/keyboard.hpp"
 #include "ui/components/skeleton.hpp"
 #include "ui/motion.hpp"
@@ -38,6 +39,7 @@ using hui::ui::ButtonKind;
 using hui::ui::Hint;
 using hui::ui::Look;
 using hui::ui::Painter;
+using util::glass_panel;
 
 namespace {
 
@@ -148,13 +150,7 @@ std::vector<std::string> wrap_name(const hui::ui::FontRef &font, const std::stri
 
 // debrid-manager: Task 7. keyboard_theme() moved to theme.hpp: the password dialog of Downloads uses it too.
 
-// A floating panel on the overlay list: frosted glass, then graphite over it so what lies behind (the cards' icons,
-// blurred) does not show through as blobs
-void glass_panel(DrawList &list, Painter &paint, const hui::ui::Theme &theme, const Rect &r, float cover = 0.94f) {
-	paint.panel(r);
-	list.rounded_rect(r, theme.radius_card, tokens().card.with_alpha(cover));
-}
-
+// debrid-manager: Polish P3. The one glass_panel lives in ui_util.hpp (kit/ui_util.hpp)
 enum class Glyph { Folder, File, Package };
 
 void draw_glyph(DrawList &l, Glyph g, float cx, float cy, Color c) {
