@@ -4,6 +4,8 @@ and the console's own records the service reads to see what is installed (the ap
 
     make_console_records.py pkg OUT TITLE_ID KIND VERSION [content_id=...] [size=N]
         a .pkg with a package header and a param.sfo (kind base, patch or dlc); the bytes after them are i % 251
+    make_console_records.py pkgvariant OUT NAME
+        a package built another way, for the package reader's own tests (see VARIANTS below)
     make_console_records.py db OUT.db TITLE_ID=METADATA_PATH ...
         an app.db with tbl_contentinfo(titleId, contentId, titleName, metaDataPath) and one row for each argument
     make_console_records.py install USER_ROOT TITLE_ID KIND VERSION [content_id=...] [size=N] [junk=1]
@@ -49,6 +51,73 @@ def real_pkg(title_id, kind, version, content_id=None, size=70000):
     return bytes(head) + body, cid
 
 
+def pkg_image(cid, ctype, flags, param, wrap=None, entry_count=1, table_pos=0x100, sfo_pos=0x200, sfo_size=None, entry_id=0x1000):
+    """A package with the header fields given. wrap: None, "wrapped" (outer magic, inner position at 0x58) or "delta"
+    (outer magic, position at 0x30); the inner header then starts at 0x200 and every offset is relative to it."""
+    head = bytearray(0x200 + len(param))
+    head[0:4] = bytes.fromhex("7f434e54")
+    struct.pack_into(">I", head, 0x10, entry_count)
+    struct.pack_into(">I", head, 0x18, table_pos)
+    head[0x40:0x40 + len(cid)] = cid.encode()
+    struct.pack_into(">I", head, 0x74, ctype)
+    struct.pack_into(">I", head, 0x78, flags)
+    if table_pos + 0x20 <= len(head):
+        struct.pack_into(">I", head, table_pos, entry_id)
+        struct.pack_into(">I", head, table_pos + 0x10, sfo_pos)
+        struct.pack_into(">I", head, table_pos + 0x14, len(param) if sfo_size is None else sfo_size)
+    head[0x200:] = param
+    body = bytes(head) + bytes(range(251)) * 4
+    if wrap is None:
+        return body
+    outer = bytearray(0x200)
+    outer[0:4] = bytes.fromhex("7f464948" if wrap == "wrapped" else "7f4c4948")
+    struct.pack_into("<Q", outer, 0x58 if wrap == "wrapped" else 0x30, 0x200)
+    return bytes(outer) + body
+
+
+def variants():
+    cid = "UP0000-PPSA86001_00-FIXTURE000000000"
+
+    def param(category, extra=()):
+        vals = [("TITLE_ID", "PPSA86001"), ("TITLE", "Game PPSA86001"), ("APP_VER", "01.000"), ("CONTENT_ID", cid)]
+        if category:
+            vals.append(("CATEGORY", category))
+        return sfo(vals + list(extra))
+
+    plain = param("gd")
+    return {
+        # a header wrapped in an outer container (inner position at 0x58), and in a delta container (position at 0x30)
+        "wrapped": pkg_image(cid, 0x1A, 0, plain, wrap="wrapped"),
+        "wrapped_dlc": pkg_image(cid, 0x1B, 0, param("ac"), wrap="wrapped"),
+        "delta": pkg_image(cid, 0x1A, 0, param(None), wrap="delta"),
+        # the category decides when there is one; the content type and flags decide when there is none
+        "cat_beats_type": pkg_image(cid, 0x1A, 0, param("gp")),
+        "cat_beats_flags": pkg_image(cid, 0x1A, 0x40100000, param("gd")),
+        "cat_dlc_over_base_type": pkg_image(cid, 0x1A, 0, param("ac")),
+        "type_base": pkg_image(cid, 0x26, 0, param(None)),
+        "type_dlc": pkg_image(cid, 0x21, 0, param(None)),
+        "flags_patch": pkg_image(cid, 0x1A, 0x00100000, param(None)),
+        "flags_patch_low": pkg_image(cid, 0x1A, 0x40000000, param(None)),
+        "unknown_category_uses_type": pkg_image(cid, 0x1B, 0, param("zz")),
+        "unknown_type": pkg_image(cid, 0x99, 0, param(None)),
+        "ps5_patch_category": pkg_image(cid, 0x1A, 0, param("ps5dp")),
+        # no param.sfo entry: the title id comes from the content id, the kind from the content type
+        "no_sfo": pkg_image(cid, 0x1B, 0, b"", entry_id=0x1234),
+        # damaged ones: every one of them is refused
+        "truncated_header": pkg_image(cid, 0x1A, 0, plain)[:0x40],
+        "truncated_wrapped": pkg_image(cid, 0x1A, 0, plain, wrap="wrapped")[:0x300],
+        "entry_table_out": pkg_image(cid, 0x1A, 0, plain, table_pos=0x7FFFFF00),
+        "entry_count_huge": pkg_image(cid, 0x1A, 0, plain, entry_count=0x7FFFFFFF),
+        "sfo_pos_out": pkg_image(cid, 0x1A, 0, plain, sfo_pos=0x10000000),
+        "sfo_size_out": pkg_image(cid, 0x1A, 0, plain, sfo_size=0x100000),
+        "sfo_bad_magic": pkg_image(cid, 0x1A, 0, b"XXXX" + plain[4:]),
+        "sfo_value_out": pkg_image(cid, 0x1A, 0, plain[:0x14] + struct.pack("<HHIII", 0, 0x0204, 0x10000, 0x10000, 0) + plain[0x24:]),
+        "wrapped_inner_out": pkg_image(cid, 0x1A, 0, plain, wrap="wrapped")[:0x100],  # the inner header is past the end
+        "wrong_magic": b"\x7fELF" + bytes(0x400),
+        "empty": b"",
+    }
+
+
 def opts(args):
     return dict(a.split("=", 1) for a in args)
 
@@ -60,6 +129,9 @@ if __name__ == "__main__":
         o = opts(rest)
         data, _ = real_pkg(tid, kind, ver, o.get("content_id"), int(o.get("size", 70000)))
         open(out, "wb").write(data)
+    elif cmd == "pkgvariant":
+        out, name = sys.argv[2:4]
+        open(out, "wb").write(variants()[name])
     elif cmd == "db":
         out, *rows = sys.argv[2:]
         if os.path.exists(out):

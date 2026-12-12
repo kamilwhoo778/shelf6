@@ -1557,6 +1557,34 @@ ifetch pack9.zip pack9 > /dev/null
 wait_item x9.pkg 15 || true
 check "records: a .pkg is classified from its header (title, kind, version), not by ShadowMountPlus" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; i=[x for x in json.load(sys.stdin)[\"items\"] if x[\"path\"].endswith(\"/b9.pkg\")][0]; print(i[\"title_id\"], i[\"kind\"], i[\"version\"], i[\"classified_by\"], i[\"content_id\"])') == 'PPSA85001 base 01.000 package header UP0000-PPSA85001_00-FIXTURE000000000' ]]"
 check "records: patch and DLC are told apart" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; d={x[\"name\"]:x[\"kind\"] for x in json.load(sys.stdin)[\"items\"]}; print(d[\"m9.pkg\"], d[\"d9.pkg\"])') == 'patch dlc' ]]"
+# the package reader on its own (installed.c): wrapped and delta containers, category over content type, damaged files
+mkdir -p "$work/inst/variants"
+pkgq() { # variant: "rc kind title_id" of what the reader makes of that variant (kind: 0 unknown, 1 base, 2 patch, 3 dlc)
+    mkrec pkgvariant "$work/inst/variants/$1.pkg" "$1"
+    curl -s -m 10 -G "$ibase/api/installs/selftest" -d what=pkg --data-urlencode "path=$work/inst/variants/$1.pkg" \
+        | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["rc"], d["kind"], d["title_id"], d["category"])'
+}
+pkg_is() { [[ $(pkgq "$1") == "$2" ]]; }
+check "package reader: a header wrapped in an outer container (inner position at 0x58) is read" pkg_is wrapped "0 1 PPSA86001 gd"
+check "package reader: ... a wrapped DLC is a DLC" pkg_is wrapped_dlc "0 3 PPSA86001 ac"
+check "package reader: a delta container (inner position at 0x30) is read, and with no category it is a patch" pkg_is delta "0 2 PPSA86001 "
+check "package reader: the category beats the content type (gp on a base type is a patch)" pkg_is cat_beats_type "0 2 PPSA86001 gp"
+check "package reader: ... and the patch flags (gd with the patch flags is a base)" pkg_is cat_beats_flags "0 1 PPSA86001 gd"
+check "package reader: ... a DLC category on a base content type is a DLC" pkg_is cat_dlc_over_base_type "0 3 PPSA86001 ac"
+check "package reader: ps5dp is a patch" pkg_is ps5_patch_category "0 2 PPSA86001 ps5dp"
+check "package reader: no category: content type 0x26 is a base" pkg_is type_base "0 1 PPSA86001 "
+check "package reader: no category: content type 0x21 is a DLC" pkg_is type_dlc "0 3 PPSA86001 "
+check "package reader: no category: the patch flag bit 0x00100000 marks a patch" pkg_is flags_patch "0 2 PPSA86001 "
+check "package reader: no category: the patch flag bit 0x40000000 marks a patch" pkg_is flags_patch_low "0 2 PPSA86001 "
+check "package reader: a category it does not know falls back to the content type" pkg_is unknown_category_uses_type "0 3 PPSA86001 zz"
+check "package reader: no category and an unknown content type is unknown, still read" pkg_is unknown_type "0 0 PPSA86001 "
+check "package reader: no param.sfo: the title id comes from the content id and the type decides" pkg_is no_sfo "0 3 PPSA86001 "
+for v in truncated_header truncated_wrapped entry_table_out entry_count_huge sfo_pos_out sfo_size_out sfo_bad_magic sfo_value_out \
+    wrapped_inner_out wrong_magic empty; do
+    check "package reader: a damaged package ($v) is refused" pkg_is $v "-1 0  "
+done
+check "package reader: a file that is not there is refused" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=pkg -d path=$work/inst/variants/none.pkg | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"rc\"])') == -1 ]]"
+
 check "already installed without ShadowMountPlus: a title that is installed is marked" wait_field h9.pkg already_installed True 15
 r=$(ireq h9.pkg)
 check "already installed without ShadowMountPlus: adding it asks for a confirmation" bash -c "[[ \$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1].rsplit(\" \",1)[0]); print(d[\"code\"], d[\"needs_confirmation\"])' '$r') == 'already_installed True' ]]"

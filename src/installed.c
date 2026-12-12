@@ -2,8 +2,8 @@
 // without ShadowMountPlus (SMP), that a package it installed through shsrv really is installed, that a download is
 // installed already, and what a .pkg file is (title, kind, version).
 //
-// Written from the facts of the formats and paths (the PS5's app database, the folders the system installs into, the
-// package header and its param.sfo), not from SMP's code (that is GPL-3.0). Nothing here writes anywhere.
+// Written from the public descriptions of the formats and paths (the PS5's app database, the folders the system installs
+// into, the package header and its param.sfo); no third-party code. Nothing here writes anywhere.
 //
 // Sources, in the order they are asked:
 //   base   the system's app database (/system_data/priv/mms/app.db, table tbl_contentinfo, one row per title: titleId,
@@ -30,10 +30,6 @@
 #include <unistd.h>
 
 #define APP_DB_PATH "/system_data/priv/mms/app.db"
-#define PKG_HEADER_SIZE 0xA0u
-#define PKG_ENTRY_SIZE 0x20u
-#define PKG_MAX_ENTRIES 1024u
-#define PKG_PARAM_MAX (1024u * 1024u)
 
 // ---------- where things are (the host tests move them) ----------
 
@@ -82,103 +78,228 @@ static int title_id_ok(const char *t) { // PPSA01234 or CUSA01234
     return 1;
 }
 
-// ---------- the package header ----------
+// ---------- the package header and its param.sfo ----------
+//
+// Written from the public description of the package container and of param.sfo; no third-party code.
+//
+// A package starts with a header (big-endian integers) holding a content id, a content type, flags and the place of an
+// entry table; the entry with id 0x1000 is the package's param.sfo. PS5 files can wrap that header in an outer container
+// that says where the inner header starts, and every offset in the package is then relative to the inner header.
+// param.sfo (little-endian) is a table of keys and values. Everything read is checked against the file's size first;
+// anything out of range makes the whole read fail, and a failed read gives no information at all.
 
-static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
-static uint32_t le32(const uint8_t *p) { return (uint32_t)p[3] << 24 | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0]; }
-static uint64_t le64(const uint8_t *p) { return (uint64_t)le32(p + 4) << 32 | le32(p); }
+enum {
+    PKG_MAGIC = 0x7F434E54u,      // 0x7F "CNT"
+    PKG_WRAPPED_MAGIC = 0x7F464948u,  // outer container: the inner header's position is the u64 at 0x58
+    PKG_DELTA_MAGIC = 0x7F4C4948u,    // outer delta container: the position is the u64 at 0x30
+    PKG_WRAPPED_POS = 0x58,
+    PKG_DELTA_POS = 0x30,
+    PKG_ENTRY_PARAM_SFO = 0x1000,
+    PKG_HEAD_BYTES = 0x80,        // the part of the header that is read
+    PKG_TABLE_ENTRY = 0x20,
+    PKG_TABLE_MAX = 8192,         // entries; a table with more is not a package
+    PKG_SFO_MAX = 1024 * 1024,
+    PKG_SFO_HEAD = 0x14,
+    PKG_SFO_ENTRY = 0x10,
+    PKG_FLAGS_PATCH = 0x40100000
+};
 
-static int read_at(int fd, uint64_t off, void *buf, size_t n) {
-    uint8_t *b = buf;
-    while (n) {
-        ssize_t r = pread(fd, b, n, (off_t)off);
-        if (r <= 0) return -1;
-        b += r, off += (uint64_t)r, n -= (size_t)r;
+// The file, its size, and where the header being read starts: every offset given to read_span() is relative to that.
+typedef struct {
+    int fd;
+    uint64_t size, origin;
+} pkg_reader;
+
+typedef struct {
+    uint32_t entry_count, table_pos, content_type, content_flags;
+    char content_id[37];
+} pkg_head;
+
+typedef struct {
+    char title_id[16], title[200], category[16], app_ver[24], content_id[40];
+} sfo_values;
+
+static uint16_t get_u16le(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+static uint32_t get_u32le(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint64_t get_u64le(const uint8_t *p) { return (uint64_t)get_u32le(p) | (uint64_t)get_u32le(p + 4) << 32; }
+static uint32_t get_u32be(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | (uint32_t)p[3]; }
+
+// The one place the file is read: len bytes at off (from the reader's origin) or -1 when they are not all inside the file.
+static int read_span(const pkg_reader *r, uint64_t off, void *dst, size_t len) {
+    if (r->origin > r->size || off > r->size - r->origin || len > r->size - r->origin - off) return -1;
+    uint8_t *out = dst;
+    uint64_t at = r->origin + off;
+    while (len) {
+        ssize_t n = pread(r->fd, out, len, (off_t)at);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        out += n;
+        at += (uint64_t)n;
+        len -= (size_t)n;
     }
     return 0;
 }
 
-static void copy_str(char *dst, size_t len, const uint8_t *src, size_t n) {
-    size_t k = 0;
-    while (k < n && src[k]) k++;
-    if (k >= len) k = len - 1;
-    memcpy(dst, src, k);
-    dst[k] = 0;
+// Moves the reader to the package header proper: the start of the file, or where an outer container points. *delta says
+// it was a delta container. A container inside a container is not followed.
+static int find_header(pkg_reader *r, int *delta) {
+    uint8_t outer[PKG_WRAPPED_POS + 8];
+    *delta = 0;
+    r->origin = 0;
+    if (read_span(r, 0, outer, 4)) return -1;
+    uint32_t magic = get_u32be(outer);
+    if (magic == PKG_MAGIC) return 0;
+    if (magic != PKG_WRAPPED_MAGIC && magic != PKG_DELTA_MAGIC) return -1;
+    *delta = magic == PKG_DELTA_MAGIC;
+    uint32_t at = *delta ? PKG_DELTA_POS : PKG_WRAPPED_POS;
+    if (read_span(r, 0, outer, at + 8)) return -1;
+    uint64_t inner = get_u64le(outer + at);
+    if (inner > r->size || PKG_HEAD_BYTES > r->size - inner) return -1;
+    r->origin = inner;
+    return 0;
 }
 
-// param.sfo: "\0PSF", key table offset, data table offset, entry count; 16-byte entries (key offset u16, format u16,
-// length u32, maximum u32, data offset u32); text values are formats 0x0004 and 0x0204.
-static void parse_sfo(const uint8_t *d, size_t size, pkg_meta *m) {
-    if (size < 20 || memcmp(d, "\0PSF", 4)) return;
-    uint32_t key_off = le32(d + 8), val_off = le32(d + 12), count = le32(d + 16);
-    if (count > (size - 20) / 16 || key_off >= size || val_off >= size) return;
-    for (uint32_t i = 0; i < count; i++) {
-        const uint8_t *e = d + 20 + (size_t)i * 16;
-        size_t key = (size_t)key_off + (size_t)(e[0] | e[1] << 8);
-        uint32_t fmt = (uint32_t)(e[2] | e[3] << 8), len = le32(e + 4);
-        size_t val = (size_t)val_off + le32(e + 12);
-        if (key >= size || val > size || len > size - val || (fmt != 0x0004 && fmt != 0x0204)) continue;
-        const uint8_t *kend = memchr(d + key, 0, size - key);
-        if (!kend) continue;
-        size_t kl = (size_t)(kend - (d + key));
-        const char *k = (const char *)d + key;
-        if (kl == 8 && !memcmp(k, "TITLE_ID", 8)) copy_str(m->title_id, sizeof m->title_id, d + val, len);
-        else if (kl == 5 && !memcmp(k, "TITLE", 5)) copy_str(m->title_name, sizeof m->title_name, d + val, len);
-        else if (kl == 8 && !memcmp(k, "CATEGORY", 8)) copy_str(m->category, sizeof m->category, d + val, len);
-        else if (kl == 7 && !memcmp(k, "APP_VER", 7)) copy_str(m->app_ver, sizeof m->app_ver, d + val, len);
-        else if (kl == 10 && !memcmp(k, "CONTENT_ID", 10)) copy_str(m->content_id, sizeof m->content_id, d + val, len);
+static int read_head(const pkg_reader *r, pkg_head *h) {
+    uint8_t b[PKG_HEAD_BYTES];
+    memset(h, 0, sizeof *h);
+    if (read_span(r, 0, b, sizeof b) || get_u32be(b) != PKG_MAGIC) return -1;
+    h->entry_count = get_u32be(b + 0x10);
+    h->table_pos = get_u32be(b + 0x18);
+    h->content_type = get_u32be(b + 0x74);
+    h->content_flags = get_u32be(b + 0x78);
+    for (int i = 0; i < 36 && b[0x40 + i]; i++) h->content_id[i] = (char)b[0x40 + i];
+    return 0;
+}
+
+// The entry table: 1 and the entry's position and size when there is one with this id, 0 when there is none, -1 when
+// the table does not fit in the file.
+static int find_entry(const pkg_reader *r, const pkg_head *h, uint32_t id, uint32_t *pos, uint32_t *size) {
+    uint64_t avail = r->size - r->origin;
+    if (h->entry_count > PKG_TABLE_MAX || h->table_pos > avail || h->entry_count > (avail - h->table_pos) / PKG_TABLE_ENTRY) return -1;
+    for (uint32_t i = 0; i < h->entry_count; i++) {
+        uint8_t e[PKG_TABLE_ENTRY];
+        if (read_span(r, (uint64_t)h->table_pos + (uint64_t)i * PKG_TABLE_ENTRY, e, sizeof e)) return -1;
+        if (get_u32be(e) != id) continue;
+        *pos = get_u32be(e + 0x10);
+        *size = get_u32be(e + 0x14);
+        return 1;
+    }
+    return 0;
+}
+
+// A text value, cut to the room there is and never in the middle of a UTF-8 sequence.
+static void put_text(char *dst, size_t room, const uint8_t *src, size_t len) {
+    size_t n = 0;
+    while (n < len && src[n]) n++;
+    if (n > room - 1) {
+        n = room - 1;
+        while (n && (src[n] & 0xC0) == 0x80) n--;
+    }
+    memcpy(dst, src, n);
+    dst[n] = 0;
+}
+
+// The keys this service uses, from a param.sfo held in memory. -1 when its tables do not fit in it.
+static int read_sfo(const uint8_t *d, size_t n, sfo_values *v) {
+    memset(v, 0, sizeof *v);
+    if (n < PKG_SFO_HEAD || memcmp(d, "\0PSF", 4)) return -1;
+    uint64_t key_tab = get_u32le(d + 8), data_tab = get_u32le(d + 12), count = get_u32le(d + 16);
+    if (key_tab > n || data_tab > n || count > (n - PKG_SFO_HEAD) / PKG_SFO_ENTRY) return -1;
+    for (uint64_t i = 0; i < count; i++) {
+        const uint8_t *e = d + PKG_SFO_HEAD + i * PKG_SFO_ENTRY;
+        uint64_t name = get_u16le(e), len = get_u32le(e + 4), value = get_u32le(e + 12);
+        uint32_t format = get_u16le(e + 2);
+        if (name >= n - key_tab || value > n - data_tab || len > n - data_tab - value) return -1;
+        const uint8_t *key = d + key_tab + name;
+        if (!memchr(key, 0, n - key_tab - name)) return -1; // an unterminated key
+        if (format != 0x0004 && format != 0x0204) continue;   // only text is wanted
+        const uint8_t *text = d + data_tab + value;
+        const char *k = (const char *)key;
+        if (!strcmp(k, "TITLE_ID")) put_text(v->title_id, sizeof v->title_id, text, len);
+        else if (!strcmp(k, "TITLE")) put_text(v->title, sizeof v->title, text, len);
+        else if (!strcmp(k, "CATEGORY")) put_text(v->category, sizeof v->category, text, len);
+        else if (!strcmp(k, "APP_VER")) put_text(v->app_ver, sizeof v->app_ver, text, len);
+        else if (!strcmp(k, "CONTENT_ID")) put_text(v->content_id, sizeof v->content_id, text, len);
+    }
+    return 0;
+}
+
+// What the param.sfo category says, PKG_UNKNOWN for one that is not recognised.
+static int kind_of_category(const char *c) {
+    static const struct { const char *name; int kind; } known[] = {
+        {"gd", PKG_BASE}, {"gde", PKG_BASE}, {"gdc", PKG_BASE}, {"gdp", PKG_BASE},
+        {"gp", PKG_PATCH}, {"gpd", PKG_PATCH}, {"ps5dp", PKG_PATCH}, {"ac", PKG_DLC},
+    };
+    for (size_t i = 0; i < sizeof known / sizeof known[0]; i++)
+        if (!strcmp(c, known[i].name)) return known[i].kind;
+    return PKG_UNKNOWN;
+}
+
+// What the header says when there is no usable category: a patch marker (flag bits, or a delta container) first, then
+// the content type.
+static int kind_of_header(const pkg_head *h, int delta) {
+    if (delta || (h->content_flags & PKG_FLAGS_PATCH)) return PKG_PATCH;
+    switch (h->content_type) {
+    case 0x1A: case 0x20: case 0x26: return PKG_BASE;
+    case 0x1B: case 0x1C: case 0x21: return PKG_DLC;
+    default: return PKG_UNKNOWN;
     }
 }
 
-// Reads a .pkg's header: content id, title id, name, version, and which kind it is. 0 when it was read.
+static int content_id_ok(const char *s) {
+    if (!*s) return 0;
+    for (; *s; s++)
+        if (!((*s >= 'A' && *s <= 'Z') || (*s >= 'a' && *s <= 'z') || (*s >= '0' && *s <= '9') || *s == '-' || *s == '_')) return 0;
+    return 1;
+}
+
+static int read_meta(pkg_reader *r, pkg_meta *m) {
+    int delta;
+    pkg_head h;
+    sfo_values v;
+    memset(&v, 0, sizeof v);
+    if (find_header(r, &delta) || read_head(r, &h)) return -1;
+    uint32_t pos = 0, size = 0;
+    int has_sfo = find_entry(r, &h, PKG_ENTRY_PARAM_SFO, &pos, &size);
+    if (has_sfo < 0) return -1;
+    if (has_sfo) {
+        if (size < PKG_SFO_HEAD || size > PKG_SFO_MAX) return -1;
+        uint8_t *buf = malloc(size);
+        if (!buf) return -1;
+        int bad = read_span(r, pos, buf, size) || read_sfo(buf, size, &v);
+        free(buf);
+        if (bad) return -1;
+    }
+    // The package's own content id is the one in its header; param.sfo's is the fallback.
+    const char *cid = content_id_ok(h.content_id) ? h.content_id : content_id_ok(v.content_id) ? v.content_id : "";
+    snprintf(m->content_id, sizeof m->content_id, "%s", cid);
+    // The title id: param.sfo's, or the nine characters after the first '-' of the content id.
+    const char *dash = strchr(cid, '-');
+    char derived[10] = "";
+    if (dash && strlen(dash + 1) >= 9) snprintf(derived, sizeof derived, "%.9s", dash + 1);
+    if (title_id_ok(v.title_id)) snprintf(m->title_id, sizeof m->title_id, "%s", v.title_id);
+    else if (title_id_ok(derived)) snprintf(m->title_id, sizeof m->title_id, "%s", derived);
+    else return -1;
+    snprintf(m->title_name, sizeof m->title_name, "%s", v.title);
+    snprintf(m->category, sizeof m->category, "%s", v.category);
+    snprintf(m->app_ver, sizeof m->app_ver, "%s", v.app_ver);
+    m->kind = kind_of_category(v.category);
+    if (m->kind == PKG_UNKNOWN) m->kind = kind_of_header(&h, delta);
+    return 0;
+}
+
 int pkg_read_meta(const char *path, pkg_meta *m) {
     memset(m, 0, sizeof *m);
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    int fd = open(path, O_RDONLY);
     if (fd < 0) return -1;
     struct stat st;
-    uint8_t h[PKG_HEADER_SIZE];
     int rc = -1;
-    uint8_t *sfo = NULL;
-    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < (off_t)PKG_HEADER_SIZE) goto out;
-    uint64_t fsize = (uint64_t)st.st_size, base = 0;
-    if (read_at(fd, 0, h, sizeof h)) goto out;
-    uint32_t magic = be32(h);
-    int delta = 0;
-    if (magic == 0x7F464948u || magic == 0x7F4C4948u) { // a container around the package
-        delta = magic == 0x7F4C4948u;
-        base = le64(h + (delta ? 0x30 : 0x58));
-        if (base < sizeof h || base > fsize || sizeof h > fsize - base || read_at(fd, base, h, sizeof h) || be32(h) != 0x7F434E54u) goto out;
-    } else if (magic != 0x7F434E54u) goto out;
-    copy_str(m->content_id, sizeof m->content_id, h + 0x40, 36);
-    uint32_t content_type = be32(h + 0x74), flags = be32(h + 0x78);
-    uint32_t count = be32(h + 0x10), table = be32(h + 0x18);
-    if (!m->content_id[0] || count == 0 || count > PKG_MAX_ENTRIES || table > fsize - base ||
-        (uint64_t)count > (fsize - base - table) / PKG_ENTRY_SIZE) goto out;
-    for (uint32_t i = 0; i < count; i++) {
-        uint8_t e[PKG_ENTRY_SIZE];
-        if (read_at(fd, base + table + (uint64_t)i * PKG_ENTRY_SIZE, e, sizeof e)) goto out;
-        if (be32(e) != 0x1000u) continue; // param.sfo
-        uint32_t off = be32(e + 0x10), len = be32(e + 0x14);
-        if (!len || len > PKG_PARAM_MAX || off > fsize - base || len > fsize - base - off) goto out;
-        sfo = malloc(len);
-        if (!sfo || read_at(fd, base + off, sfo, len)) goto out;
-        parse_sfo(sfo, len, m);
-        break;
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0) {
+        pkg_reader r = {fd, (uint64_t)st.st_size, 0};
+        rc = read_meta(&r, m);
     }
-    if (!m->title_id[0] && strlen(m->content_id) >= 16 && m->content_id[6] == '-') snprintf(m->title_id, sizeof m->title_id, "%.9s", m->content_id + 7);
-    if (!title_id_ok(m->title_id)) goto out;
-    // The kind: the category in param.sfo, else what the header says.
-    const char *c = m->category;
-    if (!strcasecmp(c, "gd") || !strcasecmp(c, "gde") || !strcasecmp(c, "gdc") || !strcasecmp(c, "gdp")) m->kind = PKG_BASE;
-    else if (!strcasecmp(c, "gp") || !strcasecmp(c, "gpd") || !strcasecmp(c, "ps5dp")) m->kind = PKG_PATCH;
-    else if (!strcasecmp(c, "ac") || !strcasecmp(c, "ps5ac") || !strcasecmp(c, "dlc")) m->kind = PKG_DLC;
-    else if (content_type == 0x1B || content_type == 0x1C || content_type == 0x21) m->kind = PKG_DLC;
-    else if (delta || (flags & 0x40100000u)) m->kind = PKG_PATCH;
-    else if (content_type == 0x1A || content_type == 0x20 || content_type == 0x26) m->kind = PKG_BASE;
-    rc = 0;
-out:
-    free(sfo);
     close(fd);
+    if (rc) memset(m, 0, sizeof *m);
     return rc;
 }
 

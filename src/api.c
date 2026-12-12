@@ -588,7 +588,8 @@ static void route_installs_cancel(http_req *r) {
 }
 
 #ifndef __PROSPERO__
-// Host tests only: whether the ShadowMountPlus allow-list lets an endpoint through, and what the remover refuses.
+// Host tests only: whether the ShadowMountPlus allow-list lets an endpoint through, what the remover refuses and what
+// the package reader makes of a file.
 static void route_installs_selftest(http_req *r) {
     char what[16], endpoint[100], folder[1024], root[1024], path[1024], why[300] = "";
     form_get(r->query, "what", what, sizeof what);
@@ -614,6 +615,20 @@ static void route_installs_selftest(http_req *r) {
         sb_json_str(&b, ver);
         sb_puts(&b, ",\"source\":");
         sb_json_str(&b, src);
+        sb_puts(&b, "}");
+    } else if (!strcmp(what, "pkg")) { // what installed.c reads from a package file
+        pkg_meta m;
+        int rc = pkg_read_meta(path, &m);
+        sb_printf(&b, "{\"rc\":%d,\"kind\":%d,\"title_id\":", rc, m.kind);
+        sb_json_str(&b, m.title_id);
+        sb_puts(&b, ",\"content_id\":");
+        sb_json_str(&b, m.content_id);
+        sb_puts(&b, ",\"title_name\":");
+        sb_json_str(&b, m.title_name);
+        sb_puts(&b, ",\"category\":");
+        sb_json_str(&b, m.category);
+        sb_puts(&b, ",\"app_ver\":");
+        sb_json_str(&b, m.app_ver);
         sb_puts(&b, "}");
     } else {
         int rc = smp_selftest_remove(folder, root, path, why, sizeof why);
