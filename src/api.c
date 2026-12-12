@@ -1,4 +1,4 @@
-// Routes of the web UI's JSON API and the static files.
+// Routes of the loopback JSON API the title calls (and the tests), and the one line the root answers.
 #include "app.h"
 
 #include <dirent.h>
@@ -747,14 +747,15 @@ static void route_speedtest(http_req *r) {
         if (http_send_raw(r->fd, zeros, sizeof zeros)) return;
 }
 
-static void route_static(http_req *r) {
-    const char *name = r->path[1] ? r->path + 1 : "index.html";
-    const asset *a = asset_find(name);
-    if (!a) {
+// The service has no page of its own: the app on the PS5's home screen is the interface. Whoever opens the address in a
+// browser is told so in one line.
+static void route_root(http_req *r) {
+    static const char text[] = "Debrid Manager runs as an app on your PS5's home screen.\n";
+    if (strcmp(r->path, "/")) {
         http_send(r->fd, 404, "text/plain", "not found", 9, NULL);
         return;
     }
-    http_send(r->fd, 200, a->ctype, a->data, a->len, NULL);
+    http_send(r->fd, 200, "text/plain; charset=utf-8", text, sizeof text - 1, NULL);
 }
 
 void api_handle(http_req *r) {
@@ -765,7 +766,7 @@ void api_handle(http_req *r) {
         return;
     }
     if (strncmp(r->path, "/api/", 5)) {
-        if (get) route_static(r);
+        if (get) route_root(r);
         else http_send(r->fd, 405, "text/plain", "method not allowed", 18, NULL);
         return;
     }
@@ -835,7 +836,7 @@ void api_handle(http_req *r) {
 #endif
     else if (post && !strcmp(p, "quit")) {
         json_ok(r->fd);
-        plat_log("quit requested from the web UI");
+        plat_log("quit requested");
         httpd_stop();
     } else json_err(r->fd, 404, "unknown API call");
 }

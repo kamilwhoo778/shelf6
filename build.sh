@@ -65,7 +65,7 @@ warn=(-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-i
 
 gen_assets() {
     mkdir -p "$out/gen"
-    python3 -I "$here/tools/embed.py" "$here/web" "$ca" "$out/gen/assets.c"
+    python3 -I "$here/tools/embed.py" "$ca" "$out/gen/assets.c"
 }
 
 build_host() {

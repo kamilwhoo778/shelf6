@@ -1,5 +1,5 @@
-// Debrid Manager for PS5: a web UI on port 8089 that browses TorBox, Real-Debrid and Premiumize and downloads
-// to the console.
+// Debrid Manager for PS5: the resident service behind the title. It answers the title over loopback HTTP, browses
+// TorBox, Real-Debrid and Premiumize, downloads to the console and hands finished games and packages to the installer.
 #include "app.h"
 
 #include <arpa/inet.h>

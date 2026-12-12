@@ -67,10 +67,9 @@ export -f pm_user
 tb_app_name() { curl -s "http://127.0.0.1:$mport/control/stats" | jq_ 'd["tb_app"]'; }
 export -f tb_app_name
 
-check "UI page served under the new name" bash -c "curl -s $base/ | grep -q 'Debrid Manager'"
-check "no key field in the page" bash -c "! curl -s $base/ | grep -q 'type=\"password\"'"
-check "QR code library served" bash -c "curl -s $base/qrcodegen.js | grep -q 'QrCode'"
-check "three services, Premiumize instead of AllDebrid" bash -c "curl -s $base/ | grep -q 'data-provider=\"premiumize\"' && ! curl -s $base/ | grep -qi alldebrid"
+check "the root answers one line of plain text" bash -c "[[ \$(curl -s $base/) == \"Debrid Manager runs as an app on your PS5's home screen.\" && \$(curl -s $base/ | wc -l) -eq 1 && \$(curl -s -o /dev/null -w '%{content_type}' $base/) == 'text/plain; charset=utf-8' ]]"
+check "there is no web page any more" bash -c "for f in index.html app.js style.css qrcodegen.js favicon.svg release-notes.txt; do [[ \$(curl -s -o /dev/null -w '%{http_code}' $base/\$f) == 404 ]] || exit 1; done"
+check "three services, Premiumize instead of AllDebrid" bash -c "[[ \$(curl -s $base/api/status | python3 -I -c 'import json,sys; print(sorted(json.load(sys.stdin)[\"providers\"]))') == \"['premiumize', 'realdebrid', 'torbox']\" ]]"
 check "not logged in at start" bash -c "[[ \$(curl -s $base/api/status | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"providers\"][\"torbox\"][\"logged_in\"])') == False ]]"
 check "POST without app header refused" bash -c "[[ \$(curl -s -o /dev/null -w '%{http_code}' -d provider=torbox $base/api/signin) == 403 ]]"
 check "health: identity, protocol, pid and port" bash -c "curl -s $base/api/health | python3 -I -c 'import json,sys; d=json.load(sys.stdin); assert d[\"ok\"] is True and d[\"app\"]==\"Debrid Manager\" and d[\"version\"]==\"2.0.0\" and d[\"protocol\"]==1 and d[\"pid\"]==$app_pid and d[\"port\"]==$port and d[\"mode\"]==\"host\" and d[\"uptime_s\"]>=0'"
@@ -862,13 +861,6 @@ for target in "$work/dl/moved" "$work/drive2/moved"; do
 done
 
 check "unpacking on real zip and rar files (tests/test_unpack.sh)" bash -c "'$BASH' '$here/tests/test_unpack.sh' > $work/unpack.log 2>&1"
-
-# ---------- the page itself ----------
-if command -v node > /dev/null; then
-    check "an open page does not keep reloading" node "$here/tests/test_page.js"
-else
-    echo "skip an open page does not keep reloading (no node)"
-fi
 
 # ---------- one copy at a time: sending the payload again replaces the running server ----------
 # only unfinished downloads are kept in the queue, so one is still running when it is replaced
