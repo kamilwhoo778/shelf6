@@ -1,0 +1,274 @@
+{
+ "success": true,
+ "error": null,
+ "detail": "Found",
+ "data": [
+  {
+   "id": 1001,
+   "name": "Starfall.Racers.v1.07.PS4.FPKG-HARBOR",
+   "size": 24041750528,
+   "created_at": "2026-11-28T19:04:11+00:00",
+   "updated_at": "2026-11-28T19:04:11+00:00",
+   "download_state": "cached",
+   "download_present": true,
+   "download_finished": true,
+   "progress": 1.0,
+   "active": false,
+   "files": [
+    {
+     "id": 1,
+     "name": "Starfall.Racers.v1.07.PS4.FPKG-HARBOR/UP0001-CUSA00001_00-STARFALLRACERS0-A0107-V0100.pkg",
+     "short_name": "UP0001-CUSA00001_00-STARFALLRACERS0-A0107-V0100.pkg",
+     "size": 22548578304,
+     "mimetype": "application/octet-stream",
+     "s3_path": "x"
+    },
+    {
+     "id": 2,
+     "name": "Starfall.Racers.v1.07.PS4.FPKG-HARBOR/update/UP0001-CUSA00001_00-STARFALLRACERS0-A0107-V0100-PATCH.pkg",
+     "short_name": "UP0001-CUSA00001_00-STARFALLRACERS0-A0107-V0100-PATCH.pkg",
+     "size": 1388314624,
+     "mimetype": "application/octet-stream",
+     "s3_path": "x"
+    },
+    {
+     "id": 3,
+     "name": "Starfall.Racers.v1.07.PS4.FPKG-HARBOR/readme.nfo",
+     "short_name": "readme.nfo",
+     "size": 2048,
+     "mimetype": "application/octet-stream",
+     "s3_path": "x"
+    }
+   ]
+  },
+  {
+   "id": 1002,
+   "name": "Blue.Harbor.Demo.PS5.PKG",
+   "size": 3640655872,
+   "created_at": "2026-12-01T08:15:02+00:00",
+   "updated_at": "2026-12-01T08:15:02+00:00",
+   "download_state": "cached",
+   "download_present": true,
+   "download_finished": true,
+   "progress": 1.0,
+   "active": false,
+   "files": [
+    {
+     "id": 4,
+     "name": "Blue.Harbor.Demo.PS5.PKG/PPSA01234_00-BLUEHARBORDEMO00.pkg",
+     "short_name": "PPSA01234_00-BLUEHARBORDEMO00.pkg",
+     "size": 3640655872,
+     "mimetype": "application/octet-stream",
+     "s3_path": "x"
+    }
+   ]
+  },
+  {
+   "id": 1003,
+   "name": "The.Extraordinarily.Long.Named.Collection.Of.Remastered.Retro.Games.With.All.Bonus.Content.And.Soundtrack.2026.Multi.Region.PS4.PS5.FPKG-VERYLONGGROUPNAME",
+   "size": 51539607552,
+   "created_at": "2026-10-12T21:40:55+00:00",
+   "updated_at": "2026-10-12T21:40:55+00:00",
+   "download_state": "cached",
+   "download_present": true,
+   "download_finished": true,
+   "progress": 1.0,
+   "active": false,
+   "files": [
+    {
+     "id": 5,
+     "name": "The.Extraordinarily.Long.Named.Collection.Of.Remastered.Retro.Games.With.All.Bonus.Content.And.Soundtrack.2026.Multi.Region.PS4.PS5.FPKG-VERYLONGGROUPNAME/disc1/Retro.Collection.Disc1.pkg",
+     "short_name": "Retro.Collection.Disc1.pkg",
+     "size": 25769803776,
+     "mimetype": "application/octet-stream",
+     "s3_path": "x"
+    },
+    {
+     "id": 6,
+     "name": "The.Extraordinarily.Long.Named.Collection.Of.Remastered.Retro.Games.With.All.Bonus.Content.And.Soundtrack.2026.Multi.Region.PS4.PS5.FPKG-VERYLONGGROUPNAME/disc2/Retro.Collection.Disc2.pkg",
+     "short_name": "Retro.Collection.Disc2.pkg",
+     "size": 25639780352,
+     "mimetype": "application/octet-stream",
+     "s3_path": "x"
+    },
+    {
+     "id": 7,
+     "name": "The.Extraordinarily.Long.Named.Collection.Of.Remastered.Retro.Games.With.All.Bonus.Content.And.Soundtrack.2026.Multi.Region.PS4.PS5.FPKG-VERYLONGGROUPNAME/soundtrack/track01.flac",
+     "short_name": "track01.flac",
+     "size": 41943040,
+     "mimetype": "application/octet-stream",
+     "s3_path": "x"
+    },
+    {
+     "id": 8,
+     "name": "The.Extraordinarily.Long.Named.Collection.Of.Remastered.Retro.Games.With.All.Bonus.Content.And.Soundtrack.2026.Multi.Region.PS4.PS5.FPKG-VERYLONGGROUPNAME/soundtrack/track02.flac",
+     "short_name": "track02.flac",
+     "size": 39845888,
+     "mimetype": "application/octet-stream",
+     "s3_path": "x"
+    }
+   ]
+  },
+  {
+   "id": 1004,
+   "name": "Rally.Legends.Update.1.20.PS4",
+   "size": 0,
+   "created_at": "2026-12-11T22:10:00+00:00",
+   "updated_at": "2026-12-11T22:10:00+00:00",
+   "download_state": "downloading",
+   "download_present": false,
+   "download_finished": false,
+   "progress": 0.43,
+   "active": true,
+   "files": []
+  },
+  {
+   "id": 1005,
+   "name": "Mystery.Archive.Without.Metadata",
+   "size": null,
+   "created_at": null,
+   "updated_at": null,
+   "download_state": "cached",
+   "download_present": true,
+   "download_finished": true,
+   "progress": 1.0,
+   "active": false,
+   "files": [
+    {
+     "id": 9,
+     "name": "Mystery.Archive.Without.Metadata/data.bin",
+     "short_name": "data.bin",
+     "size": null,
+     "mimetype": "application/octet-stream",
+     "s3_path": "x"
+    }
+   ]
+  },
+  {
+   "id": 1006,
+   "name": "Pixel.Quest.Complete.Edition.PS4.FPKG",
+   "size": 9789505536,
+   "created_at": "2026-11-02T12:00:00+00:00",
+   "updated_at": "2026-11-02T12:00:00+00:00",
+   "download_state": "cached",
+   "download_present": true,
+   "download_finished": true,
+   "progress": 1.0,
+   "active": false,
+   "files": [
+    {
+     "id": 10,
+     "name": "Pixel.Quest.Complete.Edition.PS4.FPKG/game.pkg",
+     "short_name": "game.pkg",
+     "size": 9663676416,
+     "mimetype": "application/octet-stream",
+     "s3_path": "x"
+    },
+    {
+     "id": 11,
+     "name": "Pixel.Quest.Complete.Edition.PS4.FPKG/dlc.pkg",
+     "short_name": "dlc.pkg",
+     "size": 125829120,
+     "mimetype": "application/octet-stream",
+     "s3_path": "x"
+    }
+   ]
+  },
+  {
+   "id": 1007,
+   "name": "Cosmic.Drifter.v2.0.PS5",
+   "size": 15032385536,
+   "created_at": "2026-09-30T05:30:30+00:00",
+   "updated_at": "2026-09-30T05:30:30+00:00",
+   "download_state": "cached",
+   "download_present": true,
+   "download_finished": true,
+   "progress": 1.0,
+   "active": false,
+   "files": [
+    {
+     "id": 12,
+     "name": "Cosmic.Drifter.v2.0.PS5/PPSA05555_00-COSMICDRIFTER00.pkg",
+     "short_name": "PPSA05555_00-COSMICDRIFTER00.pkg",
+     "size": 15032385536,
+     "mimetype": "application/octet-stream",
+     "s3_path": "x"
+    }
+   ]
+  },
+  {
+   "id": 1008,
+   "name": "Mountain.Climber.Simulator.PS4",
+   "size": 6494879744,
+   "created_at": "2026-08-18T17:45:00+00:00",
+   "updated_at": "2026-08-18T17:45:00+00:00",
+   "download_state": "cached",
+   "download_present": true,
+   "download_finished": true,
+   "progress": 1.0,
+   "active": false,
+   "files": [
+    {
+     "id": 13,
+     "name": "Mountain.Climber.Simulator.PS4/mcs.pkg",
+     "short_name": "mcs.pkg",
+     "size": 6494879744,
+     "mimetype": "application/octet-stream",
+     "s3_path": "x"
+    }
+   ]
+  },
+  {
+   "id": 1009,
+   "name": "Retro.Arcade.Hits.Volume.3",
+   "size": 1598029824,
+   "created_at": "2026-07-04T09:00:00+00:00",
+   "updated_at": "2026-07-04T09:00:00+00:00",
+   "download_state": "cached",
+   "download_present": true,
+   "download_finished": true,
+   "progress": 1.0,
+   "active": false,
+   "files": [
+    {
+     "id": 14,
+     "name": "Retro.Arcade.Hits.Volume.3/a.pkg",
+     "short_name": "a.pkg",
+     "size": 734003200,
+     "mimetype": "application/octet-stream",
+     "s3_path": "x"
+    },
+    {
+     "id": 15,
+     "name": "Retro.Arcade.Hits.Volume.3/b.pkg",
+     "short_name": "b.pkg",
+     "size": 838860800,
+     "mimetype": "application/octet-stream",
+     "s3_path": "x"
+    }
+   ]
+  },
+  {
+   "id": 1010,
+   "name": "Zero.Hour.Tactics.PS5.PKG",
+   "size": 19327352832,
+   "created_at": "2026-06-21T14:25:10+00:00",
+   "updated_at": "2026-06-21T14:25:10+00:00",
+   "download_state": "cached",
+   "download_present": true,
+   "download_finished": true,
+   "progress": 1.0,
+   "active": false,
+   "files": [
+    {
+     "id": 16,
+     "name": "Zero.Hour.Tactics.PS5.PKG/PPSA07777_00-ZEROHOURTACTICS0.pkg",
+     "short_name": "PPSA07777_00-ZEROHOURTACTICS0.pkg",
+     "size": 19327352832,
+     "mimetype": "application/octet-stream",
+     "s3_path": "x"
+    }
+   ]
+  }
+ ]
+}

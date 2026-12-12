@@ -1,0 +1,29 @@
+{
+ "success": true,
+ "error": null,
+ "detail": "Found",
+ "data": [
+  {
+   "id": 3001,
+   "name": "Space.Trader.Complete.PS4.PKG",
+   "size": 12545163264,
+   "created_at": "2026-11-15T03:12:44+00:00",
+   "updated_at": "2026-11-15T03:12:44+00:00",
+   "download_state": "cached",
+   "download_present": true,
+   "download_finished": true,
+   "progress": 1.0,
+   "active": false,
+   "files": [
+    {
+     "id": 30,
+     "name": "Space.Trader.Complete.PS4.PKG/space.trader.pkg",
+     "short_name": "space.trader.pkg",
+     "size": 12545163264,
+     "mimetype": "application/octet-stream",
+     "s3_path": "x"
+    }
+   ]
+  }
+ ]
+}

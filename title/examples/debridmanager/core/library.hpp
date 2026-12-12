@@ -1,0 +1,315 @@
+// The provider libraries, without a screen: one entry model for TorBox, Real-Debrid and Premiumize, the way
+// each provider's answer becomes entries, sorting, search, paging, Premiumize download groups, and the
+// downloads a "Download all" or a single file turns into. It mirrors web/library.js and the library half of
+// web/app.js line for line (the comments name the web function each part follows), so the title and the web
+// page agree. No kit, no Vulkan and no network: the hub (library_hub.hpp) asks the service, this decides.
+#pragma once
+
+#include "client.hpp"
+#include "json.hpp"
+#include "shell_model.hpp"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace dm::lib {
+
+// A size or a date the provider did not give. It sorts last and is shown as unknown, never as a zero.
+inline constexpr int64_t kUnknown = -1;
+
+// ---------- providers and their sources ----------
+
+enum class Provider { TorBox, RealDebrid, Premiumize };
+inline constexpr int kProviderCount = 3;
+
+const char *provider_id(Provider p);     // the service's id: "torbox", "realdebrid", "premiumize"
+const char *provider_title(Provider p);  // "TorBox", "Real-Debrid", "Premiumize"
+SectionId section_of(Provider p);
+bool provider_of(SectionId id, Provider &out);  // false for Downloads, Install and Settings
+
+// A provider's library is the sum of its sources (web: providerKeys).
+enum class Source { Torrents, WebDownloads, Usenet, RdTorrents, RdHistory, PmCloud, PmTransfers };
+const char *source_key(Source s);    // "torrents", "webdl", "usenet", "rd-torrents", "rd-history", "pm-cloud", "pm-transfers"
+const char *source_label(Source s);  // the badge: "Torrent", "Web", "Usenet", "History", "Cloud item", "Transfer"
+const char *source_name(Source s);   // for a failure message: "torrents", "web downloads", "usenet", "torrents", "history", "cloud", "transfers"
+Provider source_provider(Source s);
+std::vector<Source> sources_of(Provider p);
+
+// ---------- text helpers (web: dirOf, baseOf, isPkg, size) ----------
+
+std::string dir_of(std::string_view path);   // "a/b/c.txt" -> "a/b"; "" for a bare name
+std::string base_of(std::string_view path);  // "a/b/c.txt" -> "c.txt"
+bool is_pkg(std::string_view name);          // ends in .pkg, any case
+bool is_archive(std::string_view name);      // .zip .rar .rNN .sNN
+std::string lower(std::string_view text);    // ASCII lower case
+// Case-insensitive comparison in which a run of digits counts by its value ("file2" < "file10"): web's
+// localeCompare(..., {numeric: true, sensitivity: "base"}). Negative, zero or positive.
+int natural_compare(std::string_view a, std::string_view b);
+
+// A number the provider gave: a finite value of zero or more (a numeric string counts), else kUnknown.
+int64_t number_of(const json::Value &v);
+// A moment as milliseconds since 1970: a number or numeric string is seconds, anything else an ISO 8601 date
+// ("2024-05-01T10:00:00Z", "...+02:00", "2024-05-01"). kUnknown when there is none (web: instant).
+int64_t instant_of(const json::Value &v);
+// "05/01/24" with month_first, else "01/05/24"; empty for an unknown date (web: formatLibraryDate). UTC.
+std::string format_date(int64_t ms, bool month_first);
+
+// ---------- entries ----------
+
+// One file of an entry: a TorBox file, a Premiumize file of a download group, a Real-Debrid file.
+struct FileEntry {
+	std::string id;        // TorBox file id, Premiumize file id, Real-Debrid file id
+	std::string path;      // the path the provider gave, with its folders; isPkg looks at it
+	std::string label;     // what the list shows (web: short_name || name, relative_path, path)
+	std::string job_name;  // the name its download is queued under
+	int64_t size = kUnknown;
+	std::string link;      // Real-Debrid: the link for this file
+};
+
+enum class State { Ready, Busy, Failed };
+
+// One row of a library, whichever provider it came from (web: Library.normalize and its _fields).
+struct Entry {
+	Provider provider = Provider::TorBox;
+	Source source = Source::Torrents;
+	std::string key;       // "provider:source:id": ids from different sources never collide
+	std::string id;
+	std::string name;      // "(no name)" when the provider gave none
+	int64_t size = kUnknown;
+	int64_t added = kUnknown;  // milliseconds since 1970
+	State state = State::Ready;
+	std::string state_text;    // "ready", "downloading 40%", "Failed"
+	bool ready = false;        // the library lists only entries that are ready (web: libraryReady)
+	std::string message;       // Premiumize transfer message
+	std::string host;          // Real-Debrid history: where the link came from
+	// the files the list itself carried: TorBox. Others fill in from the details (Real-Debrid) or the group
+	std::vector<FileEntry> files;
+	bool has_files = false;    // `files` is the provider's own list
+	// Real-Debrid torrents
+	std::vector<std::string> links;
+	std::string link;          // Real-Debrid history: the single link
+	// Premiumize: the cloud object an entry stands for. A cloud folder is a download group; a transfer is
+	// linked to a cloud file or folder by file_id / folder_id.
+	bool group = false;        // a Premiumize cloud container: its files are read separately
+	std::string target;        // the cloud object's id (own id for a cloud entry, file_id/folder_id for a transfer)
+};
+
+// What an entry offers (web: itemCard's `multiple` and the buttons each renderer builds)
+struct Capabilities {
+	bool multiple = false;     // View files and Download all, instead of a single Download
+	bool zip = false;          // TorBox: As one ZIP (a multi-file item)
+	bool single_pkg = false;   // a single file that is a .pkg: Install
+};
+Capabilities capabilities(const Entry &e);
+
+// The rows of a provider's reply, as entries. `source` says how to read it:
+//   TorBox: data[] (or data as one object), Real-Debrid: data[], Premiumize cloud: folders[] then files[],
+//   Premiumize transfers: transfers[].
+std::vector<Entry> parse_rows(Source source, const json::Value &reply);
+// Real-Debrid's reported total, or kUnknown (web: r.total >= 0 ? r.total : null)
+int64_t reply_total(const json::Value &reply);
+// Is the entry ready to list? (web: libraryReady)
+bool library_ready(const Entry &e);
+
+// ---------- sorting and search ----------
+
+enum class Sort { NameAsc, NameDesc, SizeDesc, SizeAsc, DateDesc, DateAsc };
+inline constexpr int kSortCount = 6;
+const char *sort_label(Sort s);  // "Name A to Z", "Name Z to A", "Largest first", "Smallest first", "Newest first", "Oldest first"
+// Is a before b? Names compare naturally; a size or date that is unknown comes after every known one in both
+// directions; ties go to the key (web: Library.compare).
+bool before(const Entry &a, const Entry &b, Sort sort);
+void sort_entries(std::vector<const Entry *> &entries, Sort sort);
+
+// Case-insensitive substring of the name or of any file's name or path; a match on a file keeps its entry
+// (web: Library.matches). An empty query matches everything.
+bool matches(const Entry &e, std::string_view query);
+
+// ---------- paging ----------
+
+// One source's pages: what is loaded, whether more is there, and how the next request is made (web: loadSource).
+// TorBox pages by offset (100 a page, done when a page comes back short), Real-Debrid by page number (done when
+// the reported total is reached), Premiumize in one piece.
+inline constexpr int kPageSize = 100;
+
+struct SourceList {
+	Source source = Source::Torrents;
+	std::vector<Entry> items;   // every entry loaded, in the provider's order, without repeats
+	int page = 0;               // the last page that arrived (Real-Debrid)
+	int64_t total = kUnknown;   // Real-Debrid: the provider's total
+	bool started = false;       // a load was begun at least once since the list was empty
+	bool loaded = false;        // an answer has arrived at least once
+	bool loading = false;
+	bool complete = false;      // nothing is left to load
+	std::string error;          // the latest failure, empty when the last load worked
+	uint32_t version = 0;       // grows with every load: an answer for an older one is dropped
+
+	explicit SourceList(Source s = Source::Torrents) : source(s) {}
+
+	// Would a load do anything? (web: the early returns of loadSource)
+	bool wants(bool fresh, bool more) const;
+	// Starts a load: `fresh` asks the provider again, `more` loads the next page. Marks the list as loading and
+	// bumps the version; nullopt when there is nothing to do.
+	std::optional<Request> begin(bool fresh, bool more);
+	// The answer to the load with this version. False (and nothing changes) when it is out of date.
+	bool finish(uint32_t version, const Reply &reply);
+	uint32_t current_version() const { return version; }
+
+private:
+	bool more_ = false;
+	int next_page_ = 1;
+	size_t previous_ = 0;
+};
+
+// ---------- Premiumize download groups (web: Library.collectGroup, mergePremiumize) ----------
+
+// What a Premiumize container holds, flattened: provider-side folders only package the download.
+struct GroupInfo {
+	std::vector<FileEntry> files;             // sorted by relative path
+	int count = 0;
+	int64_t total = kUnknown;                 // kUnknown when any file's size is
+	std::vector<std::string> container_ids;   // every folder read, so a transfer pointing at one is not shown twice
+};
+
+// Reads a group one folder at a time, depth first. The owner asks next() for the folder to read, reads it, and
+// hands the answer to accept(); at most one read per group is out at a time. Two groups may read at once.
+class GroupCollector {
+public:
+	enum class State { Working, Done, Failed };
+	struct Limits {
+		size_t max_folders = 2048;
+		size_t max_files = 50000;
+	};
+
+	explicit GroupCollector(std::string root);
+	GroupCollector(std::string root, Limits limits);
+
+	State state() const { return state_; }
+	// The folder to read next; false when a read is out already or the collection ended
+	bool next(std::string &folder_id);
+	// The answer for the folder next() gave: {files: [...], folders: [...]}
+	void accept(const json::Value &reply);
+	// The read failed
+	void fail(const std::string &message);
+
+	const GroupInfo &info() const { return info_; }
+	const std::string &error() const { return error_; }
+
+private:
+	struct Pending {
+		std::string id;
+		std::string prefix;
+	};
+	void finish();
+
+	Limits limits_;
+	State state_ = State::Working;
+	std::vector<Pending> pending_;
+	std::vector<std::string> seen_;
+	std::vector<FileEntry> files_;
+	std::vector<std::string> file_ids_;
+	Pending current_;
+	bool reading_ = false;
+	GroupInfo info_;
+	std::string error_;
+};
+
+// The Premiumize cloud's entries and its transfers as one list: a transfer whose result is already in the cloud
+// (the same file id, a file of a listed group, or a read folder) and is finished is left out (web: mergePremiumize).
+// `groups` holds each container's GroupInfo by id where it is known.
+struct GroupLookup {
+	virtual ~GroupLookup() = default;
+	virtual const GroupInfo *group(const std::string &id) const = 0;
+};
+std::vector<const Entry *> merge_premiumize(const std::vector<Entry> &cloud, const std::vector<Entry> &transfers, const GroupLookup &groups);
+
+// ---------- what the details panel shows ----------
+
+// An entry's files as the details panel lists them
+struct Inventory {
+	bool known = false;               // the files are there (a Premiumize group may still be loading)
+	bool loading = false;
+	std::string error;
+	std::vector<FileEntry> files;
+	std::vector<std::string> links;   // Real-Debrid links that could not be paired with a file
+	bool paired = true;               // Real-Debrid: each file has its own link
+	int64_t total = kUnknown;
+	std::string top;                  // Real-Debrid: the torrent's folder name
+};
+
+// The files an entry carries itself: TorBox's list, a Premiumize file, a Real-Debrid history link. Not known (yet)
+// for Real-Debrid torrents and Premiumize groups, whose files are read separately.
+Inventory inventory_of(const Entry &e);
+// Real-Debrid's GET rd/info as an inventory (web: rdInfo and the rows of renderRdTorrent)
+Inventory inventory_from_rd_info(const json::Value &reply);
+// A Premiumize group as an inventory
+Inventory inventory_from_group(const GroupInfo &info);
+
+// ---------- downloads ----------
+
+// What pressing a download button will do, for the confirmation: where, how much, how many.
+struct Plan {
+	enum class Kind { Download, Install } kind = Kind::Download;
+	bool ok = false;
+	std::string why;                  // when !ok: what is missing, in plain words
+	std::string title;                // the entry or file the confirmation names
+	std::vector<DownloadSpec> jobs;   // Download: one per file (folder is filled in when it starts)
+	InstallSpec install;              // Install
+	int files = 0;
+	int64_t size = kUnknown;          // the sum when every file's size is known
+	bool zip = false;
+};
+
+// Download every file of an entry, keeping its folders (web: queue(files.map(fileJob(f, true))), rdJobs(info,
+// info.files, true), group.files.map(pmGroupJob)). "Never queue an incomplete list as Download all": when the
+// files are not all known the plan is not ok.
+Plan plan_download_all(const Entry &e, const Inventory &inv);
+// One file, into the download folder itself
+Plan plan_download_file(const Entry &e, const Inventory &inv, size_t index);
+// Real-Debrid: one of the links that came without file names
+Plan plan_download_link(const Entry &e, const Inventory &inv, size_t index);
+// TorBox: the whole item as one ZIP
+Plan plan_zip(const Entry &e);
+// Stream Install of a .pkg file of the entry (web: installButton specs)
+Plan plan_install_file(const Entry &e, const Inventory &inv, size_t index);
+// A single-link Real-Debrid torrent whose name is a .pkg
+Plan plan_install_link(const Entry &e, const Inventory &inv, size_t index);
+
+// ---------- queuing (web: queue) ----------
+
+// Runs a plan against the service one request at a time: a space check when the size is known, then each
+// download in turn, stopping at the first one that does not fit. The owner sends next() and gives the answer back
+// to accept(). The folder is the service's default folder.
+class QueueRun {
+public:
+	QueueRun(std::vector<DownloadSpec> jobs, std::string folder);
+
+	// The request to send now; nullopt while waiting for an answer or when finished
+	std::optional<Request> next();
+	void accept(const Reply &reply);
+	bool done() const { return phase_ == Phase::Done; }
+
+	int queued() const { return queued_; }
+	int total() const { return static_cast<int>(jobs_.size()); }
+	// What to tell the user once done, in plain words, and whether it went well
+	std::string message() const;
+	bool succeeded() const { return done() && queued_ > 0 && why_.empty() && last_.empty(); }
+	bool partial() const { return done() && queued_ > 0 && (!why_.empty() || !last_.empty()); }
+	bool no_space() const { return !why_.empty(); }
+
+private:
+	enum class Phase { Space, Post, Wait, Done };
+	std::vector<DownloadSpec> jobs_;
+	std::string folder_;
+	Phase phase_ = Phase::Space;
+	Phase waiting_for_ = Phase::Space;
+	size_t at_ = 0;
+	int queued_ = 0;
+	std::string last_, why_;
+	int64_t need_ = 0, archive_ = 0;
+};
+
+} // namespace dm::lib

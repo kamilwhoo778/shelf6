@@ -1,0 +1,24 @@
+{
+ "ok": true,
+ "id": "fAuroraDLC",
+ "name": "DLC",
+ "parent_id": "fAurora",
+ "breadcrumbs": [],
+ "folders": [],
+ "files": [
+  {
+   "id": "pm3",
+   "name": "DLC.Pack.01.pkg",
+   "size": 838860800,
+   "mime_type": "application/octet-stream",
+   "created_at": 1764720000
+  },
+  {
+   "id": "pm4",
+   "name": "DLC.Pack.02.pkg",
+   "size": 681574400,
+   "mime_type": "application/octet-stream",
+   "created_at": 1764720000
+  }
+ ]
+}

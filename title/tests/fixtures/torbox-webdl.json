@@ -1,0 +1,29 @@
+{
+ "success": true,
+ "error": null,
+ "detail": "Found",
+ "data": [
+  {
+   "id": 2001,
+   "name": "Indie.Puzzle.Pack.zip",
+   "size": 671088640,
+   "created_at": "2026-12-05T10:00:00+00:00",
+   "updated_at": "2026-12-05T10:00:00+00:00",
+   "download_state": "cached",
+   "download_present": true,
+   "download_finished": true,
+   "progress": 1.0,
+   "active": false,
+   "files": [
+    {
+     "id": 20,
+     "name": "Indie.Puzzle.Pack.zip",
+     "short_name": "Indie.Puzzle.Pack.zip",
+     "size": 671088640,
+     "mimetype": "application/octet-stream",
+     "s3_path": "x"
+    }
+   ]
+  }
+ ]
+}

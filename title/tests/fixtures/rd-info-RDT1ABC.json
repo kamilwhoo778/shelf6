@@ -1,0 +1,25 @@
+{
+ "ok": true,
+ "id": "RDT1ABC",
+ "filename": "Lunar.Outpost.Deluxe.PS5",
+ "status": "downloaded",
+ "hash": "h1",
+ "bytes": 12884901888,
+ "progress": 100,
+ "paired": true,
+ "files": [
+  {
+   "id": 1,
+   "bytes": 12650020864,
+   "path": "Lunar.Outpost.Deluxe.PS5/PPSA09999_00-LUNAROUTPOST000.pkg",
+   "link": "https://real-debrid.com/d/AAAA1"
+  },
+  {
+   "id": 2,
+   "bytes": 209715200,
+   "path": "Lunar.Outpost.Deluxe.PS5/extras/artbook.pdf",
+   "link": "https://real-debrid.com/d/AAAA2"
+  }
+ ],
+ "links": []
+}

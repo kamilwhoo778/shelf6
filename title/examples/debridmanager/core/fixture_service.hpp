@@ -1,0 +1,150 @@
+// A stand-in for the service's provider routes, answering from JSON files in title/tests/fixtures/. The host
+// tests and the Mac preview's scenes hand it to FixedSource::respond(). Not compiled into the console build
+// (nothing there includes it). The files are shaped like the real answers (src/api.c, src/premiumize.c,
+// src/realdebrid.c) and hold no real account data.
+//
+//   list?kind=torrents|webdl|usenet  -> torbox-<kind>.json  (torbox-torrents.json, torbox-webdl.json, torbox-usenet.json)
+//   rd/torrents?page=N               -> rd-torrents.json (N = 1) or rd-torrents-N.json
+//   rd/downloads?page=N              -> rd-downloads.json (N = 1) or rd-downloads-N.json
+//   rd/info?id=X                     -> rd-info-X.json
+//   pm/folder                        -> pm-root.json;  pm/folder?id=X -> pm-folder-X.json
+//   pm/transfers                     -> pm-transfers.json
+//   settings -> settings.json, space?... -> space.json, POST download / install -> {"ok":true}
+//
+// Overrides, checked first: fail(prefix, text) answers a route with an error; hold(prefix) never answers;
+// slow(prefix, seconds) delays the answer; a missing file is a 404 ("not logged in" for a provider route).
+#pragma once
+
+#include "source.hpp"
+
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace dm {
+
+class FixtureService {
+public:
+	explicit FixtureService(std::string dir) : dir_(std::move(dir)) {}
+
+	FixtureService &fail(std::string prefix, std::string error, int status = 502) {
+		rules_.push_back({std::move(prefix), Rule::Fail, status, std::move(error), 0.0});
+		return *this;
+	}
+	FixtureService &hold(std::string prefix) {
+		rules_.push_back({std::move(prefix), Rule::Hold, 0, std::string(), 0.0});
+		return *this;
+	}
+	FixtureService &slow(std::string prefix, double seconds) {
+		rules_.push_back({std::move(prefix), Rule::Slow, 0, std::string(), seconds});
+		return *this;
+	}
+	// Answers with this body instead of a file
+	FixtureService &body(std::string prefix, std::string json, int status = 200) {
+		rules_.push_back({std::move(prefix), Rule::Body, status, std::move(json), 0.0});
+		return *this;
+	}
+
+	std::optional<FixedSource::Answer> operator()(const Request &request) {
+		requests.push_back(request);
+		double delay = 0.0;
+		for (const Rule &rule : rules_) {
+			if (request.path.compare(0, rule.prefix.size(), rule.prefix) != 0)
+				continue;
+			switch (rule.kind) {
+			case Rule::Hold: return std::nullopt;
+			case Rule::Slow: delay = rule.seconds; break;
+			case Rule::Fail: return answer(rule.status, "{\"ok\":false,\"error\":" + json::quote(rule.text) + "}", delay);
+			case Rule::Body: return answer(rule.status, rule.text, delay);
+			}
+		}
+		const std::string file = route(request);
+		if (file.empty())
+			return answer(200, "{\"ok\":true}", delay);
+		const std::string text = read(file);
+		if (text.empty())
+			return answer(404, "{\"ok\":false,\"error\":\"unknown API call\"}", delay);
+		return answer(200, text, delay);
+	}
+
+	std::vector<Request> requests; // every request seen, in order
+
+private:
+	struct Rule {
+		std::string prefix;
+		enum Kind { Fail, Hold, Slow, Body } kind;
+		int status;
+		std::string text;
+		double seconds;
+	};
+
+	static std::optional<FixedSource::Answer> answer(int status, const std::string &body, double delay) {
+		HttpResponse response;
+		response.status = status;
+		response.body = body;
+		response.connected = true;
+		FixedSource::Answer a;
+		a.reply = interpret(response);
+		a.delay = delay;
+		return a;
+	}
+
+	std::string read(const std::string &name) const {
+		std::ifstream file(dir_ + "/" + name, std::ios::binary);
+		std::ostringstream text;
+		text << file.rdbuf();
+		return text.str();
+	}
+
+	// the value of ?name= in a path, undecoded
+	static std::string query(const std::string &path, const std::string &name) {
+		const size_t q = path.find('?');
+		if (q == std::string::npos)
+			return std::string();
+		const std::string key = name + "=";
+		size_t at = q + 1;
+		while (at < path.size()) {
+			const size_t end = path.find('&', at);
+			const std::string part = path.substr(at, end == std::string::npos ? std::string::npos : end - at);
+			if (part.compare(0, key.size(), key) == 0)
+				return part.substr(key.size());
+			if (end == std::string::npos)
+				break;
+			at = end + 1;
+		}
+		return std::string();
+	}
+
+	std::string route(const Request &r) const {
+		const std::string &p = r.path;
+		auto starts = [&](const char *prefix) { return p.compare(0, std::string(prefix).size(), prefix) == 0; };
+		if (r.post)
+			return std::string();
+		if (starts("list?"))
+			return "torbox-" + query(p, "kind") + ".json";
+		if (starts("rd/torrents") || starts("rd/downloads")) {
+			const std::string page = query(p, "page");
+			const std::string base = starts("rd/torrents") ? "rd-torrents" : "rd-downloads";
+			return page.empty() || page == "1" ? base + ".json" : base + "-" + page + ".json";
+		}
+		if (starts("rd/info"))
+			return "rd-info-" + query(p, "id") + ".json";
+		if (starts("pm/folder")) {
+			const std::string id = query(p, "id");
+			return id.empty() ? "pm-root.json" : "pm-folder-" + id + ".json";
+		}
+		if (starts("pm/transfers"))
+			return "pm-transfers.json";
+		if (starts("settings"))
+			return "settings.json";
+		if (starts("space"))
+			return "space.json";
+		return std::string();
+	}
+
+	std::string dir_;
+	std::vector<Rule> rules_;
+};
+
+} // namespace dm

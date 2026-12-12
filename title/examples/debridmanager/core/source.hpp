@@ -5,7 +5,9 @@
 
 #include "worker.hpp"
 
+#include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace dm {
@@ -45,10 +47,24 @@ private:
 };
 
 // A scripted source: the snapshot it starts with, and later ones that replace it at set times (seconds
-// of ticked time). It records what the screens submit and answers nothing.
+// of ticked time). It records what the screens submit. It answers nothing, unless a responder is set
+// (debrid-manager: Task 6): then each request is handed to it, and a reply it gives comes back through
+// take_results() after the delay it names, so the library screens render from fixtures and the tests can
+// script a provider's answers, a failure or a slow reply.
 class FixedSource : public DataSource {
 public:
 	explicit FixedSource(Snapshot first);
+
+	struct Answer {
+		Reply reply;
+		double delay = 0.0;  // seconds of ticked time before it is delivered
+	};
+	// nullopt: no answer, ever (the screen stays in its loading state)
+	using Responder = std::function<std::optional<Answer>(const Request &)>;
+	FixedSource &respond(Responder responder) {
+		responder_ = std::move(responder);
+		return *this;
+	}
 
 	// From `seconds` of ticked time on, `next` is the snapshot
 	FixedSource &at(double seconds, Snapshot next);
@@ -56,7 +72,7 @@ public:
 	std::shared_ptr<const Snapshot> snapshot() override { return current_; }
 	void tick(double dt) override;
 	uint64_t submit(Request request) override;
-	std::vector<ActionResult> take_results() override { return {}; }
+	std::vector<ActionResult> take_results() override;
 	void set_downloads_open(bool open) override { downloads_open = open; }
 	void refresh() override { refreshes++; }
 	void retry() override { retries++; }
@@ -73,6 +89,12 @@ private:
 	};
 	std::shared_ptr<const Snapshot> current_;
 	std::vector<Step> steps_;
+	Responder responder_;
+	struct Due {
+		double at;
+		ActionResult result;
+	};
+	std::vector<Due> due_;
 	double time_ = 0.0;
 	uint64_t next_id_ = 1;
 };

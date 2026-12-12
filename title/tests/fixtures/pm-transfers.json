@@ -1,0 +1,35 @@
+{
+ "ok": true,
+ "transfers": [
+  {
+   "id": "tr1",
+   "name": "Aurora.Chronicles.PS4.Collection",
+   "status": "finished",
+   "progress": 1,
+   "message": null,
+   "folder_id": "fAurora",
+   "file_id": null,
+   "created_at": 1764720000
+  },
+  {
+   "id": "tr2",
+   "name": "Neon.Skyline.PS4.Remaster",
+   "status": "finished",
+   "progress": 1,
+   "message": null,
+   "folder_id": "fNeon",
+   "file_id": null,
+   "created_at": 1765100000
+  },
+  {
+   "id": "tr3",
+   "name": "Still.Running.Transfer",
+   "status": "running",
+   "progress": 0.31,
+   "message": "Downloading",
+   "folder_id": null,
+   "file_id": null,
+   "created_at": 1765200000
+  }
+ ]
+}

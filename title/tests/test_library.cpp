@@ -1,0 +1,725 @@
+// The provider library model: normalization per provider, sorting with unknowns last, search that keeps an
+// entry whose file matched, paging, Premiumize download groups, the downloads a button turns into.
+#include "check.hpp"
+#include "library.hpp"
+
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+
+using namespace dm;
+using namespace dm::lib;
+
+namespace {
+
+constexpr int64_t GB = 1024LL * 1024 * 1024, MB = 1024LL * 1024;
+
+std::string fixture(const std::string &name) {
+	const char *dir = std::getenv("DM_FIXTURES");
+	std::ifstream file(std::string(dir ? dir : ".") + "/" + name, std::ios::binary);
+	std::ostringstream text;
+	text << file.rdbuf();
+	return text.str();
+}
+
+json::Value parse(const std::string &text) {
+	json::ParseResult r = json::parse(text);
+	if (!r.ok)
+		std::printf("  parse error: %s\n", r.error.c_str());
+	return r.value;
+}
+
+json::Value load(const std::string &name) { return parse(fixture(name)); }
+
+Reply ok(const std::string &text) {
+	Reply r;
+	r.ok = true;
+	r.status = 200;
+	r.json = parse(text);
+	return r;
+}
+
+Reply failed(const std::string &error) {
+	Reply r;
+	r.error = error;
+	r.status = 502;
+	return r;
+}
+
+const Entry *by_id(const std::vector<Entry> &v, const std::string &id) {
+	for (const Entry &e : v)
+		if (e.id == id)
+			return &e;
+	return nullptr;
+}
+
+} // namespace
+
+// ---------- helpers ----------
+
+TEST(path_helpers_follow_the_web_page) {
+	CHECK_EQ(dir_of("a/b/c.txt"), std::string("a/b"));
+	CHECK_EQ(dir_of("/a/c.txt"), std::string("a"));
+	CHECK_EQ(dir_of("c.txt"), std::string(""));
+	CHECK_EQ(dir_of("/c.txt"), std::string(""));
+	CHECK_EQ(base_of("a/b/c.txt"), std::string("c.txt"));
+	CHECK_EQ(base_of("c.txt"), std::string("c.txt"));
+	CHECK(is_pkg("Game.PKG") && is_pkg("x.pkg") && !is_pkg("x.pkg.txt") && !is_pkg("pkg"));
+	CHECK(is_archive("a.zip") && is_archive("a.RAR") && is_archive("a.r01") && is_archive("a.s12") && !is_archive("a.pkg") && !is_archive("a.rxx"));
+}
+
+TEST(natural_compare_counts_digit_runs_by_value_and_ignores_case) {
+	CHECK(natural_compare("file2", "file10") < 0);
+	CHECK(natural_compare("File10", "file2") > 0);
+	CHECK_EQ(natural_compare("ABC", "abc"), 0);
+	CHECK(natural_compare("a", "b") < 0);
+	CHECK(natural_compare("a", "ab") < 0);
+	CHECK(natural_compare("a007", "a7") == 0);
+	CHECK(natural_compare("x1y", "x1z") < 0);
+	CHECK(natural_compare("", "a") < 0);
+}
+
+TEST(numbers_and_dates_unknown_stays_unknown) {
+	CHECK_EQ(number_of(parse("12")), int64_t(12));
+	CHECK_EQ(number_of(parse("\"34\"")), int64_t(34));
+	CHECK_EQ(number_of(parse("0")), int64_t(0)); // a real zero is a size
+	CHECK_EQ(number_of(parse("null")), kUnknown);
+	CHECK_EQ(number_of(parse("\"\"")), kUnknown);
+	CHECK_EQ(number_of(parse("-5")), kUnknown);
+	CHECK_EQ(number_of(parse("\"abc\"")), kUnknown);
+	CHECK_EQ(number_of(parse("true")), kUnknown);
+
+	CHECK_EQ(instant_of(parse("\"2024-05-01T10:00:00Z\"")), int64_t(1714557600000));
+	CHECK_EQ(instant_of(parse("\"2024-05-01T10:00:00.250Z\"")), int64_t(1714557600250));
+	CHECK_EQ(instant_of(parse("\"2024-05-01T12:00:00+02:00\"")), int64_t(1714557600000)); // offsets count
+	CHECK_EQ(instant_of(parse("\"2024-05-01T10:00:00-0130\"")), int64_t(1714557600000 + 5400000));
+	CHECK_EQ(instant_of(parse("\"2024-05-01\"")), int64_t(1714521600000));
+	CHECK_EQ(instant_of(parse("1714557600")), int64_t(1714557600000)); // numbers are seconds
+	CHECK_EQ(instant_of(parse("\"1714557600\"")), int64_t(1714557600000));
+	CHECK_EQ(instant_of(parse("null")), kUnknown);
+	CHECK_EQ(instant_of(parse("0")), kUnknown); // never 1 January 1970
+	CHECK_EQ(instant_of(parse("\"\"")), kUnknown);
+	CHECK_EQ(instant_of(parse("\"yesterday\"")), kUnknown);
+	CHECK_EQ(instant_of(parse("\"2024-13-01\"")), kUnknown);
+
+	CHECK_EQ(format_date(1714557600000, false), std::string("01/05/24"));
+	CHECK_EQ(format_date(1714557600000, true), std::string("05/01/24"));
+	CHECK_EQ(format_date(kUnknown, false), std::string(""));
+}
+
+// ---------- normalization ----------
+
+TEST(torbox_rows_become_entries) {
+	std::vector<Entry> v = parse_rows(Source::Torrents, load("torbox-torrents.json"));
+	CHECK_EQ(v.size(), size_t(10));
+	const Entry &e = v[0];
+	CHECK(e.provider == Provider::TorBox && e.source == Source::Torrents);
+	CHECK_EQ(e.key, std::string("torbox:torrents:1001"));
+	CHECK_EQ(e.id, std::string("1001"));
+	CHECK_EQ(e.size, 22 * GB + 400 * MB);
+	CHECK_EQ(e.added, int64_t(1795892651000));
+	CHECK(e.ready && e.state == State::Ready);
+	CHECK_EQ(e.state_text, std::string("ready")); // "cached" is not worth saying
+	CHECK(e.has_files);
+	CHECK_EQ(e.files.size(), size_t(3));
+	CHECK_EQ(e.files[0].id, std::string("1"));
+	CHECK_EQ(e.files[0].job_name, std::string("UP0001-CUSA00001_00-STARFALLRACERS0-A0107-V0100.pkg")); // short_name
+	CHECK_EQ(e.files[0].size, 21 * GB);
+	CHECK(capabilities(e).multiple && capabilities(e).zip && !capabilities(e).single_pkg);
+	// a single .pkg is a Install-able single
+	const Entry *demo = by_id(v, "1002");
+	CHECK(demo && capabilities(*demo).single_pkg && !capabilities(*demo).multiple);
+	// unknown size and date stay unknown
+	const Entry *mystery = by_id(v, "1005");
+	CHECK(mystery && mystery->size == kUnknown && mystery->added == kUnknown);
+	CHECK(mystery->files[0].size == kUnknown);
+	// not ready: busy with a percentage, and not in the library
+	const Entry *busy = by_id(v, "1004");
+	CHECK(busy && !busy->ready && busy->state == State::Busy);
+	CHECK_EQ(busy->state_text, std::string("downloading 43%"));
+	CHECK(!library_ready(*busy));
+	CHECK(library_ready(e));
+}
+
+TEST(torbox_states_follow_the_web_page) {
+	json::Value row = parse("{\"id\":7,\"name\":\"x\",\"download_state\":\"stalled (no seeds)\",\"files\":[]}");
+	Entry bad = parse_rows(Source::WebDownloads, parse("{\"data\":[{\"id\":7,\"name\":\"x\",\"download_state\":\"stalled (no seeds)\"}]}"))[0];
+	CHECK(bad.state == State::Failed && bad.state_text == "stalled (no seeds)");
+	Entry fresh = parse_rows(Source::Usenet, parse("{\"data\":[{\"id\":8}]}"))[0];
+	CHECK(fresh.state == State::Busy && fresh.state_text == "processing");
+	CHECK_EQ(fresh.name, std::string("(no name)"));
+	CHECK_EQ(fresh.key, std::string("torbox:usenet:8"));
+	Entry done = parse_rows(Source::Torrents, parse("{\"data\":[{\"id\":9,\"name\":\"y\",\"download_finished\":true,\"download_state\":\"Uploading to your cloud\"}]}"))[0];
+	CHECK(done.ready && done.state_text == "ready"); // "Uploading..." is plain too
+	// the data may be one object instead of a list
+	CHECK_EQ(parse_rows(Source::Torrents, parse("{\"data\":{\"id\":1,\"name\":\"one\"}}")).size(), size_t(1));
+	CHECK_EQ(parse_rows(Source::Torrents, parse("{\"data\":null}")).size(), size_t(0));
+	// the same id in two sources never collides
+	CHECK(parse_rows(Source::Torrents, parse("{\"data\":[{\"id\":5}]}"))[0].key != parse_rows(Source::Usenet, parse("{\"data\":[{\"id\":5}]}"))[0].key);
+	(void)row;
+}
+
+TEST(real_debrid_rows_become_entries) {
+	json::Value reply = load("rd-torrents.json");
+	std::vector<Entry> v = parse_rows(Source::RdTorrents, reply);
+	CHECK_EQ(v.size(), size_t(3));
+	CHECK_EQ(reply_total(reply), int64_t(3));
+	CHECK_EQ(v[0].key, std::string("realdebrid:rd-torrents:RDT1ABC"));
+	CHECK_EQ(v[0].size, 12 * GB);
+	CHECK_EQ(v[0].added, int64_t(1796228410000));
+	CHECK(v[0].ready && v[0].links.size() == 2);
+	CHECK(capabilities(v[0]).multiple); // two links: View files
+	CHECK(!capabilities(v[1]).multiple && capabilities(v[1]).single_pkg); // one link and a .pkg name: Install
+	CHECK(v[2].state == State::Busy && v[2].state_text == "downloading 37%" && !library_ready(v[2]));
+
+	std::vector<Entry> h = parse_rows(Source::RdHistory, load("rd-downloads.json"));
+	CHECK_EQ(h.size(), size_t(1));
+	CHECK_EQ(h[0].size, 900 * MB); // filesize, not bytes
+	CHECK_EQ(h[0].host, std::string("1fichier.com"));
+	CHECK(library_ready(h[0]) && capabilities(h[0]).single_pkg);
+	// history without a link is not ready
+	Entry nolink = parse_rows(Source::RdHistory, parse("{\"data\":[{\"id\":\"z\",\"filename\":\"a\"}]}"))[0];
+	CHECK(!library_ready(nolink));
+}
+
+TEST(premiumize_rows_become_download_groups) {
+	std::vector<Entry> c = parse_rows(Source::PmCloud, load("pm-root.json"));
+	CHECK_EQ(c.size(), size_t(5)); // 3 folders then 2 files
+	CHECK(c[0].group && c[0].size == kUnknown && c[0].target == "fAurora"); // a group has no size until its files are read
+	CHECK_EQ(c[0].added, int64_t(1764720000000)); // numeric seconds
+	CHECK(capabilities(c[0]).multiple);
+	CHECK(!c[3].group && c[3].size == 120 * MB && capabilities(c[3]).single_pkg);
+	CHECK(c[4].added == kUnknown && c[4].size == 3 * MB);
+
+	std::vector<Entry> t = parse_rows(Source::PmTransfers, load("pm-transfers.json"));
+	CHECK_EQ(t.size(), size_t(3));
+	CHECK(t[0].ready && t[0].group && t[0].target == "fAurora" && t[0].size == kUnknown); // size is never given for a transfer
+	CHECK(t[1].ready && t[1].target == "fNeon");
+	CHECK(!t[2].ready && t[2].state == State::Busy && t[2].state_text == "Processing 31%");
+	CHECK(library_ready(t[0]) && !library_ready(t[2]));
+}
+
+TEST(a_finished_premiumize_transfer_in_the_cloud_is_shown_once) {
+	std::vector<Entry> cloud = parse_rows(Source::PmCloud, load("pm-root.json"));
+	std::vector<Entry> transfers = parse_rows(Source::PmTransfers, load("pm-transfers.json"));
+	struct Groups : GroupLookup {
+		GroupInfo aurora;
+		const GroupInfo *group(const std::string &id) const override { return id == "fAurora" ? &aurora : nullptr; }
+	} groups;
+	std::vector<const Entry *> merged = merge_premiumize(cloud, transfers, groups);
+	// 5 cloud entries + tr2 (not in the cloud) + tr3 (running); tr1 is the cloud's Aurora folder
+	CHECK_EQ(merged.size(), size_t(7));
+	for (const Entry *e : merged)
+		CHECK(e->id != "tr1");
+	// the transfer is also dropped when its folder is only known as a container of a listed group
+	std::vector<Entry> extra = parse_rows(Source::PmTransfers, parse("{\"transfers\":[{\"id\":\"trX\",\"name\":\"sub\",\"status\":\"finished\",\"folder_id\":\"fAuroraDLC\"}]}"));
+	groups.aurora.container_ids = {"fAurora", "fAuroraDLC"};
+	CHECK_EQ(merge_premiumize(cloud, extra, groups).size(), size_t(5));
+	// ... and when it points at a file inside a listed group
+	groups.aurora.container_ids = {"fAurora"};
+	FileEntry f;
+	f.id = "pm1";
+	groups.aurora.files.push_back(f);
+	std::vector<Entry> byfile = parse_rows(Source::PmTransfers, parse("{\"transfers\":[{\"id\":\"trY\",\"name\":\"one\",\"status\":\"seeding\",\"file_id\":\"pm1\"}]}"));
+	CHECK_EQ(merge_premiumize(cloud, byfile, groups).size(), size_t(5));
+	// an unfinished one stays even when it points at something listed
+	std::vector<Entry> running = parse_rows(Source::PmTransfers, parse("{\"transfers\":[{\"id\":\"trZ\",\"name\":\"r\",\"status\":\"running\",\"folder_id\":\"fAurora\"}]}"));
+	CHECK_EQ(merge_premiumize(cloud, running, groups).size(), size_t(6));
+}
+
+// ---------- sorting ----------
+
+namespace {
+std::vector<Entry> sample() {
+	auto make = [](const char *id, const char *name, int64_t size, int64_t added) {
+		Entry e;
+		e.provider = Provider::TorBox;
+		e.source = Source::Torrents;
+		e.id = id;
+		e.name = name;
+		e.size = size;
+		e.added = added;
+		e.key = std::string("torbox:torrents:") + id;
+		return e;
+	};
+	return {make("1", "beta 10", 5 * GB, 1000), make("2", "Alpha", kUnknown, 3000), make("3", "beta 2", 1 * GB, kUnknown),
+	        make("4", "Gamma", 9 * GB, 2000), make("5", "alpha", kUnknown, kUnknown)};
+}
+std::string order(const std::vector<Entry> &v, Sort s) {
+	std::vector<const Entry *> p;
+	for (const Entry &e : v)
+		p.push_back(&e);
+	sort_entries(p, s);
+	std::string out;
+	for (const Entry *e : p)
+		out += e->id;
+	return out;
+}
+} // namespace
+
+TEST(every_sort_puts_unknowns_last_in_both_directions) {
+	std::vector<Entry> v = sample();
+	// names: natural, case-insensitive; ties (Alpha / alpha) fall to the key
+	CHECK_EQ(order(v, Sort::NameAsc), std::string("25314")); // Alpha, alpha, beta 2, beta 10, Gamma
+	CHECK_EQ(order(v, Sort::NameDesc), std::string("41325")); // reversed; the tie still goes by key
+	// sizes: 4 (9 GB), 1 (5 GB), 3 (1 GB), then the unknowns 2 and 5 by key
+	CHECK_EQ(order(v, Sort::SizeDesc), std::string("41325"));
+	CHECK_EQ(order(v, Sort::SizeAsc), std::string("31425")); // unknown still last
+	// dates: 2 (3000), 4 (2000), 1 (1000), then 3 and 5
+	CHECK_EQ(order(v, Sort::DateDesc), std::string("24135"));
+	CHECK_EQ(order(v, Sort::DateAsc), std::string("14235"));
+	CHECK(std::string(sort_label(Sort::SizeDesc)) == "Largest first" && std::string(sort_label(Sort::DateAsc)) == "Oldest first");
+}
+
+TEST(sorting_the_fixture_library_is_stable_and_total) {
+	std::vector<Entry> v = parse_rows(Source::Torrents, load("torbox-torrents.json"));
+	std::vector<const Entry *> p;
+	for (const Entry &e : v)
+		p.push_back(&e);
+	for (int s = 0; s < kSortCount; s++) {
+		sort_entries(p, static_cast<Sort>(s));
+		CHECK_EQ(p.size(), v.size());
+		const Entry &last = *p.back();
+		if (s == int(Sort::SizeAsc) || s == int(Sort::SizeDesc) || s == int(Sort::DateAsc) || s == int(Sort::DateDesc))
+			CHECK_EQ(last.id, std::string("1005")); // the one with no size and no date is last, whichever way
+	}
+}
+
+// ---------- search ----------
+
+TEST(search_is_case_insensitive_and_keeps_an_entry_whose_file_matched) {
+	std::vector<Entry> v = parse_rows(Source::Torrents, load("torbox-torrents.json"));
+	const Entry &starfall = *by_id(v, "1001");
+	CHECK(matches(starfall, ""));
+	CHECK(matches(starfall, "starfall"));
+	CHECK(matches(starfall, "STARFALL"));
+	CHECK(matches(starfall, "  starfall  ")); // trimmed
+	CHECK(!matches(starfall, "nothing like it"));
+	// a file name matches: the entry is kept (the name itself does not contain it)
+	CHECK(starfall.name.find("patch") == std::string::npos && starfall.name.find("PATCH") == std::string::npos);
+	CHECK(matches(starfall, "patch.pkg"));
+	CHECK(matches(starfall, "README.NFO"));
+	CHECK(matches(starfall, "update/")); // a path, with its folder
+	const Entry &demo = *by_id(v, "1002");
+	CHECK(!matches(demo, "patch.pkg"));
+	// only a query of spaces matches everything
+	CHECK(matches(demo, "   "));
+}
+
+// ---------- paging ----------
+
+namespace {
+std::string torbox_page(int from, int count) {
+	std::string s = "{\"success\":true,\"data\":[";
+	for (int i = 0; i < count; i++) {
+		if (i)
+			s += ",";
+		s += "{\"id\":" + std::to_string(from + i) + ",\"name\":\"n" + std::to_string(from + i) + "\",\"size\":1,\"download_present\":true,\"files\":[{\"id\":1,\"name\":\"f\",\"size\":1}]}";
+	}
+	return s + "]}";
+}
+} // namespace
+
+TEST(torbox_pages_by_offset_and_stops_on_a_short_page) {
+	SourceList l(Source::Torrents);
+	CHECK(l.wants(false, false) && !l.complete);
+	std::optional<Request> r = l.begin(false, false);
+	CHECK(r.has_value());
+	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=100&offset=0"));
+	CHECK(l.loading && !l.wants(false, false)); // already loading
+	CHECK(l.finish(l.version, ok(torbox_page(1, 100))));
+	CHECK(l.loaded && !l.complete && !l.loading);
+	CHECK_EQ(l.items.size(), size_t(100));
+	CHECK(!l.wants(false, false)); // loaded: only fresh or more load again
+	r = l.begin(false, true);
+	CHECK(r.has_value());
+	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=100&offset=100")); // offset = what is loaded
+	CHECK(l.finish(l.version, ok(torbox_page(101, 40))));
+	CHECK(l.complete);
+	CHECK_EQ(l.items.size(), size_t(140));
+	CHECK(!l.wants(false, true)); // nothing more
+	// fresh starts again from the first page and replaces
+	r = l.begin(true, false);
+	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=100&offset=0&fresh=1"));
+	CHECK(l.finish(l.version, ok(torbox_page(1, 3))));
+	CHECK_EQ(l.items.size(), size_t(3));
+	CHECK(l.complete);
+}
+
+TEST(a_repeated_page_is_called_out_and_a_failure_keeps_what_was_loaded) {
+	SourceList l(Source::Torrents);
+	l.begin(false, false);
+	l.finish(l.version, ok(torbox_page(1, 100)));
+	l.begin(false, true);
+	l.finish(l.version, ok(torbox_page(1, 100))); // the same ids again
+	CHECK(l.complete);
+	CHECK(l.error.find("repeated a page") != std::string::npos);
+	CHECK_EQ(l.items.size(), size_t(100));
+	// a failed page keeps the entries and is not complete
+	SourceList m(Source::Torrents);
+	m.begin(false, false);
+	m.finish(m.version, ok(torbox_page(1, 100)));
+	m.begin(false, true);
+	CHECK(m.finish(m.version, failed("The service did not answer")));
+	CHECK(!m.complete && m.error == "The service did not answer" && m.items.size() == 100 && !m.loading);
+	// and a retry of the next page works
+	CHECK(m.begin(false, true).has_value());
+}
+
+TEST(an_answer_for_an_older_load_is_dropped) {
+	SourceList l(Source::Torrents);
+	l.begin(false, false);
+	const uint32_t old = l.version;
+	l.finish(old, ok(torbox_page(1, 2)));
+	l.begin(true, false);
+	const uint32_t newer = l.version;
+	CHECK(newer != old);
+	CHECK(!l.finish(old, ok(torbox_page(50, 5)))); // late answer of the first load
+	CHECK(l.loading && l.items.size() == 2);
+	CHECK(l.finish(newer, ok(torbox_page(1, 3))));
+	CHECK_EQ(l.items.size(), size_t(3));
+}
+
+TEST(real_debrid_pages_by_number_and_total) {
+	SourceList l(Source::RdTorrents);
+	std::optional<Request> r = l.begin(false, false);
+	CHECK_EQ(r->path, std::string("rd/torrents?limit=100&page=1"));
+	// a total of 250: not done after 100
+	std::string page;
+	auto rows = [](int from, int n) {
+		std::string s = "{\"ok\":true,\"total\":250,\"data\":[";
+		for (int i = 0; i < n; i++)
+			s += std::string(i ? "," : "") + "{\"id\":\"T" + std::to_string(from + i) + "\",\"filename\":\"f\",\"status\":\"downloaded\",\"links\":[\"l\"]}";
+		return s + "]}";
+	};
+	l.finish(l.version, ok(rows(0, 100)));
+	CHECK(!l.complete && l.total == 250);
+	r = l.begin(false, true);
+	CHECK_EQ(r->path, std::string("rd/torrents?limit=100&page=2"));
+	l.finish(l.version, ok(rows(100, 100)));
+	CHECK(!l.complete);
+	r = l.begin(false, true);
+	CHECK_EQ(r->path, std::string("rd/torrents?limit=100&page=3"));
+	l.finish(l.version, ok(rows(200, 50)));
+	CHECK(l.complete && l.items.size() == 250);
+	// a total that is never reached: an empty page ends it with a warning, not silently
+	SourceList m(Source::RdHistory);
+	m.begin(false, false);
+	m.finish(m.version, ok("{\"ok\":true,\"total\":500,\"data\":[]}"));
+	CHECK(m.complete && m.error.find("ended before its reported total") != std::string::npos);
+	// without a total a short page is the end
+	SourceList n(Source::RdHistory);
+	n.begin(false, false);
+	CHECK_EQ(n.begin(false, false).has_value(), false);
+	n.finish(n.version, ok("{\"ok\":true,\"data\":[{\"id\":\"a\",\"filename\":\"x\",\"link\":\"l\"}]}"));
+	CHECK(n.complete);
+	CHECK_EQ(n.items[0].key, std::string("realdebrid:rd-history:a"));
+}
+
+TEST(premiumize_lists_load_in_one_piece) {
+	SourceList c(Source::PmCloud), t(Source::PmTransfers);
+	CHECK_EQ(c.begin(false, false)->path, std::string("pm/folder"));
+	CHECK_EQ(t.begin(false, false)->path, std::string("pm/transfers"));
+	c.finish(c.version, ok(fixture("pm-root.json")));
+	t.finish(t.version, ok(fixture("pm-transfers.json")));
+	CHECK(c.complete && t.complete);
+	CHECK_EQ(c.items.size(), size_t(5));
+	CHECK(!c.wants(false, true)); // no more pages
+}
+
+// ---------- groups ----------
+
+TEST(a_group_is_read_folder_by_folder_and_flattened) {
+	GroupCollector g("fAurora");
+	std::string id;
+	CHECK(g.next(id) && id == "fAurora");
+	CHECK(!g.next(id)); // one read at a time
+	g.accept(load("pm-folder-fAurora.json"));
+	CHECK(g.state() == GroupCollector::State::Working);
+	CHECK(g.next(id) && id == "fAuroraDLC");
+	g.accept(load("pm-folder-fAuroraDLC.json"));
+	CHECK(g.state() == GroupCollector::State::Done);
+	const GroupInfo &info = g.info();
+	CHECK_EQ(info.count, 4);
+	CHECK_EQ(info.total, 15 * GB + 2 * GB + 800 * MB + 650 * MB);
+	// sorted by path, with the provider-side folder as a prefix
+	CHECK_EQ(info.files[0].path, std::string("Aurora.Chronicles.base.pkg"));
+	CHECK_EQ(info.files[1].path, std::string("Aurora.Chronicles.update.pkg"));
+	CHECK_EQ(info.files[2].path, std::string("DLC/DLC.Pack.01.pkg"));
+	CHECK_EQ(info.files[2].job_name, std::string("DLC.Pack.01.pkg"));
+	CHECK_EQ(info.container_ids.size(), size_t(2));
+	// an empty group is done with no files and a total of zero
+	GroupCollector e("fEmpty");
+	e.next(id);
+	e.accept(load("pm-folder-fEmpty.json"));
+	CHECK(e.state() == GroupCollector::State::Done && e.info().count == 0 && e.info().total == 0);
+}
+
+TEST(a_group_with_an_unknown_file_size_has_no_total) {
+	GroupCollector g("r");
+	std::string id;
+	g.next(id);
+	g.accept(parse("{\"files\":[{\"id\":\"a\",\"name\":\"a\",\"size\":5},{\"id\":\"b\",\"name\":\"b\",\"size\":null}]}"));
+	CHECK(g.state() == GroupCollector::State::Done);
+	CHECK(g.info().total == kUnknown && g.info().count == 2);
+}
+
+TEST(a_group_stops_on_a_repeated_folder_and_on_its_limits) {
+	std::string id;
+	GroupCollector loop("a");
+	loop.next(id);
+	loop.accept(parse("{\"files\":[],\"folders\":[{\"id\":\"b\",\"name\":\"b\"}]}"));
+	loop.next(id);
+	loop.accept(parse("{\"files\":[],\"folders\":[{\"id\":\"a\",\"name\":\"a\"}]}")); // points back to the first
+	CHECK(!loop.next(id));
+	CHECK(loop.state() == GroupCollector::State::Failed);
+	CHECK(loop.error().find("repeated a file group") != std::string::npos);
+
+	GroupCollector wide("r", {2, 50000});
+	wide.next(id);
+	wide.accept(parse("{\"files\":[],\"folders\":[{\"id\":\"x\",\"name\":\"x\"},{\"id\":\"y\",\"name\":\"y\"}]}"));
+	CHECK(wide.next(id) && id == "x"); // depth first, in the provider's order
+	wide.accept(parse("{\"files\":[]}"));
+	CHECK(!wide.next(id)); // the third folder is over the limit of two
+	CHECK(wide.state() == GroupCollector::State::Failed && wide.error().find("too large") != std::string::npos);
+
+	GroupCollector many("r", {2048, 2});
+	many.next(id);
+	many.accept(parse("{\"files\":[{\"id\":\"1\",\"name\":\"1\"},{\"id\":\"2\",\"name\":\"2\"},{\"id\":\"3\",\"name\":\"3\"}]}"));
+	CHECK(many.state() == GroupCollector::State::Failed && many.error().find("too large") != std::string::npos);
+
+	GroupCollector failing("r");
+	failing.next(id);
+	failing.fail("Premiumize did not answer");
+	CHECK(failing.state() == GroupCollector::State::Failed && failing.error() == "Premiumize did not answer");
+	// a file listed twice counts once
+	GroupCollector dup("r");
+	dup.next(id);
+	dup.accept(parse("{\"files\":[{\"id\":\"d\",\"name\":\"one.bin\",\"size\":4},{\"id\":\"d\",\"name\":\"one.bin\",\"size\":4}]}"));
+	CHECK(dup.info().count == 1 && dup.info().total == 4);
+}
+
+// ---------- plans ----------
+
+TEST(download_all_keeps_a_torbox_items_folders) {
+	std::vector<Entry> v = parse_rows(Source::Torrents, load("torbox-torrents.json"));
+	const Entry &e = *by_id(v, "1001");
+	Plan p = plan_download_all(e, inventory_of(e));
+	CHECK(p.ok && p.kind == Plan::Kind::Download);
+	CHECK_EQ(p.jobs.size(), size_t(3));
+	CHECK_EQ(p.jobs[0].kind, std::string("torrents"));
+	CHECK_EQ(p.jobs[0].id, std::string("1001"));
+	CHECK_EQ(p.jobs[0].file_id, std::string("1"));
+	CHECK_EQ(p.jobs[0].subdir, e.name); // the folder the provider gave
+	CHECK_EQ(p.jobs[1].subdir, e.name + "/update");
+	CHECK_EQ(p.jobs[0].size, 21 * GB);
+	CHECK_EQ(p.size, 21 * GB + (1 * GB + 300 * MB) + 2048);
+	// a file with no folder of its own goes under the item's name
+	Entry flat = e;
+	flat.files[2].path = "readme.nfo";
+	CHECK_EQ(plan_download_all(flat, inventory_of(flat)).jobs[2].subdir, e.name);
+	// one file: no folders asked of the destination
+	Plan one = plan_download_file(e, inventory_of(e), 1);
+	CHECK(one.ok && one.jobs.size() == 1 && one.jobs[0].subdir.empty() && one.jobs[0].file_id == "2");
+	CHECK(!plan_download_file(e, inventory_of(e), 9).ok);
+	// as one ZIP
+	Plan zip = plan_zip(e);
+	CHECK(zip.ok && zip.zip && zip.jobs.size() == 1 && zip.jobs[0].file_id.empty());
+	CHECK_EQ(zip.jobs[0].name, e.name + ".zip");
+	// an unknown size is sent as zero, not as -1
+	const Entry &mystery = *by_id(v, "1005");
+	CHECK_EQ(plan_download_all(mystery, inventory_of(mystery)).jobs[0].size, int64_t(0));
+	CHECK(plan_download_all(mystery, inventory_of(mystery)).size == kUnknown);
+}
+
+TEST(install_is_only_for_pkg_files) {
+	std::vector<Entry> v = parse_rows(Source::Torrents, load("torbox-torrents.json"));
+	const Entry &e = *by_id(v, "1001");
+	Plan pkg = plan_install_file(e, inventory_of(e), 0);
+	CHECK(pkg.ok && pkg.kind == Plan::Kind::Install);
+	CHECK_EQ(pkg.install.kind, std::string("torrents"));
+	CHECK_EQ(pkg.install.id, std::string("1001"));
+	CHECK_EQ(pkg.install.file_id, std::string("1"));
+	CHECK(!plan_install_file(e, inventory_of(e), 2).ok); // readme.nfo
+	// Real-Debrid installs by link, Premiumize by file id
+	std::vector<Entry> rd = parse_rows(Source::RdTorrents, load("rd-torrents.json"));
+	Inventory info = inventory_from_rd_info(load("rd-info-RDT1ABC.json"));
+	Plan rdp = plan_install_file(rd[0], info, 0);
+	CHECK(rdp.ok && rdp.install.kind == "rd" && rdp.install.url == "https://real-debrid.com/d/AAAA1");
+	Plan link = plan_install_link(rd[1], Inventory{.links = {"https://real-debrid.com/d/BBBB1"}}, 0);
+	CHECK(link.ok && link.install.url == "https://real-debrid.com/d/BBBB1" && link.install.name == "Garden.Tales.v1.3.PS4.PKG");
+	std::vector<Entry> pm = parse_rows(Source::PmCloud, load("pm-root.json"));
+	Plan pmp = plan_install_file(pm[3], inventory_of(pm[3]), 0);
+	CHECK(pmp.ok && pmp.install.kind == "pmfile" && pmp.install.url == "pmA");
+	CHECK(!plan_install_file(pm[4], inventory_of(pm[4]), 0).ok); // Setup.Guide.pdf
+}
+
+TEST(real_debrid_downloads_pair_files_with_links_and_folders) {
+	std::vector<Entry> rd = parse_rows(Source::RdTorrents, load("rd-torrents.json"));
+	// the files are not known until the details are read
+	CHECK(!plan_download_all(rd[0], Inventory{}).ok);
+	Inventory info = inventory_from_rd_info(load("rd-info-RDT1ABC.json"));
+	CHECK(info.known && info.paired && info.files.size() == 2 && info.top == "Lunar.Outpost.Deluxe.PS5");
+	Plan p = plan_download_all(rd[0], info);
+	CHECK(p.ok && p.jobs.size() == 2);
+	CHECK_EQ(p.jobs[0].kind, std::string("rd"));
+	CHECK_EQ(p.jobs[0].url, std::string("https://real-debrid.com/d/AAAA1"));
+	CHECK_EQ(p.jobs[0].name, std::string("PPSA09999_00-LUNAROUTPOST000.pkg"));
+	CHECK_EQ(p.jobs[0].subdir, std::string("Lunar.Outpost.Deluxe.PS5")); // the paths start with the torrent's own folder: it is not added twice
+	CHECK_EQ(p.jobs[1].subdir, std::string("Lunar.Outpost.Deluxe.PS5/extras"));
+	// paths that do not start with it get it in front
+	Inventory loose = info;
+	loose.files[0].path = "disc/a.pkg";
+	loose.files[1].path = "b.pkg";
+	Plan q = plan_download_all(rd[0], loose);
+	CHECK_EQ(q.jobs[0].subdir, std::string("Lunar.Outpost.Deluxe.PS5/disc"));
+	CHECK_EQ(q.jobs[1].subdir, std::string("Lunar.Outpost.Deluxe.PS5"));
+	// a single file keeps its own directory only
+	Inventory single = inventory_from_rd_info(load("rd-info-RDT2DEF.json"));
+	CHECK_EQ(single.files[0].path, std::string("Garden.Tales.v1.3.PS4.PKG")); // the leading / is dropped
+	CHECK_EQ(plan_download_all(rd[1], single).jobs[0].subdir, std::string(""));
+	// links that could not be paired with a file: one job per link, in the torrent's folder
+	Inventory packed;
+	packed.known = true;
+	packed.paired = false;
+	packed.top = "Packed";
+	packed.links = {"l1", "l2"};
+	Plan r = plan_download_all(rd[0], packed);
+	CHECK(r.ok && r.jobs.size() == 2 && r.jobs[1].url == "l2" && r.jobs[1].subdir == "Packed" && r.jobs[1].name.empty());
+	CHECK(plan_download_link(rd[0], packed, 1).ok);
+	CHECK(!plan_download_link(rd[0], packed, 2).ok);
+	// history: one download of its link, named by the history entry
+	std::vector<Entry> h = parse_rows(Source::RdHistory, load("rd-downloads.json"));
+	Plan hp = plan_download_all(h[0], inventory_of(h[0]));
+	CHECK(hp.ok && hp.jobs.size() == 1 && hp.jobs[0].url == "https://1fichier.com/?aaaa" && hp.jobs[0].name == "Hosted.Game.Patch.pkg");
+}
+
+TEST(premiumize_download_all_needs_the_whole_file_list) {
+	std::vector<Entry> pm = parse_rows(Source::PmCloud, load("pm-root.json"));
+	Inventory loading;
+	loading.loading = true;
+	CHECK(!plan_download_all(pm[0], loading).ok);
+	Inventory failed_inv;
+	failed_inv.error = "Premiumize did not answer";
+	Plan nope = plan_download_all(pm[0], failed_inv);
+	CHECK(!nope.ok && nope.why.find("could not be loaded") != std::string::npos);
+	GroupCollector g("fAurora");
+	std::string id;
+	g.next(id);
+	g.accept(load("pm-folder-fAurora.json"));
+	g.next(id);
+	g.accept(load("pm-folder-fAuroraDLC.json"));
+	Plan p = plan_download_all(pm[0], inventory_from_group(g.info()));
+	CHECK(p.ok && p.jobs.size() == 4);
+	CHECK_EQ(p.jobs[0].kind, std::string("pmfile"));
+	CHECK_EQ(p.jobs[0].url, std::string("pm1"));
+	CHECK_EQ(p.jobs[0].subdir, pm[0].name); // the item's name, then the provider folder inside it
+	CHECK_EQ(p.jobs[2].subdir, pm[0].name + "/DLC");
+	CHECK_EQ(p.jobs[2].name, std::string("DLC.Pack.01.pkg"));
+	CHECK_EQ(p.size, g.info().total);
+	// an empty group has nothing to download
+	GroupCollector empty("fEmpty");
+	empty.next(id);
+	empty.accept(load("pm-folder-fEmpty.json"));
+	CHECK(!plan_download_all(pm[2], inventory_from_group(empty.info())).ok);
+	// a single cloud file
+	Plan one = plan_download_all(pm[3], inventory_of(pm[3]));
+	CHECK(one.ok && one.jobs.size() == 1 && one.jobs[0].url == "pmA" && one.jobs[0].subdir.empty());
+}
+
+// ---------- queuing ----------
+
+TEST(a_queue_run_checks_space_then_posts_each_download) {
+	std::vector<DownloadSpec> jobs(2);
+	jobs[0].kind = "torrents";
+	jobs[0].id = "1";
+	jobs[0].name = "a.pkg";
+	jobs[0].size = 100;
+	jobs[1].kind = "torrents";
+	jobs[1].id = "1";
+	jobs[1].name = "b.zip";
+	jobs[1].size = 50;
+	QueueRun run(jobs, "/data/dl");
+	std::optional<Request> r = run.next();
+	CHECK(r && !r->post);
+	CHECK_EQ(r->path, std::string("space?folder=%2Fdata%2Fdl&need=150&archive=50")); // archives are counted apart
+	CHECK(!run.next()); // waiting for the answer
+	run.accept(ok("{\"ok\":true,\"free\":1000,\"need\":150,\"fits\":true}"));
+	r = run.next();
+	CHECK(r && r->post && r->path == "download");
+	bool folder_sent = false;
+	for (auto &f : r->form)
+		if (f.first == "folder" && f.second == "/data/dl")
+			folder_sent = true;
+	CHECK(folder_sent);
+	run.accept(ok("{\"ok\":true,\"id\":1}"));
+	r = run.next();
+	CHECK(r.has_value());
+	run.accept(ok("{\"ok\":true,\"id\":2}"));
+	CHECK(!run.next() && run.done());
+	CHECK(run.succeeded() && run.queued() == 2);
+	CHECK_EQ(run.message(), std::string("Queued 2 downloads to /data/dl"));
+}
+
+TEST(a_queue_run_that_does_not_fit_queues_nothing) {
+	std::vector<DownloadSpec> jobs(1);
+	jobs[0].kind = "pmfile";
+	jobs[0].url = "x";
+	jobs[0].size = 5 * GB;
+	QueueRun run(jobs, "/data/dl");
+	run.next();
+	run.accept(ok("{\"ok\":true,\"free\":1073741824,\"need\":5368709120,\"fits\":false}"));
+	CHECK(!run.next() && run.done());
+	CHECK(run.queued() == 0 && run.no_space() && !run.succeeded());
+	CHECK_EQ(run.message(), std::string("Not queued. Not enough space in /data/dl: needs 5.0 GB, 1.0 GB free."));
+}
+
+TEST(a_queue_run_stops_at_the_first_download_that_does_not_fit) {
+	std::vector<DownloadSpec> jobs(3);
+	for (DownloadSpec &j : jobs) {
+		j.kind = "pmfile";
+		j.url = "x";
+	}
+	QueueRun run(jobs, "/mnt/usb0/dl"); // no sizes known: no space check, the service checks each one
+	std::optional<Request> r = run.next();
+	CHECK(r && r->path == "download");
+	run.accept(ok("{\"ok\":true,\"id\":1}"));
+	run.next();
+	Reply nospace;
+	nospace.status = 507;
+	nospace.nospace = true;
+	nospace.error = "Not enough free space (need 4.0 GB, have 1.0 GB)";
+	run.accept(nospace);
+	CHECK(!run.next() && run.done());
+	CHECK(run.queued() == 1 && run.partial() && run.no_space());
+	CHECK(run.message().find("Queued 1; the rest did not fit.") == 0);
+}
+
+TEST(a_failed_space_check_does_not_stop_the_downloads_and_other_failures_are_reported) {
+	std::vector<DownloadSpec> jobs(2);
+	jobs[0].kind = "url";
+	jobs[0].url = "a";
+	jobs[0].size = 10;
+	jobs[1].kind = "url";
+	jobs[1].url = "b";
+	QueueRun run(jobs, "/data/dl");
+	run.next();
+	run.accept(failed("The service did not answer")); // ignored
+	CHECK(run.next()->path == "download");
+	run.accept(failed("A link that no longer works"));
+	CHECK(run.next()->path == "download");
+	run.accept(ok("{\"ok\":true,\"id\":4}"));
+	CHECK(!run.next() && run.done());
+	CHECK(run.queued() == 1 && run.partial() && !run.no_space());
+	CHECK_EQ(run.message(), std::string("Queued 1 download to /data/dl (some failed: A link that no longer works)"));
+
+	QueueRun none(std::vector<DownloadSpec>(1), "/d");
+	none.next();
+	none.accept(failed("Bad link"));
+	none.next();
+	CHECK(none.done() && none.message() == "Not queued: Bad link");
+	QueueRun empty({}, "/d");
+	CHECK(!empty.next() && empty.done() && empty.message() == "Nothing was queued.");
+}
+
+TEST_MAIN()

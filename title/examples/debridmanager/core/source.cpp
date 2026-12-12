@@ -34,8 +34,31 @@ void FixedSource::tick(double dt) {
 }
 
 uint64_t FixedSource::submit(Request request) {
+	const uint64_t id = next_id_++;
+	if (responder_) {
+		if (std::optional<Answer> answer = responder_(request)) {
+			ActionResult result;
+			result.id = id;
+			result.request = request;
+			result.reply = std::move(answer->reply);
+			result.finished_ms = static_cast<int64_t>(time_ * 1000.0);
+			due_.push_back({time_ + answer->delay, std::move(result)});
+		}
+	}
 	submitted.push_back(std::move(request));
-	return next_id_++;
+	return id;
+}
+
+std::vector<ActionResult> FixedSource::take_results() {
+	std::vector<ActionResult> out;
+	for (auto it = due_.begin(); it != due_.end();) {
+		if (it->at <= time_) {
+			out.push_back(std::move(it->result));
+			it = due_.erase(it);
+		} else
+			++it;
+	}
+	return out;
 }
 
 } // namespace dm

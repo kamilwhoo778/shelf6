@@ -46,9 +46,11 @@ for v in FAKE_DAEMON_PORT FAKE_OLD_PORT FAKE_FOREIGN_PORT FAKE_SILENT_PORT; do
     [[ -n ${!v} ]] || { echo "run.sh: fake_daemon.py did not start ($v)" >&2; exit 2; }
 done
 
-# debrid-manager: the shell's pure logic joins the list: model, data sources, PNG reader, mark geometry
+# debrid-manager: the shell's pure logic joins the list: model, data sources, PNG reader, mark geometry,
+# and (Task 6) the provider library model and hub
 core_sources=("$core"/json.cpp "$core"/http.cpp "$core"/daemon.cpp "$core"/client.cpp "$core"/worker.cpp
-    "$core"/shell_model.cpp "$core"/source.cpp "$core"/pngdecode.cpp "$core"/mark_geometry.cpp)
+    "$core"/shell_model.cpp "$core"/source.cpp "$core"/pngdecode.cpp "$core"/mark_geometry.cpp
+    "$core"/library.cpp "$core"/library_hub.cpp)
 export DM_FIXTURES="$here/fixtures" DM_ART="$title/art"
 status=0
 for t in "$here"/test_*.cpp; do

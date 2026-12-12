@@ -1,0 +1,17 @@
+{
+ "ok": true,
+ "id": "fNeon",
+ "name": "Neon.Skyline.PS4.Remaster",
+ "parent_id": "",
+ "breadcrumbs": [],
+ "folders": [],
+ "files": [
+  {
+   "id": "pm6",
+   "name": "Neon.Skyline.pkg",
+   "size": 7516192768,
+   "mime_type": "application/octet-stream",
+   "created_at": 1765100000
+  }
+ ]
+}

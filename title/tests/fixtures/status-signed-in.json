@@ -1,0 +1,35 @@
+{
+ "ok": true,
+ "app": "Debrid Manager",
+ "version": "2.0.0",
+ "mode": "console",
+ "ip": "192.168.1.50",
+ "port": 8089,
+ "default_folder": "/data/debrid-manager/downloads",
+ "providers": {
+  "torbox": {
+   "title": "TorBox",
+   "logged_in": true,
+   "sign_in_available": true,
+   "key_file": "/data/debrid-manager/torbox.key",
+   "user": null,
+   "user_error": ""
+  },
+  "realdebrid": {
+   "title": "Real-Debrid",
+   "logged_in": true,
+   "sign_in_available": true,
+   "key_file": "/data/debrid-manager/real-debrid.key",
+   "user": null,
+   "user_error": ""
+  },
+  "premiumize": {
+   "title": "Premiumize",
+   "logged_in": true,
+   "sign_in_available": true,
+   "key_file": "/data/debrid-manager/premiumize.key",
+   "user": null,
+   "user_error": ""
+  }
+ }
+}

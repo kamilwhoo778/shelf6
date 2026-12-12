@@ -1,0 +1,1242 @@
+#include "library.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace dm::lib {
+
+// ---------- providers and sources ----------
+
+const char *provider_id(Provider p) {
+	switch (p) {
+	case Provider::TorBox: return "torbox";
+	case Provider::RealDebrid: return "realdebrid";
+	case Provider::Premiumize: return "premiumize";
+	}
+	return "";
+}
+
+const char *provider_title(Provider p) {
+	switch (p) {
+	case Provider::TorBox: return "TorBox";
+	case Provider::RealDebrid: return "Real-Debrid";
+	case Provider::Premiumize: return "Premiumize";
+	}
+	return "";
+}
+
+SectionId section_of(Provider p) {
+	switch (p) {
+	case Provider::TorBox: return SectionId::TorBox;
+	case Provider::RealDebrid: return SectionId::RealDebrid;
+	case Provider::Premiumize: return SectionId::Premiumize;
+	}
+	return SectionId::TorBox;
+}
+
+bool provider_of(SectionId id, Provider &out) {
+	switch (id) {
+	case SectionId::TorBox: out = Provider::TorBox; return true;
+	case SectionId::RealDebrid: out = Provider::RealDebrid; return true;
+	case SectionId::Premiumize: out = Provider::Premiumize; return true;
+	default: return false;
+	}
+}
+
+const char *source_key(Source s) {
+	switch (s) {
+	case Source::Torrents: return "torrents";
+	case Source::WebDownloads: return "webdl";
+	case Source::Usenet: return "usenet";
+	case Source::RdTorrents: return "rd-torrents";
+	case Source::RdHistory: return "rd-history";
+	case Source::PmCloud: return "pm-cloud";
+	case Source::PmTransfers: return "pm-transfers";
+	}
+	return "";
+}
+
+const char *source_label(Source s) {
+	switch (s) {
+	case Source::Torrents: return "Torrent";
+	case Source::WebDownloads: return "Web";
+	case Source::Usenet: return "Usenet";
+	case Source::RdTorrents: return "Torrent";
+	case Source::RdHistory: return "History";
+	case Source::PmCloud: return "Cloud item";
+	case Source::PmTransfers: return "Transfer";
+	}
+	return "";
+}
+
+const char *source_name(Source s) {
+	switch (s) {
+	case Source::Torrents: return "torrents";
+	case Source::WebDownloads: return "web downloads";
+	case Source::Usenet: return "usenet";
+	case Source::RdTorrents: return "torrents";
+	case Source::RdHistory: return "history";
+	case Source::PmCloud: return "cloud";
+	case Source::PmTransfers: return "transfers";
+	}
+	return "";
+}
+
+Provider source_provider(Source s) {
+	switch (s) {
+	case Source::Torrents:
+	case Source::WebDownloads:
+	case Source::Usenet: return Provider::TorBox;
+	case Source::RdTorrents:
+	case Source::RdHistory: return Provider::RealDebrid;
+	default: return Provider::Premiumize;
+	}
+}
+
+std::vector<Source> sources_of(Provider p) {
+	switch (p) {
+	case Provider::TorBox: return {Source::Torrents, Source::WebDownloads, Source::Usenet};
+	case Provider::RealDebrid: return {Source::RdTorrents, Source::RdHistory};
+	case Provider::Premiumize: return {Source::PmCloud, Source::PmTransfers};
+	}
+	return {};
+}
+
+// ---------- text ----------
+
+std::string dir_of(std::string_view path) {
+	size_t start = 0;
+	while (start < path.size() && path[start] == '/')
+		start++;
+	std::string_view n = path.substr(start);
+	const size_t i = n.rfind('/');
+	return i != std::string_view::npos && i > 0 ? std::string(n.substr(0, i)) : std::string();
+}
+
+std::string base_of(std::string_view path) {
+	const size_t i = path.rfind('/');
+	return std::string(i == std::string_view::npos ? path : path.substr(i + 1));
+}
+
+std::string lower(std::string_view text) {
+	std::string out(text);
+	for (char &c : out)
+		if (c >= 'A' && c <= 'Z')
+			c = static_cast<char>(c - 'A' + 'a');
+	return out;
+}
+
+namespace {
+
+bool ends_with_ci(std::string_view s, std::string_view suffix) {
+	if (s.size() < suffix.size())
+		return false;
+	return lower(s.substr(s.size() - suffix.size())) == suffix;
+}
+
+bool contains_ci(std::string_view text, std::string_view part) { return lower(text).find(lower(part)) != std::string::npos; }
+
+bool starts_with_ci(std::string_view s, std::string_view prefix) { return s.size() >= prefix.size() && lower(s.substr(0, prefix.size())) == prefix; }
+
+bool is_digit(char c) { return c >= '0' && c <= '9'; }
+
+std::string trim(std::string_view s) {
+	size_t a = 0, b = s.size();
+	while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\n' || s[a] == '\r'))
+		a++;
+	while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\n' || s[b - 1] == '\r'))
+		b--;
+	return std::string(s.substr(a, b - a));
+}
+
+} // namespace
+
+bool is_pkg(std::string_view name) { return ends_with_ci(name, ".pkg"); }
+
+bool is_archive(std::string_view name) {
+	// .zip, .rar, .rNN, .sNN
+	if (ends_with_ci(name, ".zip") || ends_with_ci(name, ".rar"))
+		return true;
+	if (name.size() >= 4 && name[name.size() - 4] == '.') {
+		const char c = static_cast<char>(name[name.size() - 3] | 0x20);
+		if ((c == 'r' || c == 's') && is_digit(name[name.size() - 2]) && is_digit(name[name.size() - 1]))
+			return true;
+	}
+	return false;
+}
+
+int natural_compare(std::string_view a, std::string_view b) {
+	size_t i = 0, j = 0;
+	while (i < a.size() && j < b.size()) {
+		if (is_digit(a[i]) && is_digit(b[j])) {
+			size_t ie = i, je = j;
+			while (ie < a.size() && is_digit(a[ie]))
+				ie++;
+			while (je < b.size() && is_digit(b[je]))
+				je++;
+			size_t is = i, js = j;
+			while (is + 1 < ie && a[is] == '0')
+				is++;
+			while (js + 1 < je && b[js] == '0')
+				js++;
+			const size_t la = ie - is, lb = je - js;
+			if (la != lb)
+				return la < lb ? -1 : 1;
+			const int c = a.substr(is, la).compare(b.substr(js, lb));
+			if (c != 0)
+				return c < 0 ? -1 : 1;
+			i = ie;
+			j = je;
+			continue;
+		}
+		const char x = static_cast<char>(a[i] >= 'A' && a[i] <= 'Z' ? a[i] - 'A' + 'a' : a[i]);
+		const char y = static_cast<char>(b[j] >= 'A' && b[j] <= 'Z' ? b[j] - 'A' + 'a' : b[j]);
+		if (x != y)
+			return static_cast<unsigned char>(x) < static_cast<unsigned char>(y) ? -1 : 1;
+		i++;
+		j++;
+	}
+	if (i < a.size())
+		return 1;
+	if (j < b.size())
+		return -1;
+	return 0;
+}
+
+// ---------- numbers and dates ----------
+
+int64_t number_of(const json::Value &v) {
+	double d;
+	if (v.is_number())
+		d = v.as_double();
+	else if (v.is_string()) {
+		const std::string &s = v.as_string();
+		if (s.empty())
+			return kUnknown;
+		char *end = nullptr;
+		d = std::strtod(s.c_str(), &end);
+		if (end == s.c_str() || *end != '\0')
+			return kUnknown;
+	} else
+		return kUnknown;
+	if (!std::isfinite(d) || d < 0 || d > 9.0e15)
+		return kUnknown;
+	return static_cast<int64_t>(d);
+}
+
+namespace {
+
+// Days from 1970-01-01 to a civil date (Howard Hinnant's algorithm)
+int64_t days_from_civil(int64_t y, int m, int d) {
+	y -= m <= 2;
+	const int64_t era = (y >= 0 ? y : y - 399) / 400;
+	const int64_t yoe = y - era * 400;
+	const int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+	const int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	return era * 146097 + doe - 719468;
+}
+
+void civil_from_days(int64_t z, int64_t &y, int &m, int &d) {
+	z += 719468;
+	const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+	const int64_t doe = z - era * 146097;
+	const int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	y = yoe + era * 400;
+	const int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	const int64_t mp = (5 * doy + 2) / 153;
+	d = static_cast<int>(doy - (153 * mp + 2) / 5 + 1);
+	m = static_cast<int>(mp < 10 ? mp + 3 : mp - 9);
+	y += m <= 2;
+}
+
+// Reads n digits at s[pos]; false when they are not there
+bool digits(const std::string &s, size_t &pos, int n, int &out) {
+	if (pos + static_cast<size_t>(n) > s.size())
+		return false;
+	int v = 0;
+	for (int i = 0; i < n; i++) {
+		if (!is_digit(s[pos + static_cast<size_t>(i)]))
+			return false;
+		v = v * 10 + (s[pos + static_cast<size_t>(i)] - '0');
+	}
+	pos += static_cast<size_t>(n);
+	out = v;
+	return true;
+}
+
+// ISO 8601 as the providers write it. A time without a zone is taken as UTC.
+int64_t parse_iso(const std::string &s) {
+	size_t pos = 0;
+	int y, mo, d, h = 0, mi = 0, sec = 0;
+	if (!digits(s, pos, 4, y) || pos >= s.size() || s[pos++] != '-' || !digits(s, pos, 2, mo) || pos >= s.size() || s[pos++] != '-' ||
+	    !digits(s, pos, 2, d))
+		return kUnknown;
+	int64_t frac_ms = 0;
+	int64_t offset_s = 0;
+	if (pos < s.size()) {
+		if (s[pos] != 'T' && s[pos] != ' ')
+			return kUnknown;
+		pos++;
+		if (!digits(s, pos, 2, h) || pos >= s.size() || s[pos++] != ':' || !digits(s, pos, 2, mi))
+			return kUnknown;
+		if (pos < s.size() && s[pos] == ':') {
+			pos++;
+			if (!digits(s, pos, 2, sec))
+				return kUnknown;
+			if (pos < s.size() && s[pos] == '.') {
+				pos++;
+				int n = 0;
+				int64_t v = 0;
+				while (pos < s.size() && is_digit(s[pos])) {
+					if (n < 3) {
+						v = v * 10 + (s[pos] - '0');
+						n++;
+					}
+					pos++;
+				}
+				while (n < 3) {
+					v *= 10;
+					n++;
+				}
+				frac_ms = v;
+			}
+		}
+		if (pos < s.size()) {
+			if (s[pos] == 'Z' || s[pos] == 'z')
+				pos++;
+			else if (s[pos] == '+' || s[pos] == '-') {
+				const int sign = s[pos] == '-' ? -1 : 1;
+				pos++;
+				int oh, om = 0;
+				if (!digits(s, pos, 2, oh))
+					return kUnknown;
+				if (pos < s.size() && s[pos] == ':')
+					pos++;
+				if (pos < s.size() && !digits(s, pos, 2, om))
+					return kUnknown;
+				offset_s = sign * (oh * 3600 + om * 60);
+			}
+			if (pos != s.size())
+				return kUnknown;
+		}
+	}
+	if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 24 || mi > 59 || sec > 60)
+		return kUnknown;
+	const int64_t seconds = days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + sec - offset_s;
+	const int64_t ms = seconds * 1000 + frac_ms;
+	return ms > 0 ? ms : kUnknown;
+}
+
+} // namespace
+
+int64_t instant_of(const json::Value &v) {
+	if (v.is_number()) {
+		const double d = v.as_double();
+		return std::isfinite(d) && d > 0 && d < 8.64e12 ? static_cast<int64_t>(d * 1000.0) : kUnknown;
+	}
+	if (!v.is_string() || v.as_string().empty())
+		return kUnknown;
+	const std::string &s = v.as_string();
+	bool numeric = true, dot = false;
+	for (size_t i = 0; i < s.size(); i++) {
+		if (is_digit(s[i]))
+			continue;
+		if (s[i] == '.' && !dot && i > 0 && i + 1 < s.size()) {
+			dot = true;
+			continue;
+		}
+		numeric = false;
+		break;
+	}
+	if (numeric) {
+		const double d = std::strtod(s.c_str(), nullptr);
+		return d > 0 && d < 8.64e12 ? static_cast<int64_t>(d * 1000.0) : kUnknown;
+	}
+	return parse_iso(s);
+}
+
+std::string format_date(int64_t ms, bool month_first) {
+	if (ms <= 0)
+		return std::string();
+	int64_t y;
+	int m, d;
+	civil_from_days(ms / 1000 / 86400, y, m, d);
+	char buf[24];
+	const int a = month_first ? m : d, b = month_first ? d : m;
+	std::snprintf(buf, sizeof buf, "%02d/%02d/%02d", a, b, static_cast<int>(((y % 100) + 100) % 100));
+	return buf;
+}
+
+// ---------- entries ----------
+
+namespace {
+
+std::string id_of(const json::Value &v) {
+	if (v.is_string())
+		return v.as_string();
+	if (v.is_integer())
+		return std::to_string(v.as_int());
+	if (v.is_number())
+		return v.dump();
+	return std::string();
+}
+
+std::string first_text(const json::Value &raw, const char *a, const char *b) {
+	const std::string x = raw.str(a);
+	if (!x.empty())
+		return x;
+	return raw.str(b);
+}
+
+std::string strip_slashes(std::string s) {
+	size_t i = 0;
+	while (i < s.size() && s[i] == '/')
+		i++;
+	return s.substr(i);
+}
+
+void finish_key(Entry &e) { e.key = std::string(provider_id(e.provider)) + ":" + source_key(e.source) + ":" + e.id; }
+
+Entry torbox_entry(Source source, const json::Value &raw) {
+	Entry e;
+	e.provider = Provider::TorBox;
+	e.source = source;
+	e.id = id_of(raw["id"]);
+	e.name = first_text(raw, "name", "filename");
+	if (e.name.empty())
+		e.name = "(no name)";
+	e.size = number_of(raw["size"]);
+	e.added = instant_of(raw["created_at"]);
+	e.ready = raw.flag("download_present") || raw.flag("download_finished");
+	// web: itemState
+	const std::string ds = raw.str("download_state");
+	if (e.ready) {
+		e.state = State::Ready;
+		const bool plain = starts_with_ci(ds, "completed") || starts_with_ci(ds, "cached") || starts_with_ci(ds, "uploading") ||
+		                   starts_with_ci(ds, "seeding");
+		e.state_text = !ds.empty() && !plain ? ds : "ready";
+	} else if (contains_ci(ds, "error") || contains_ci(ds, "fail") || contains_ci(ds, "stalled") || contains_ci(ds, "dead")) {
+		e.state = State::Failed;
+		e.state_text = ds;
+	} else {
+		e.state = State::Busy;
+		std::string pct;
+		if (raw["progress"].is_number())
+			pct = " " + std::to_string(static_cast<int>(std::lround(raw["progress"].as_double() * 100.0))) + "%";
+		e.state_text = (ds.empty() ? "processing" : ds) + pct;
+	}
+	e.has_files = raw["files"].is_array();
+	for (const json::Value &f : raw["files"].items()) {
+		FileEntry file;
+		file.id = id_of(f["id"]);
+		file.path = f.str("name");
+		const std::string shortn = f.str("short_name");
+		file.label = shortn.empty() ? file.path : shortn;
+		file.job_name = shortn.empty() ? base_of(file.path) : shortn;
+		file.size = number_of(f["size"]);
+		e.files.push_back(std::move(file));
+	}
+	finish_key(e);
+	return e;
+}
+
+Entry rd_torrent_entry(const json::Value &raw) {
+	Entry e;
+	e.provider = Provider::RealDebrid;
+	e.source = Source::RdTorrents;
+	e.id = id_of(raw["id"]);
+	e.name = first_text(raw, "name", "filename");
+	if (e.name.empty())
+		e.name = "(no name)";
+	e.size = number_of(raw["bytes"]);
+	e.added = instant_of(raw["added"]);
+	const std::string status = raw.str("status");
+	e.ready = status == "downloaded";
+	if (e.ready) {
+		e.state = State::Ready;
+		e.state_text = "ready";
+	} else {
+		e.state = status.find("error") != std::string::npos || status.find("virus") != std::string::npos || status.find("dead") != std::string::npos
+		              ? State::Failed
+		              : State::Busy;
+		e.state_text = status + (status == "downloading" ? " " + std::to_string(raw.integer("progress")) + "%" : "");
+	}
+	for (const json::Value &l : raw["links"].items())
+		if (l.is_string())
+			e.links.push_back(l.as_string());
+	finish_key(e);
+	return e;
+}
+
+Entry rd_history_entry(const json::Value &raw) {
+	Entry e;
+	e.provider = Provider::RealDebrid;
+	e.source = Source::RdHistory;
+	e.id = id_of(raw["id"]);
+	e.name = first_text(raw, "name", "filename");
+	if (e.name.empty())
+		e.name = "(no name)";
+	e.size = number_of(raw["filesize"]);
+	e.added = instant_of(raw["generated"]);
+	e.link = raw.str("link");
+	e.host = raw.str("host");
+	e.ready = !e.link.empty();
+	e.state = State::Ready;
+	finish_key(e);
+	return e;
+}
+
+Entry pm_cloud_entry(const json::Value &raw, bool folder) {
+	Entry e;
+	e.provider = Provider::Premiumize;
+	e.source = Source::PmCloud;
+	e.id = id_of(raw["id"]);
+	e.name = first_text(raw, "name", "filename");
+	if (e.name.empty())
+		e.name = "(no name)";
+	e.group = folder;
+	e.size = folder ? kUnknown : number_of(raw["size"]);
+	e.added = instant_of(raw["created_at"]);
+	e.target = e.id;
+	e.ready = true;
+	e.state = State::Ready;
+	e.state_text = "Ready";
+	finish_key(e);
+	return e;
+}
+
+Entry pm_transfer_entry(const json::Value &raw) {
+	Entry e;
+	e.provider = Provider::Premiumize;
+	e.source = Source::PmTransfers;
+	e.id = id_of(raw["id"]);
+	e.name = first_text(raw, "name", "filename");
+	if (e.name.empty())
+		e.name = "(no name)";
+	e.added = instant_of(raw["created_at"]);
+	const std::string status = raw.str("status");
+	const std::string file_id = id_of(raw["file_id"]), folder_id = id_of(raw["folder_id"]);
+	e.target = !file_id.empty() ? file_id : folder_id;
+	e.group = file_id.empty() && !folder_id.empty();
+	e.message = raw.str("message");
+	const bool finished = status == "finished" || status == "seeding";
+	e.ready = finished && !e.target.empty();
+	const bool bad = status == "error";
+	if (bad) {
+		e.state = State::Failed;
+		e.state_text = "Failed";
+	} else if (finished) {
+		e.state = State::Ready;
+		e.state_text = "Ready";
+	} else {
+		e.state = State::Busy;
+		std::string pct;
+		if (raw["progress"].is_number())
+			pct = " " + std::to_string(static_cast<int>(std::floor(raw["progress"].as_double() * 100.0))) + "%";
+		e.state_text = (status == "running" ? "Processing" : status.empty() ? "Queued" : status) + pct;
+	}
+	finish_key(e);
+	return e;
+}
+
+} // namespace
+
+std::vector<Entry> parse_rows(Source source, const json::Value &reply) {
+	std::vector<Entry> out;
+	switch (source) {
+	case Source::Torrents:
+	case Source::WebDownloads:
+	case Source::Usenet: {
+		const json::Value &data = reply["data"];
+		if (data.is_array()) {
+			for (const json::Value &row : data.items())
+				out.push_back(torbox_entry(source, row));
+		} else if (data.is_object())
+			out.push_back(torbox_entry(source, data));
+		break;
+	}
+	case Source::RdTorrents:
+		for (const json::Value &row : reply["data"].items())
+			out.push_back(rd_torrent_entry(row));
+		break;
+	case Source::RdHistory:
+		for (const json::Value &row : reply["data"].items())
+			out.push_back(rd_history_entry(row));
+		break;
+	case Source::PmCloud:
+		for (const json::Value &row : reply["folders"].items())
+			out.push_back(pm_cloud_entry(row, true));
+		for (const json::Value &row : reply["files"].items())
+			out.push_back(pm_cloud_entry(row, false));
+		break;
+	case Source::PmTransfers:
+		for (const json::Value &row : reply["transfers"].items())
+			out.push_back(pm_transfer_entry(row));
+		break;
+	}
+	return out;
+}
+
+int64_t reply_total(const json::Value &reply) {
+	const json::Value &t = reply["total"];
+	return t.is_number() && t.as_double() >= 0 ? t.as_int() : kUnknown;
+}
+
+bool library_ready(const Entry &e) {
+	switch (e.source) {
+	case Source::Torrents:
+	case Source::WebDownloads:
+	case Source::Usenet: return e.ready && !e.files.empty();
+	case Source::RdTorrents: return e.ready && !e.links.empty();
+	case Source::RdHistory: return !e.link.empty();
+	case Source::PmTransfers: return e.ready;
+	case Source::PmCloud: return true;
+	}
+	return false;
+}
+
+Capabilities capabilities(const Entry &e) {
+	Capabilities c;
+	switch (e.source) {
+	case Source::Torrents:
+	case Source::WebDownloads:
+	case Source::Usenet:
+		c.multiple = e.files.size() > 1;
+		c.zip = e.files.size() > 1;
+		c.single_pkg = e.files.size() == 1 && is_pkg(e.files[0].path);
+		break;
+	case Source::RdTorrents:
+		c.multiple = e.links.size() != 1;
+		c.single_pkg = e.links.size() == 1 && is_pkg(e.name);
+		break;
+	case Source::RdHistory: c.single_pkg = !e.link.empty() && is_pkg(e.name); break;
+	case Source::PmCloud:
+	case Source::PmTransfers:
+		c.multiple = e.group;
+		c.single_pkg = !e.group && is_pkg(e.name);
+		break;
+	}
+	return c;
+}
+
+// ---------- sorting and search ----------
+
+const char *sort_label(Sort s) {
+	switch (s) {
+	case Sort::NameAsc: return "Name A to Z";
+	case Sort::NameDesc: return "Name Z to A";
+	case Sort::SizeDesc: return "Largest first";
+	case Sort::SizeAsc: return "Smallest first";
+	case Sort::DateDesc: return "Newest first";
+	case Sort::DateAsc: return "Oldest first";
+	}
+	return "";
+}
+
+namespace {
+
+int compare(const Entry &a, const Entry &b, Sort sort) {
+	const bool desc = sort == Sort::NameDesc || sort == Sort::SizeDesc || sort == Sort::DateDesc;
+	int n;
+	if (sort == Sort::NameAsc || sort == Sort::NameDesc)
+		n = natural_compare(a.name, b.name);
+	else {
+		const bool size = sort == Sort::SizeAsc || sort == Sort::SizeDesc;
+		const int64_t x = size ? a.size : a.added, y = size ? b.size : b.added;
+		if (x == kUnknown || y == kUnknown) {
+			if (x == kUnknown && y != kUnknown)
+				return 1; // unknown last, in either direction
+			if (y == kUnknown && x != kUnknown)
+				return -1;
+			n = 0;
+		} else
+			n = x < y ? -1 : x > y ? 1 : 0;
+	}
+	if (desc)
+		n = -n;
+	if (n != 0)
+		return n;
+	return a.key.compare(b.key);
+}
+
+} // namespace
+
+bool before(const Entry &a, const Entry &b, Sort sort) { return compare(a, b, sort) < 0; }
+
+void sort_entries(std::vector<const Entry *> &entries, Sort sort) {
+	std::stable_sort(entries.begin(), entries.end(), [sort](const Entry *a, const Entry *b) { return before(*a, *b, sort); });
+}
+
+bool matches(const Entry &e, std::string_view query) {
+	if (query.empty())
+		return true;
+	const std::string q = lower(trim(query));
+	if (q.empty() || lower(e.name).find(q) != std::string::npos)
+		return true;
+	for (const FileEntry &f : e.files)
+		if (lower(f.path).find(q) != std::string::npos || lower(f.label).find(q) != std::string::npos)
+			return true;
+	return false;
+}
+
+// ---------- paging ----------
+
+bool SourceList::wants(bool fresh, bool more) const {
+	if (loading)
+		return false;
+	if (started && !fresh && !more)
+		return false;
+	if (more && started && complete)
+		return false;
+	return true;
+}
+
+std::optional<Request> SourceList::begin(bool fresh, bool more) {
+	if (!wants(fresh, more))
+		return std::nullopt;
+	more_ = more && started;
+	started = true;
+	next_page_ = more_ ? page + 1 : 1;
+	previous_ = more_ ? items.size() : 0;
+	loading = true;
+	error.clear();
+	version++;
+	switch (source) {
+	case Source::PmCloud: return api::pm_folder();
+	case Source::PmTransfers: return api::pm_transfers();
+	case Source::RdTorrents: return api::rd_torrents(next_page_, kPageSize);
+	case Source::RdHistory: return api::rd_downloads(next_page_, kPageSize);
+	default: return api::list(source_key(source), kPageSize, static_cast<int>(previous_), fresh);
+	}
+}
+
+bool SourceList::finish(uint32_t v, const Reply &reply) {
+	if (v != version)
+		return false;
+	loading = false;
+	if (!reply.ok) {
+		error = reply.error;
+		complete = false;
+		return true;
+	}
+	std::vector<Entry> rows = parse_rows(source, reply.json);
+	const size_t raw = rows.size();
+	std::vector<Entry> combined = more_ ? std::move(items) : std::vector<Entry>();
+	const size_t previous = combined.size();
+	// web: [...new Map(combined.map(x => [x._key, x])).values()]: the first place of a key, its last value
+	std::vector<Entry> merged;
+	std::unordered_map<std::string, size_t> at;
+	auto add = [&](Entry &&e) {
+		auto it = at.find(e.key);
+		if (it == at.end()) {
+			at.emplace(e.key, merged.size());
+			merged.push_back(std::move(e));
+		} else
+			merged[it->second] = std::move(e);
+	};
+	for (Entry &e : combined)
+		add(std::move(e));
+	for (Entry &e : rows)
+		add(std::move(e));
+	items = std::move(merged);
+	page = next_page_;
+	total = reply_total(reply.json);
+	loaded = true;
+	switch (source) {
+	case Source::PmCloud:
+	case Source::PmTransfers: complete = true; break;
+	case Source::RdTorrents:
+	case Source::RdHistory:
+		complete = total == kUnknown && raw < static_cast<size_t>(kPageSize);
+		if (total != kUnknown) {
+			complete = static_cast<int64_t>(items.size()) >= total;
+			if (raw == 0 && !complete) {
+				complete = true;
+				error = "The service ended before its reported total; coverage is incomplete. Refresh to retry.";
+			}
+		}
+		break;
+	default: complete = raw < static_cast<size_t>(kPageSize); break;
+	}
+	if (more_ && raw > 0 && items.size() == previous) {
+		complete = true;
+		error = "The service repeated a page; coverage is incomplete. Refresh to retry.";
+	}
+	return true;
+}
+
+// ---------- Premiumize groups ----------
+
+GroupCollector::GroupCollector(std::string root) : GroupCollector(std::move(root), Limits()) {}
+
+GroupCollector::GroupCollector(std::string root, Limits limits) : limits_(limits) { pending_.push_back({std::move(root), std::string()}); }
+
+namespace {
+bool contains(const std::vector<std::string> &v, const std::string &s) { return std::find(v.begin(), v.end(), s) != v.end(); }
+} // namespace
+
+bool GroupCollector::next(std::string &folder_id) {
+	if (state_ != State::Working || reading_)
+		return false;
+	if (pending_.empty()) {
+		finish();
+		return false;
+	}
+	current_ = pending_.back();
+	pending_.pop_back();
+	if (contains(seen_, current_.id)) {
+		fail("The service repeated a file group; its full contents could not be loaded.");
+		return false;
+	}
+	if (seen_.size() >= limits_.max_folders) {
+		fail("This item's file list is too large to load completely.");
+		return false;
+	}
+	seen_.push_back(current_.id);
+	reading_ = true;
+	folder_id = current_.id;
+	return true;
+}
+
+void GroupCollector::accept(const json::Value &reply) {
+	if (!reading_ || state_ != State::Working)
+		return;
+	reading_ = false;
+	for (const json::Value &f : reply["files"].items()) {
+		const std::string id = id_of(f["id"]);
+		if (contains(file_ids_, id))
+			continue;
+		if (file_ids_.size() >= limits_.max_files) {
+			fail("This item's file list is too large to load completely.");
+			return;
+		}
+		file_ids_.push_back(id);
+		FileEntry file;
+		file.id = id;
+		const std::string name = f.str("name");
+		file.path = current_.prefix + name;
+		file.label = file.path;
+		file.job_name = name;
+		file.size = number_of(f["size"]);
+		files_.push_back(std::move(file));
+	}
+	const std::vector<json::Value> &folders = reply["folders"].items();
+	for (auto it = folders.rbegin(); it != folders.rend(); ++it)
+		pending_.push_back({id_of((*it)["id"]), current_.prefix + it->str("name") + "/"});
+	if (pending_.empty())
+		finish();
+}
+
+void GroupCollector::fail(const std::string &message) {
+	state_ = State::Failed;
+	error_ = message;
+	reading_ = false;
+}
+
+void GroupCollector::finish() {
+	std::stable_sort(files_.begin(), files_.end(), [](const FileEntry &a, const FileEntry &b) {
+		const int c = natural_compare(a.path, b.path);
+		return c != 0 ? c < 0 : a.path < b.path;
+	});
+	info_.files = files_;
+	info_.count = static_cast<int>(files_.size());
+	int64_t total = 0;
+	for (const FileEntry &f : files_) {
+		if (f.size == kUnknown) {
+			total = kUnknown;
+			break;
+		}
+		total += f.size;
+	}
+	info_.total = total;
+	info_.container_ids = seen_;
+	state_ = State::Done;
+}
+
+std::vector<const Entry *> merge_premiumize(const std::vector<Entry> &cloud, const std::vector<Entry> &transfers, const GroupLookup &groups) {
+	std::unordered_set<std::string> ids;
+	for (const Entry &c : cloud) {
+		ids.insert(c.id);
+		if (const GroupInfo *g = c.group ? groups.group(c.id) : nullptr) {
+			for (const FileEntry &f : g->files)
+				ids.insert(f.id);
+			for (const std::string &id : g->container_ids)
+				ids.insert(id);
+		}
+	}
+	std::vector<const Entry *> out;
+	for (const Entry &c : cloud)
+		out.push_back(&c);
+	for (const Entry &t : transfers) {
+		// the transfer's result is listed already, and it finished: it would only repeat that entry
+		if (t.ready && ids.count(t.target))
+			continue;
+		out.push_back(&t);
+	}
+	return out;
+}
+
+// ---------- inventories ----------
+
+Inventory inventory_of(const Entry &e) {
+	Inventory inv;
+	switch (e.source) {
+	case Source::Torrents:
+	case Source::WebDownloads:
+	case Source::Usenet:
+		inv.known = e.has_files;
+		inv.files = e.files;
+		inv.total = e.size;
+		break;
+	case Source::RdHistory: {
+		FileEntry f;
+		f.id = e.id;
+		f.path = e.name;
+		f.label = e.name;
+		f.job_name = e.name;
+		f.size = e.size;
+		f.link = e.link;
+		inv.known = true;
+		inv.files.push_back(std::move(f));
+		inv.total = e.size;
+		break;
+	}
+	case Source::PmCloud:
+	case Source::PmTransfers:
+		if (!e.group) {
+			FileEntry f;
+			f.id = e.target;
+			f.path = e.name;
+			f.label = e.name;
+			f.job_name = e.name;
+			f.size = e.size;
+			inv.known = true;
+			inv.files.push_back(std::move(f));
+			inv.total = e.size;
+		}
+		break;
+	default: break;
+	}
+	return inv;
+}
+
+Inventory inventory_from_rd_info(const json::Value &reply) {
+	Inventory inv;
+	inv.known = true;
+	inv.top = reply.str("filename");
+	inv.paired = reply.flag("paired");
+	inv.total = number_of(reply["bytes"]);
+	for (const json::Value &f : reply["files"].items()) {
+		FileEntry file;
+		file.id = id_of(f["id"]);
+		file.path = strip_slashes(f.str("path"));
+		file.label = file.path;
+		file.job_name = base_of(file.path);
+		file.size = number_of(f["bytes"]);
+		file.link = f.str("link");
+		inv.files.push_back(std::move(file));
+	}
+	for (const json::Value &l : reply["links"].items())
+		if (l.is_string())
+			inv.links.push_back(l.as_string());
+	return inv;
+}
+
+Inventory inventory_from_group(const GroupInfo &info) {
+	Inventory inv;
+	inv.known = true;
+	inv.files = info.files;
+	inv.total = info.total;
+	return inv;
+}
+
+// ---------- plans ----------
+
+namespace {
+
+int64_t sum_sizes(const std::vector<FileEntry> &files) {
+	int64_t total = 0;
+	for (const FileEntry &f : files) {
+		if (f.size == kUnknown)
+			return kUnknown;
+		total += f.size;
+	}
+	return total;
+}
+
+Plan refused(const Entry &e, const std::string &why) {
+	Plan p;
+	p.title = e.name;
+	p.why = why;
+	return p;
+}
+
+std::string join_dir(const std::string &a, const std::string &b) {
+	if (a.empty())
+		return b;
+	return b.empty() ? a : a + "/" + b;
+}
+
+// the download for one file: web fileJob, rdJobs, pmFileJob
+DownloadSpec file_spec(const Entry &e, const FileEntry &f, const std::string &subdir) {
+	DownloadSpec s;
+	s.subdir = subdir;
+	s.size = f.size > 0 ? f.size : 0;
+	switch (e.provider) {
+	case Provider::TorBox:
+		s.kind = source_key(e.source);
+		s.id = e.id;
+		s.file_id = f.id;
+		s.name = f.job_name;
+		break;
+	case Provider::RealDebrid:
+		s.kind = "rd";
+		s.url = f.link;
+		s.name = e.source == Source::RdHistory ? e.name : f.job_name;
+		break;
+	case Provider::Premiumize:
+		s.kind = "pmfile";
+		s.url = f.id;
+		s.name = f.job_name;
+		break;
+	}
+	return s;
+}
+
+} // namespace
+
+Plan plan_download_all(const Entry &e, const Inventory &inv) {
+	if (inv.loading)
+		return refused(e, "The files of this item are still loading.");
+	if (!inv.error.empty())
+		return refused(e, "The files of this item could not be loaded: " + inv.error);
+	if (!inv.known)
+		return refused(e, "The files of this item have not loaded yet.");
+	Plan p;
+	p.title = e.name;
+	if (e.provider == Provider::RealDebrid && e.source == Source::RdTorrents) {
+		const std::string top = inv.top.empty() ? "download" : inv.top;
+		if (!inv.paired) {
+			for (const std::string &link : inv.links) {
+				DownloadSpec s;
+				s.kind = "rd";
+				s.url = link;
+				s.subdir = top;
+				p.jobs.push_back(std::move(s));
+			}
+			p.size = e.size;
+		} else {
+			bool in_top = true;
+			for (const FileEntry &f : inv.files)
+				if (f.path.compare(0, top.size() + 1, top + "/") != 0)
+					in_top = false;
+			for (const FileEntry &f : inv.files) {
+				if (f.link.empty())
+					continue;
+				const std::string d = dir_of(f.path);
+				const std::string subdir = in_top || inv.files.size() == 1 ? d : join_dir(top, d);
+				p.jobs.push_back(file_spec(e, f, subdir));
+			}
+			p.size = sum_sizes(inv.files);
+		}
+	} else if (e.provider == Provider::TorBox) {
+		for (const FileEntry &f : inv.files) {
+			const std::string d = dir_of(f.path);
+			p.jobs.push_back(file_spec(e, f, d.empty() ? e.name : d));
+		}
+		p.size = sum_sizes(inv.files);
+	} else if (e.provider == Provider::Premiumize && e.group) {
+		for (const FileEntry &f : inv.files)
+			p.jobs.push_back(file_spec(e, f, join_dir(e.name, dir_of(f.path))));
+		p.size = sum_sizes(inv.files);
+	} else {
+		for (const FileEntry &f : inv.files)
+			p.jobs.push_back(file_spec(e, f, std::string()));
+		p.size = sum_sizes(inv.files);
+	}
+	p.files = static_cast<int>(p.jobs.size());
+	if (p.jobs.empty())
+		return refused(e, "This item has no files.");
+	p.ok = true;
+	return p;
+}
+
+Plan plan_download_file(const Entry &e, const Inventory &inv, size_t index) {
+	if (index >= inv.files.size())
+		return refused(e, "That file is not in the list.");
+	const FileEntry &f = inv.files[index];
+	if (e.provider == Provider::RealDebrid && f.link.empty())
+		return refused(e, "Real-Debrid has no link for this file.");
+	Plan p;
+	p.title = f.job_name.empty() ? e.name : f.job_name;
+	p.jobs.push_back(file_spec(e, f, std::string()));
+	p.files = 1;
+	p.size = f.size;
+	p.ok = true;
+	return p;
+}
+
+Plan plan_download_link(const Entry &e, const Inventory &inv, size_t index) {
+	if (index >= inv.links.size())
+		return refused(e, "That link is not in the list.");
+	Plan p;
+	p.title = "Link " + std::to_string(index + 1) + " of " + e.name;
+	DownloadSpec s;
+	s.kind = "rd";
+	s.url = inv.links[index];
+	p.jobs.push_back(std::move(s));
+	p.files = 1;
+	p.ok = true;
+	return p;
+}
+
+Plan plan_zip(const Entry &e) {
+	if (e.provider != Provider::TorBox)
+		return refused(e, "Only TorBox can pack an item into one ZIP.");
+	Plan p;
+	p.title = e.name + ".zip";
+	p.zip = true;
+	DownloadSpec s;
+	s.kind = source_key(e.source);
+	s.id = e.id;
+	s.name = (e.name.empty() ? std::string("download") : e.name) + ".zip";
+	s.size = e.size > 0 ? e.size : 0;
+	p.jobs.push_back(std::move(s));
+	p.files = 1;
+	p.size = e.size;
+	p.ok = true;
+	return p;
+}
+
+namespace {
+
+Plan install_plan(const Entry &e, InstallSpec spec, const std::string &name, int64_t size) {
+	Plan p;
+	p.kind = Plan::Kind::Install;
+	p.title = name;
+	spec.name = name;
+	p.install = std::move(spec);
+	p.files = 1;
+	p.size = size;
+	if (!is_pkg(name)) {
+		p.why = "Only .pkg files can be installed.";
+		return p;
+	}
+	p.ok = true;
+	return p;
+}
+
+} // namespace
+
+Plan plan_install_file(const Entry &e, const Inventory &inv, size_t index) {
+	if (index >= inv.files.size())
+		return refused(e, "That file is not in the list.");
+	const FileEntry &f = inv.files[index];
+	InstallSpec s;
+	switch (e.provider) {
+	case Provider::TorBox:
+		s.kind = source_key(e.source);
+		s.id = e.id;
+		s.file_id = f.id;
+		break;
+	case Provider::RealDebrid:
+		if (f.link.empty())
+			return refused(e, "Real-Debrid has no link for this file.");
+		s.kind = "rd";
+		s.url = f.link;
+		break;
+	case Provider::Premiumize:
+		s.kind = "pmfile";
+		s.url = f.id;
+		break;
+	}
+	Plan p = install_plan(e, std::move(s), e.source == Source::RdHistory ? e.name : f.job_name, f.size);
+	// the .pkg test is on the file's path, as in the web page (a TorBox short name may not end in .pkg)
+	if (!p.ok && is_pkg(f.path)) {
+		p.ok = true;
+		p.why.clear();
+	}
+	return p;
+}
+
+Plan plan_install_link(const Entry &e, const Inventory &inv, size_t index) {
+	if (index >= inv.links.size())
+		return refused(e, "That link is not in the list.");
+	InstallSpec s;
+	s.kind = "rd";
+	s.url = inv.links[index];
+	return install_plan(e, std::move(s), e.name, e.size);
+}
+
+// ---------- queuing ----------
+
+QueueRun::QueueRun(std::vector<DownloadSpec> jobs, std::string folder) : jobs_(std::move(jobs)), folder_(std::move(folder)) {
+	for (DownloadSpec &j : jobs_) {
+		j.folder = folder_;
+		need_ += j.size;
+		if (is_archive(j.name.empty() ? j.url : j.name))
+			archive_ += j.size;
+	}
+}
+
+std::optional<Request> QueueRun::next() {
+	if (phase_ == Phase::Space) {
+		if (need_ > 0) {
+			waiting_for_ = Phase::Space;
+			phase_ = Phase::Wait;
+			return api::space(folder_, need_, archive_);
+		}
+		phase_ = Phase::Post;
+	}
+	if (phase_ == Phase::Post) {
+		if (!why_.empty() || at_ >= jobs_.size()) {
+			phase_ = Phase::Done;
+			return std::nullopt;
+		}
+		waiting_for_ = Phase::Post;
+		phase_ = Phase::Wait;
+		return api::download(jobs_[at_]);
+	}
+	return std::nullopt;
+}
+
+void QueueRun::accept(const Reply &reply) {
+	if (phase_ != Phase::Wait)
+		return;
+	if (waiting_for_ == Phase::Space) {
+		// an answer that says it will not fit stops the run; a failed check does not (the service checks each download again)
+		if (reply.ok && !reply.json["fits"].as_bool(true))
+			why_ = "Not enough space in " + folder_ + ": needs " + format_bytes(reply.json.integer("need")) + ", " +
+			       format_bytes(reply.json.integer("free")) + " free.";
+		phase_ = why_.empty() ? Phase::Post : Phase::Done;
+		return;
+	}
+	if (reply.ok)
+		queued_++;
+	else if (reply.nospace) {
+		why_ = "In " + folder_ + ": " + reply.error + ".";
+		phase_ = Phase::Done;
+		return;
+	} else
+		last_ = reply.error;
+	at_++;
+	phase_ = Phase::Post;
+}
+
+std::string QueueRun::message() const {
+	if (!why_.empty())
+		return queued_ > 0 ? "Queued " + std::to_string(queued_) + "; the rest did not fit. " + why_ : "Not queued. " + why_;
+	if (queued_ > 0) {
+		std::string m = "Queued " + std::to_string(queued_) + (queued_ == 1 ? " download" : " downloads") + " to " + folder_;
+		if (!last_.empty())
+			m += " (some failed: " + last_ + ")";
+		return m;
+	}
+	return last_.empty() ? "Nothing was queued." : "Not queued: " + last_;
+}
+
+} // namespace dm::lib

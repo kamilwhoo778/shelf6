@@ -1,0 +1,30 @@
+{
+ "ok": true,
+ "id": "fAurora",
+ "name": "Aurora.Chronicles.PS4.Collection",
+ "parent_id": "",
+ "breadcrumbs": [],
+ "folders": [
+  {
+   "id": "fAuroraDLC",
+   "name": "DLC",
+   "created_at": 1764720000
+  }
+ ],
+ "files": [
+  {
+   "id": "pm1",
+   "name": "Aurora.Chronicles.base.pkg",
+   "size": 16106127360,
+   "mime_type": "application/octet-stream",
+   "created_at": 1764720000
+  },
+  {
+   "id": "pm2",
+   "name": "Aurora.Chronicles.update.pkg",
+   "size": 2147483648,
+   "mime_type": "application/octet-stream",
+   "created_at": 1764720000
+  }
+ ]
+}

@@ -1,0 +1,19 @@
+{
+ "ok": true,
+ "id": "RDT2DEF",
+ "filename": "Garden.Tales.v1.3.PS4.PKG",
+ "status": "downloaded",
+ "hash": "h2",
+ "bytes": 4294967296,
+ "progress": 100,
+ "paired": true,
+ "files": [
+  {
+   "id": 1,
+   "bytes": 4294967296,
+   "path": "/Garden.Tales.v1.3.PS4.PKG",
+   "link": "https://real-debrid.com/d/BBBB1"
+  }
+ ],
+ "links": []
+}

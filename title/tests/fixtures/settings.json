@@ -1,0 +1,11 @@
+{
+ "ok": true,
+ "folder": "/data/debrid-manager/downloads",
+ "unpack": true,
+ "delete_archives": false,
+ "auto_remove_completed": false,
+ "parallel": 2,
+ "connections": 4,
+ "date_order": 0,
+ "free": 442381631488
+}

@@ -1,0 +1,16 @@
+{
+ "ok": true,
+ "data": [
+  {
+   "id": "RDD1",
+   "filename": "Hosted.Game.Patch.pkg",
+   "mimeType": "application/octet-stream",
+   "filesize": 943718400,
+   "host": "1fichier.com",
+   "link": "https://1fichier.com/?aaaa",
+   "download": "https://dl.example/aaaa",
+   "generated": "2026-12-09T20:00:00.000Z"
+  }
+ ],
+ "total": 1
+}
