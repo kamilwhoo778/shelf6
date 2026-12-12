@@ -4,6 +4,9 @@
 #include "listener.hpp"
 #include "version.hpp"
 
+#include <chrono>
+#include <thread>
+
 using namespace dm;
 
 static int env_port(const char *name) {
@@ -195,6 +198,35 @@ TEST(http_a_closed_peer_does_not_kill_the_process) {
 	HttpResponse r = post_form(dropper.port(), "/api/echo", {{"data", big}}, 2000);
 	CHECK(!r.ok()); // reaching this line means no SIGPIPE ended the test
 	CHECK(!r.error.empty());
+}
+
+TEST(http_a_request_in_flight_ends_at_once_when_the_title_closes) {
+	HttpResponse r;
+	auto t0 = std::chrono::steady_clock::now();
+	std::thread caller([&] { r = get(fake(), "/slow", 10000); });   // the fake service holds it for 2 s
+	std::this_thread::sleep_for(std::chrono::milliseconds(250));
+	abort_requests(true);
+	caller.join();
+	const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+	CHECK(took < 1000);
+	CHECK_EQ(r.error, std::string("The app is closing"));
+	CHECK_EQ(r.status, 0);
+	// while it is set nothing starts either, and a connect is not waited for
+	HttpResponse again = get(fake(), "/length");
+	CHECK(!again.ok());
+	abort_requests(false);
+	CHECK(get(fake(), "/length").ok());
+}
+
+TEST(http_an_answer_over_the_limit_says_so) {
+	HttpOptions small;
+	small.max_body = 1000;
+	HttpResponse r = http_request(fake(), "GET", "/big?n=100000", std::string(), small);
+	CHECK(!r.ok());
+	CHECK(r.too_large);
+	HttpResponse fine = http_request(fake(), "GET", "/length", std::string(), small);
+	CHECK(fine.ok());
+	CHECK(!fine.too_large);
 }
 
 TEST_MAIN()

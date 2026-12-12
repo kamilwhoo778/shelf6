@@ -492,6 +492,11 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 	toasts_.update(dt);
 	// debrid-manager: Task 7. A transfer that finished, failed or needs something: one toast per change of state (never
 	// for what was already so when the title started)
+	if (snapshot_->service_epoch != service_epoch_) {
+		// The service restarted: its job numbers start again, so "Ready to install" must not go by the old ones
+		service_epoch_ = snapshot_->service_epoch;
+		ready_ = inst::ReadyWatcher();
+	}
 	for (const Event &event : monitor_.observe(*snapshot_)) {
 		toasts_.push(event.text, event.kind, event.lifetime);
 		// debrid-manager: Task 10b. A download finished: look at what it holds for a few seconds, and say "Ready to install" once

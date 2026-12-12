@@ -125,6 +125,55 @@ TEST(png_refuses_what_it_cannot_read) {
 	CHECK(err.find("interlaced") != std::string::npos);
 }
 
+// A PNG with only a header and an end: enough to be read until the size check
+static std::vector<uint8_t> header_only_png(uint32_t width, uint32_t height) {
+	std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+	auto be32 = [&](uint32_t v) {
+		for (int shift = 24; shift >= 0; shift -= 8)
+			png.push_back(static_cast<uint8_t>(v >> shift));
+	};
+	be32(13);
+	for (char c : std::string("IHDR"))
+		png.push_back(static_cast<uint8_t>(c));
+	be32(width);
+	be32(height);
+	for (uint8_t b : {8, 6, 0, 0, 0})
+		png.push_back(b);
+	be32(0);   // the checksum is not read
+	be32(0);
+	for (char c : std::string("IEND"))
+		png.push_back(static_cast<uint8_t>(c));
+	be32(0);
+	return png;
+}
+
+TEST(png_refuses_a_picture_above_the_limit_before_it_allocates_anything) {
+	Image im;
+	std::string err;
+	// 16384 x 16384 is the most the decoder knows; art is limited to 4096 and icons to 1024 by the Install section
+	std::vector<uint8_t> big = header_only_png(8000, 8000);
+	CHECK(!decode_png(big.data(), big.size(), im, &err, 4096));
+	CHECK(err.find("too large") != std::string::npos);
+	CHECK(im.rgba.empty());
+	std::vector<uint8_t> wide = header_only_png(4097, 10);
+	CHECK(!decode_png(wide.data(), wide.size(), im, &err, 4096));
+	CHECK(err.find("too large") != std::string::npos);
+	std::vector<uint8_t> icon = header_only_png(1025, 1025);
+	CHECK(!decode_png(icon.data(), icon.size(), im, &err, 1024));
+	CHECK(err.find("too large") != std::string::npos);
+	// within the limit it goes on to the pixel data (which this file does not have)
+	std::vector<uint8_t> ok_size = header_only_png(4096, 4096);
+	CHECK(!decode_png(ok_size.data(), ok_size.size(), im, &err, 4096));
+	CHECK(err.find("too large") == std::string::npos);
+	// the default is what it always was: up to 16384, and 16385 is not supported
+	std::vector<uint8_t> huge = header_only_png(16385, 10);
+	CHECK(!decode_png(huge.data(), huge.size(), im, &err));
+	CHECK(err.find("not supported") != std::string::npos);
+	// the real pictures still decode with the limits the cache uses
+	std::vector<uint8_t> data = read_file(fixture("pattern-rgb.png"));
+	CHECK(decode_png(data.data(), data.size(), im, &err, 1024));
+}
+
 TEST(inflate_blocks) {
 	std::vector<uint8_t> out;
 	// stored

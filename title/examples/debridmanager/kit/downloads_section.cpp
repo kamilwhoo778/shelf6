@@ -368,6 +368,7 @@ private:
 
 	// the confirmation
 	bool confirm_open_ = false;
+	uint32_t service_epoch_ = 0;       // the service's start the dialogs' job keys belong to
 	Presence confirm_amount_;
 	std::string confirm_key_;
 	dl::Action confirm_action_;
@@ -563,6 +564,14 @@ void DownloadsSection::update(const SectionFrame &f) {
 		}
 	}
 
+	// A restart of the service numbers its jobs from 1 again: a dialog about "job:3" would be about another job now, and a
+	// "yes" would reach it. Every dialog that holds a job's key closes.
+	if (context_.downloads.service_epoch() != service_epoch_) {
+		service_epoch_ = context_.downloads.service_epoch();
+		menu_open_ = confirm_open_ = false;
+		if (pass_open_)
+			close_password();
+	}
 	// the dialogs follow their item; one that disappeared closes
 	if (menu_open_ && !find(menu_key_))
 		menu_open_ = false;
@@ -951,7 +960,7 @@ void DownloadsSection::input_password(const SectionFrame &f) {
 float DownloadsSection::draw_chip(DrawList &list, float x, float cy, const std::string &text, Color fg) const {
 	const hui::ui::FontRef &font = context_.fonts.semibold;
 	const float w = font.measure(text, 24.0f) + 30.0f;
-	list.rounded_rect({x, cy - 18.0f, w, 36.0f}, 18.0f, fg.with_alpha(0.16f));
+	chip_fill(list, {x, cy - 18.0f, w, 36.0f}, 18.0f, fg);
 	hui::ui::text(list, font, text, x + w / 2.0f, baseline(cy, 24.0f), 24.0f, fg, Align::center);
 	return w;
 }

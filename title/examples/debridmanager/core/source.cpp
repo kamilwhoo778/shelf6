@@ -11,6 +11,14 @@ TransportFactory loopback_factory() {
 } // namespace
 
 WorkerSource::WorkerSource() : worker_(net_, clock_, SupervisorConfig(), loopback_factory()) {
+	// The title-presence beat: a plain GET /api/health with the title's header, from a thread of its own (http_request sends it)
+	worker_.set_heartbeat([](int port) {
+		HttpOptions options;
+		options.connect_timeout_ms = 300;
+		options.total_timeout_ms = 1500;
+		options.max_body = 64 * 1024;
+		http_request(port, "GET", "/api/health", std::string(), options);
+	});
 	worker_.start();
 }
 

@@ -28,22 +28,84 @@ Worker::~Worker() { stop(); }
 void Worker::start() {
 	if (thread_.joinable())
 		return;
+	abort_requests(false);
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
 		stop_ = false;
 	}
+	{
+		std::lock_guard<std::mutex> lock(beat_mutex_);
+		beat_stop_ = false;
+	}
 	thread_ = std::thread([this] { loop(); });
+	if (heartbeat_)
+		beat_thread_ = std::thread([this] { beat_loop(); });
 }
 
+// Closing the title must not wait for a request in flight (20 s for a provider, 5 minutes for a service update): they
+// are all ended at once, and the thread finds the error and the stop flag within a few tens of milliseconds.
 void Worker::stop() {
-	if (!thread_.joinable())
+	if (!thread_.joinable() && !beat_thread_.joinable())
 		return;
+	abort_requests(true);
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
 		stop_ = true;
 	}
 	wake_.notify_all();
-	thread_.join();
+	{
+		std::lock_guard<std::mutex> lock(beat_mutex_);
+		beat_stop_ = true;
+	}
+	beat_wake_.notify_all();
+	if (thread_.joinable())
+		thread_.join();
+	if (beat_thread_.joinable())
+		beat_thread_.join();
+	abort_requests(false);   // what the program does after this (a new worker, a probe) is not cut short
+}
+
+void Worker::beat_loop() {
+	while (true) {
+		const int port = beat_port_.load();
+		if (port > 0 && heartbeat_)
+			heartbeat_(port);
+		std::unique_lock<std::mutex> lock(beat_mutex_);
+		if (beat_stop_)
+			return;
+		beat_wake_.wait_for(lock, std::chrono::milliseconds(intervals_.heartbeat_ms), [this] { return beat_stop_; });
+		if (beat_stop_)
+			return;
+	}
+}
+
+void Worker::service_restarting() {
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		hold_start_ = true;
+	}
+	wake_.notify_all();
+}
+
+// A restart of the service starts its job numbers again at 1: say so once, and let go of what was read before it
+void Worker::note_boot(const DaemonStatus &status) {
+	if (status.state != DaemonState::Connected)
+		return;
+	const std::string boot = !status.health.boot_id.empty() ? status.health.boot_id : "pid:" + std::to_string(status.health.pid);
+	if (boot == boot_)
+		return;
+	const bool restarted = !boot_.empty();
+	boot_ = boot;
+	if (!restarted)
+		return;
+	work_.service_epoch++;
+	work_.jobs = Fetched();
+	work_.streams = Fetched();
+	work_.installs = Fetched();
+	work_.installs_answers = 0;
+	work_.summary = JobsSummary();
+	next_jobs_ = next_status_ = next_space_ = next_installs_ = 0;
+	dirty_ = true;
 }
 
 std::shared_ptr<const Snapshot> Worker::snapshot() const {
@@ -335,7 +397,15 @@ int Worker::step() {
 		do_retry = retry_;
 		refresh_ = retry_ = false;
 	}
+	bool do_hold;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		do_hold = hold_start_;
+		hold_start_ = false;
+	}
 	int64_t now = clock_.now_ms();
+	if (do_hold)
+		supervisor_.hold_start();
 	if (do_retry)
 		supervisor_.retry();
 	if (do_refresh) {
@@ -356,6 +426,8 @@ int Worker::step() {
 		if (supervisor_.transitional())
 			next_tick_ = now;
 		const DaemonStatus &after = work_.daemon;
+		note_boot(after);
+		beat_port_.store(after.state == DaemonState::Connected ? after.port : 0);
 		if (before.state != after.state || before.port != after.port || before.reason != after.reason ||
 		    before.warning != after.warning || before.health.version != after.health.version ||
 		    before.health.title_seen_ms_ago != after.health.title_seen_ms_ago || before.health.uptime_s != after.health.uptime_s ||

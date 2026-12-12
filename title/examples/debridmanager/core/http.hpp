@@ -20,6 +20,7 @@ struct HttpResponse {
 	std::string body;
 	std::string error;     // plain language; empty when an answer came in (whatever its status)
 	bool connected = false; // the connection was made (an answer may still have failed)
+	bool too_large = false; // the answer is bigger than the options allow (it was not read)
 	bool ok() const { return error.empty() && status >= 200 && status < 300; }
 };
 
@@ -44,6 +45,12 @@ HttpResponse http_request(int port, const std::string &method, const std::string
 
 HttpResponse get(int port, const std::string &path, int total_ms = kDefaultTotalMs);
 HttpResponse post_form(int port, const std::string &path, const FormFields &form, int total_ms = kDefaultTotalMs);
+
+// The title is closing: every request in flight (and every one that starts) ends within a few tens of milliseconds with the
+// error "The app is closing", instead of waiting out its timeout (20 s for a provider, 5 minutes for a service update).
+// Process wide; Worker::start() clears it, Worker::stop() sets it.
+void abort_requests(bool on);
+bool requests_aborted();
 
 // Sends the request's bytes the way a socket does it: used by the ELF loader's client too.
 // Waits for the socket to become writable; false on timeout or a closed connection. deadline_ms: steady-clock milliseconds.

@@ -86,18 +86,30 @@ void ImageCache::fetch(const std::string &key, Entry &entry) {
 					return;
 				}
 				e.state = Entry::St::Absent;
-			} else {
+			} else if (result.reply.too_large) {
+				// pic0 and pic1 of a 4K title are often over 16 MiB: asking again would only read the file again
+				if (art && attempt == 0) {
+					e.attempt = 1;
+					fetch(key, e);   // the other picture may be smaller
+					return;
+				}
+				e.state = Entry::St::Absent;
+			} else if (result.reply.unreachable) {
 				e.state = Entry::St::Failed;
-				e.retry_in = 20.0f;
+				e.retry_in = kRetryUnreachableS;
+			} else {
+				e.state = Entry::St::Failed;   // the service answered with an error: not every few seconds
+				e.retry_in = kRetryRefusedS;
 			}
 			return;
 		}
 		e.state = Entry::St::Decoding;
 		const int max_w = art ? kArtMaxWidth : kIconMax, max_h = art ? kArtMaxHeight : kIconMax;
-		e.decode = std::async(std::launch::async, [body = result.reply.body, max_w, max_h]() {
+		const int max_decode = art ? kArtMaxDecode : kIconMaxDecode;
+		e.decode = std::async(std::launch::async, [body = result.reply.body, max_w, max_h, max_decode]() {
 			Decoded d;
 			Image image;
-			if (decode_png(reinterpret_cast<const uint8_t *>(body.data()), body.size(), image)) {
+			if (decode_png(reinterpret_cast<const uint8_t *>(body.data()), body.size(), image, nullptr, max_decode)) {
 				d.image = downscale_box(image, max_w, max_h);
 				d.ok = true;
 			}

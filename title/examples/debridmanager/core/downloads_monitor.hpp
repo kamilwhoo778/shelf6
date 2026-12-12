@@ -22,6 +22,9 @@ public:
 	// 0 until an answer has been read; grows with each new one: a screen restarts its "seconds since the last
 	// answer" clock on a change
 	uint64_t revision() const { return revision_; }
+	// The number of restarts of the service this monitor has gone through (Snapshot::service_epoch): job numbers start again at 1
+	// after one, so everything kept by job number was forgotten, and a screen that holds a job's key (a confirmation) must let go
+	uint32_t service_epoch() const { return epoch_; }
 
 private:
 	std::vector<dl::Item> items_;
@@ -29,6 +32,7 @@ private:
 	TransitionWatcher watcher_;
 	int64_t seen_jobs_ = 0, seen_streams_ = 0;
 	uint64_t revision_ = 0;
+	uint32_t epoch_ = 0;
 };
 
 } // namespace dm

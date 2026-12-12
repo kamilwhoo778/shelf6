@@ -442,6 +442,29 @@ TEST(a_job_that_finishes_is_announced_once) {
 	CHECK(m.observe(snap_of({job_json(1, "done", "Game.pkg", 1000, 1000, 0)}, 4000)).empty());   // the same answer: no repeat
 }
 
+TEST(a_restart_of_the_service_forgets_what_was_kept_by_job_number) {
+	DownloadsMonitor m;
+	m.observe(snap_of({job_json(1, "downloading", "Old.pkg", 1000, 500, 100)}, 1000));
+	m.observe(snap_of({job_json(1, "downloading", "Old.pkg", 1000, 900, 100)}, 2000));
+	CHECK_EQ(m.history().samples("job:1"), (size_t)2);
+	CHECK_EQ(m.service_epoch(), 0u);
+	// the service restarts: job 1 is now another download, and it is already done. Not "Old.pkg finished", and not a speed line
+	// that continues the old one; and since the first answer of a start only learns what is there, no toast either
+	Snapshot after = snap_of({job_json(1, "done", "New.pkg", 10, 10, 0)}, 5000);
+	after.service_epoch = 1;
+	CHECK(m.observe(after).empty());
+	CHECK_EQ(m.service_epoch(), 1u);
+	CHECK_EQ(m.history().samples("job:1"), (size_t)1);
+	CHECK(m.items().size() == 1 && m.items()[0].name == "New.pkg");
+	// afterwards it is watched again as before
+	Snapshot next = snap_of({job_json(1, "done", "New.pkg", 10, 10, 0), job_json(2, "downloading", "Two.pkg", 100, 5, 1)}, 6000);
+	next.service_epoch = 1;
+	CHECK(m.observe(next).empty());
+	Snapshot fin = snap_of({job_json(1, "done", "New.pkg", 10, 10, 0), job_json(2, "done", "Two.pkg", 100, 100, 0)}, 7000);
+	fin.service_epoch = 1;
+	CHECK_EQ(m.observe(fin).size(), (size_t)1);
+}
+
 TEST(a_failure_is_announced_with_its_reason_and_again_after_a_retry) {
 	DownloadsMonitor m;
 	m.observe(snap_of({job_json(1, "downloading", "A.pkg", 1000, 100, 50)}, 1000));

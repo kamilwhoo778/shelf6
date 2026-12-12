@@ -28,6 +28,7 @@ struct Reply {
 	std::string error;      // plain language, empty when ok
 	bool nospace = false;   // download: the folder cannot hold it (json has need and free)
 	bool unreachable = false; // no answer at all (as opposed to an answer that says no)
+	bool too_large = false;   // the answer was bigger than the title reads (a picture over 16 MiB); it was answered, not lost
 	std::string body;       // debrid-manager: Task 10b. A binary request's bytes (ok: a 2xx answer); empty otherwise
 };
 
@@ -143,6 +144,7 @@ Request installs_rescan();                           // POST installs/rescan: li
 Request installs_destinations();                     // GET installs/destinations: the drives and their free space
 Request installs_add(const std::string &path, const std::string &destination, bool confirm, bool base_first);
 Request installs_cancel(const std::string &path);    // empty path: everything
+Request installs_dismiss(const std::string &path);   // POST installs/dismiss: take it off the list (its files are never touched)
 Request installs_icon(const std::string &path);      // binary: the icon0 picture
 Request installs_art(const std::string &path, const std::string &kind);  // binary: pic0 or pic1 of a game folder
 

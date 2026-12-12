@@ -3,6 +3,7 @@
 #include "version.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -20,6 +21,9 @@
 namespace dm {
 
 namespace {
+
+// Set while the title closes: every wait below ends at once (see abort_requests)
+std::atomic<bool> g_aborting{false};
 
 // A write on a closed connection must give EPIPE, not the signal. This process must not call signal().
 #ifdef MSG_NOSIGNAL
@@ -51,25 +55,35 @@ int remaining_ms(int64_t deadline_ms) {
 	return left < 0 ? 0 : left > 1000000 ? 1000000 : static_cast<int>(left);
 }
 
-// Waits until the socket has the event; 1 ready, 0 timed out, -1 error.
+// Waits until the socket has the event; 1 ready, 0 timed out, -1 error (or the title is closing). The wait is cut into
+// short slices so that abort_requests() ends it within a few tens of milliseconds, whatever the timeout was.
 int wait_for(int fd, short events, int64_t deadline_ms) {
+	constexpr int kSliceMs = 40;
 	while (true) {
+		if (g_aborting.load(std::memory_order_relaxed))
+			return -1;
 		struct pollfd p;
 		p.fd = fd;
 		p.events = events;
 		p.revents = 0;
-		int ms = remaining_ms(deadline_ms);
-		int n = poll(&p, 1, ms);
+		const int left = remaining_ms(deadline_ms);
+		int n = poll(&p, 1, left < kSliceMs ? left : kSliceMs);
 		if (n > 0)
 			return 1;
-		if (n == 0)
-			return 0;
+		if (n == 0) {
+			if (left <= kSliceMs)
+				return 0;
+			continue;
+		}
 		if (errno != EINTR)
 			return -1;
 	}
 }
 
 } // namespace
+
+void abort_requests(bool on) { g_aborting.store(on, std::memory_order_relaxed); }
+bool requests_aborted() { return g_aborting.load(std::memory_order_relaxed); }
 
 int64_t steady_ms() {
 	using namespace std::chrono;
@@ -272,8 +286,9 @@ HttpResponse request_once(int port, const std::string &method, const std::string
 
 	if (!send_all(fd, request.data(), request.size(), deadline)) {
 		close_socket(fd);
-		res.error = remaining_ms(deadline) == 0 ? "The service did not answer in time"
-		                                        : "The connection to the service closed";
+		res.error = requests_aborted() ? "The app is closing"
+		            : remaining_ms(deadline) == 0 ? "The service did not answer in time"
+		                                          : "The connection to the service closed";
 		return res;
 	}
 
@@ -307,6 +322,7 @@ HttpResponse request_once(int port, const std::string &method, const std::string
 			if (raw.size() - header_end > options.max_body + options.max_body / 8 + 64) {
 				close_socket(fd);
 				res.error = "The service's answer is too large";
+				res.too_large = true;
 				return res;
 			}
 		} else if (raw.size() > kMaxHeaderBytes) {
@@ -325,7 +341,7 @@ HttpResponse request_once(int port, const std::string &method, const std::string
 		}
 		if (ready < 0) {
 			close_socket(fd);
-			res.error = "The connection to the service failed";
+			res.error = requests_aborted() ? "The app is closing" : "The connection to the service failed";
 			return res;
 		}
 		ssize_t n = recv(fd, buf, sizeof buf, 0);
@@ -394,6 +410,7 @@ HttpResponse request_once(int port, const std::string &method, const std::string
 				close_socket(fd);
 				res.status = 0;
 				res.error = "The service's answer is too large";
+				res.too_large = true;
 				return res;
 			}
 		}

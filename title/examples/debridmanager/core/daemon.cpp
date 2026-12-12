@@ -75,6 +75,7 @@ Health parse_health(const json::Value &doc) {
 	h.port = static_cast<int>(doc.integer("port"));
 	h.uptime_s = doc.integer("uptime_s");
 	h.title_seen_ms_ago = doc.integer("title_seen_ms_ago", -1);
+	h.boot_id = doc.str("boot_id");
 	return h;
 }
 
@@ -203,6 +204,8 @@ Supervisor::Scan Supervisor::scan() {
 	for (int port = config_.first_port; port <= config_.last_port; port++) {
 		s.ports++;
 		ProbeResult p = net_.health(port);
+		if (p.kind == ProbeKind::DebridManager && (highest_seen_.empty() || compare_versions(p.health.version, highest_seen_) > 0))
+			highest_seen_ = p.health.version;
 		if (p.kind == ProbeKind::DebridManager && !s.found) {
 			s.found = true;
 			s.best = p;
@@ -223,7 +226,27 @@ void Supervisor::fail(const std::string &reason) {
 
 bool Supervisor::new_enough(const Health &h) const { return compare_versions(h.version, config_.bundled_version) >= 0; }
 
+// A service that speaks another protocol is not used: the title would send it requests it does not understand
+void Supervisor::fail_incompatible(const Health &h) {
+	status_.health = h;
+	fail("The Debrid Manager service on this console does not match this app (it speaks version " + std::to_string(h.protocol) +
+	     ", this app version " + std::to_string(config_.protocol) +
+	     "). Install the newest release of both, then choose Try again.");
+}
+
+bool Supervisor::holding() const {
+	if (clock_.now_ms() < hold_until_ms_)
+		return true;
+	return !highest_seen_.empty() && compare_versions(highest_seen_, config_.bundled_version) > 0;
+}
+
+void Supervisor::hold_start() { hold_until_ms_ = clock_.now_ms() + config_.hold_start_ms; }
+
 void Supervisor::connect(const Scan &s) {
+	if (incompatible(s.best.health)) {
+		fail_incompatible(s.best.health);
+		return;
+	}
 	status_.state = DaemonState::Connected;
 	status_.port = s.port;
 	status_.health = s.best.health;
@@ -238,6 +261,8 @@ void Supervisor::begin_wait(bool lost) {
 	status_.port = 0;
 	lost_ = lost;
 	deadline_ms_ = clock_.now_ms() + config_.start_timeout_ms;
+	if (lost && hold_until_ms_ > deadline_ms_)
+		deadline_ms_ = hold_until_ms_; // a newer service is on its way: give it the time it was asked to be held for
 }
 
 // replacing: the older service is still running and there is no Try again button, so the way out is to reopen the app
@@ -259,6 +284,10 @@ void Supervisor::do_send(bool replacing) {
 	if (!r.ok()) {
 		if (replacing) {
 			// The older service still works: stay with it and say why it was not replaced
+			if (incompatible(status_.health)) {
+				fail_incompatible(status_.health);
+				return;
+			}
 			status_.state = DaemonState::Connected;
 			status_.warning = "The Debrid Manager service could not be updated. " + send_reason(r, true);
 			return;
@@ -292,7 +321,7 @@ void Supervisor::tick() {
 		if (s.found) {
 			if (new_enough(s.best.health) || status_.replaced) {
 				connect(s);
-				if (!new_enough(s.best.health))
+				if (status_.state == DaemonState::Connected && !new_enough(s.best.health))
 					status_.warning = "The Debrid Manager service could not be updated; the older version keeps running.";
 				return;
 			}
@@ -306,8 +335,8 @@ void Supervisor::tick() {
 			fail("Another program uses port " + std::to_string(s.first_foreign));
 			return;
 		}
-		if (elf_sent_) {
-			begin_wait(true); // the service was started already this launch: wait for it, do not send again
+		if (elf_sent_ || holding()) {
+			begin_wait(true); // started already this launch, or a newer one was seen or is coming: wait for it, do not send
 			return;
 		}
 		status_.state = DaemonState::Starting;
@@ -328,7 +357,8 @@ void Supervisor::tick() {
 		if (clock_.now_ms() >= deadline_ms_) {
 			if (s.found) { // the older service never gave way: keep using it
 				connect(s);
-				status_.warning = "The Debrid Manager service could not be updated; the older version keeps running.";
+				if (status_.state == DaemonState::Connected)
+					status_.warning = "The Debrid Manager service could not be updated; the older version keeps running.";
 				return;
 			}
 			fail(lost_ ? "The Debrid Manager service stopped answering"
@@ -339,8 +369,14 @@ void Supervisor::tick() {
 	case DaemonState::Connected: {
 		ProbeResult p = net_.health(status_.port);
 		if (p.kind == ProbeKind::DebridManager) {
+			if (incompatible(p.health)) {
+				fail_incompatible(p.health);
+				return;
+			}
 			status_.health = p.health;
 			misses_ = 0;
+			if (highest_seen_.empty() || compare_versions(p.health.version, highest_seen_) > 0)
+				highest_seen_ = p.health.version;
 			return;
 		}
 		if (++misses_ >= config_.lost_after_misses) {

@@ -81,7 +81,14 @@ class Handler(socketserver.BaseRequestHandler):
             return self.reply(200, {
                 "ok": True, "app": "Debrid Manager", "version": server.opts.version, "protocol": 1,
                 "pid": 1234, "port": server.server_address[1], "mode": "payload", "uptime_s": 5,
-                "title_seen_ms_ago": 100 if "x-debrid-manager-title" in headers else -1})
+                "title_seen_ms_ago": 100 if "x-debrid-manager-title" in headers else -1,
+                "boot_id": server.boot_id})
+        if path == "/control/boot":
+            server.boot_id = query.get("id", [""])[0]
+            return self.reply(200, {"ok": True})
+        if path == "/api/hold":
+            time.sleep(float(query.get("s", ["1"])[0]))
+            return self.reply(200, {"ok": True})
         if path == "/api/echo":
             return self.reply(200, {"ok": True, "method": method, "target": target,
                                     "headers": headers, "body": body.decode()})
@@ -179,9 +186,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--app", default="Debrid Manager")
     parser.add_argument("--version", default="2.0.0")
+    parser.add_argument("--boot-id", default="boot-1")
     opts = parser.parse_args()
     server = Server(("127.0.0.1", 0), Handler)
     server.opts = opts
+    server.boot_id = opts.boot_id
     server.log = []
     print("PORT %d" % server.server_address[1], flush=True)
     try:

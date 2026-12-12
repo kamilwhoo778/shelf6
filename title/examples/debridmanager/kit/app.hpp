@@ -159,6 +159,7 @@ private:
 	ImageCache images_{results_, res_.textures};   // the Install section's pictures
 	InstallActivity install_activity_;   // running and waiting installs, from the same count as the Install section's header
 	inst::ReadyWatcher ready_;        // "Ready to install", once per finished download
+	uint32_t service_epoch_ = 0;      // the service start the watchers' job numbers belong to (Snapshot::service_epoch)
 	uint64_t last_toast_id_ = 0;      // the newest toast whose sound was asked for
 	SectionContext section_context_;
 	std::vector<std::unique_ptr<Section>> sections_;

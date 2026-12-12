@@ -228,7 +228,7 @@ uint32_t be32(const uint8_t *p) {
 	return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
 }
 
-bool fail(std::string *error, const char *text) {
+bool fail(std::string *error, const std::string &text) {
 	if (error)
 		*error = text;
 	return false;
@@ -260,7 +260,7 @@ bool zlib_inflate(const uint8_t *data, size_t size, std::vector<uint8_t> &out, s
 	return be32(bits.p) == adler32(out.data(), out.size());
 }
 
-bool decode_png(const uint8_t *data, size_t size, Image &image, std::string *error) {
+bool decode_png(const uint8_t *data, size_t size, Image &image, std::string *error, int max_dimension) {
 	static const uint8_t signature[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
 	if (size < 8 || std::memcmp(data, signature, 8) != 0)
 		return fail(error, "not a PNG file");
@@ -297,8 +297,10 @@ bool decode_png(const uint8_t *data, size_t size, Image &image, std::string *err
 	}
 	if (!have_header || !have_end)
 		return fail(error, "the PNG is incomplete");
-	if (width <= 0 || height <= 0 || width > 16384 || height > 16384)
+	if (width <= 0 || height <= 0 || width > kMaxPngDimension || height > kMaxPngDimension)
 		return fail(error, "the PNG size is not supported");
+	if (width > max_dimension || height > max_dimension)
+		return fail(error, "the PNG is too large (" + std::to_string(width) + " x " + std::to_string(height) + ")");
 	if (depth != 8 || interlace != 0)
 		return fail(error, "only 8-bit PNGs that are not interlaced are supported");
 	int channels;

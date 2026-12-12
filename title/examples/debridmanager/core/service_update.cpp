@@ -76,6 +76,7 @@ void ServiceUpdate::install() {
 			return;
 		}
 		view_.phase = UpdatePhase::Restarting;
+		router_.source().service_restarting();   // the gap while the new copy takes over is not a service that went away
 		view_.version = r.reply.json.str("version", view_.info.latest);
 		view_.text = "Starting " + view_.version + "...";
 		announcement_ = "The service is restarting as " + view_.version + ".";

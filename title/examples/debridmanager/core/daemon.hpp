@@ -38,6 +38,8 @@ struct Health {
 	int port = 0;
 	int64_t uptime_s = 0;
 	int64_t title_seen_ms_ago = -1;
+	// New at every start of the service (job numbers start again at 1 then). Empty for a service that does not say.
+	std::string boot_id;
 };
 
 Health parse_health(const json::Value &doc);
@@ -115,6 +117,10 @@ struct SupervisorConfig {
 	std::string bundled_version = kAppVersion;
 	int start_timeout_ms = kStartTimeoutMs;
 	int lost_after_misses = 3; // answers missed in a row before a connected service counts as gone
+	int protocol = kProtocol;  // the protocol this title speaks (the service's DM_PROTOCOL): another one is not used
+	// After the service was asked to restart as a newer version (hold_start), the bundled ELF is not sent for this long:
+	// the service is briefly absent while the new copy takes over, and sending the older bundled one then would win
+	int hold_start_ms = 30000;
 };
 
 // What the screens need to know, as a plain copy
@@ -137,6 +143,8 @@ public:
 	void tick();
 	// After a failure: look again. A service already started or replaced this launch is not sent again.
 	void retry();
+	// The service is being replaced by a newer one (its own update): wait for it instead of starting the bundled one
+	void hold_start();
 
 	DaemonState state() const { return status_.state; }
 	const DaemonStatus &status() const { return status_; }
@@ -157,6 +165,10 @@ private:
 	Scan scan();
 	void fail(const std::string &reason);
 	void connect(const Scan &s);
+	bool incompatible(const Health &h) const { return h.protocol != config_.protocol; }
+	void fail_incompatible(const Health &h);
+	// Do not send the bundled ELF: a newer service was seen this launch, or one is being installed
+	bool holding() const;
 	void begin_wait(bool lost);
 	void do_send(bool replacing);
 	std::string send_reason(const SendResult &r, bool replacing) const;
@@ -170,6 +182,8 @@ private:
 	int sends_ = 0;
 	bool waiting_for_replacement_ = false;
 	bool lost_ = false;
+	std::string highest_seen_;   // the newest service version that answered this launch
+	int64_t hold_until_ms_ = 0;
 	int64_t deadline_ms_ = 0;
 	int misses_ = 0;
 };

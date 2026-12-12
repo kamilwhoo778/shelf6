@@ -40,6 +40,7 @@ struct FakeNet : Net {
 		p.health.app = kAppName;
 		p.health.version = version;
 		p.health.port = port;
+		p.health.protocol = kProtocol;
 		ports[port] = p;
 	}
 	void foreign(int port) {

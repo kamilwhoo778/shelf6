@@ -418,6 +418,73 @@ TEST(worker_space_follows_the_chosen_folder) {
 	CHECK(rig.transport->count("GET space?folder=%2Fmnt%2Fusb0%2Fgames") >= 1);
 }
 
+// ---------- the final review: a restart of the service ----------
+
+TEST(worker_a_restart_of_the_service_resets_what_was_read_by_job_number) {
+	Rig rig;
+	rig.net.ports[8089].health.boot_id = "boot-a";
+	rig.worker->step();
+	auto s = rig.worker->snapshot();
+	CHECK_EQ(s->service_epoch, 0u);
+	CHECK(s->jobs.has());
+	rig.advance(2000, 2);   // the same service: nothing changes
+	CHECK_EQ(rig.worker->snapshot()->service_epoch, 0u);
+	const int polls = rig.transport->count("GET jobs");
+	rig.net.ports[8089].health.boot_id = "boot-b";   // restarted between two answers: job numbers start again at 1
+	rig.advance(2000);
+	s = rig.worker->snapshot();
+	CHECK_EQ(s->service_epoch, 1u);
+	CHECK(rig.transport->count("GET jobs") > polls);   // the jobs are read again at once
+	CHECK(s->jobs.has());                              // ... and are the new service's
+	rig.advance(2000, 3);
+	CHECK_EQ(rig.worker->snapshot()->service_epoch, 1u);
+}
+
+TEST(worker_a_service_that_went_quiet_and_came_back_as_the_same_start_is_no_restart) {
+	Rig rig;
+	rig.net.ports[8089].health.boot_id = "boot-a";
+	rig.worker->step();
+	rig.net.gone(8089);
+	rig.advance(2000, 4);
+	CHECK(!rig.worker->snapshot()->connected());
+	rig.net.service(8089, "2.0.0");
+	rig.net.ports[8089].health.boot_id = "boot-a";
+	rig.advance(250, 2);
+	CHECK(rig.worker->snapshot()->connected());
+	CHECK_EQ(rig.worker->snapshot()->service_epoch, 0u);
+	// and one that came back as another start
+	rig.net.gone(8089);
+	rig.advance(2000, 4);
+	rig.net.service(8089, "2.0.0");
+	rig.net.ports[8089].health.boot_id = "boot-b";
+	rig.advance(250, 2);
+	CHECK(rig.worker->snapshot()->connected());
+	CHECK_EQ(rig.worker->snapshot()->service_epoch, 1u);
+}
+
+TEST(worker_a_service_without_a_boot_id_is_told_apart_by_its_process) {
+	Rig rig;
+	rig.net.ports[8089].health.pid = 100;
+	rig.worker->step();
+	rig.net.ports[8089].health.pid = 101;
+	rig.advance(2000);
+	CHECK_EQ(rig.worker->snapshot()->service_epoch, 1u);
+}
+
+TEST(worker_a_service_update_holds_the_bundled_service_back) {
+	Rig rig;
+	rig.worker->step();
+	rig.worker->service_restarting();
+	rig.net.gone(8089);
+	rig.advance(2000, 8);   // 16 s: past the usual 15 s wait
+	CHECK(rig.net.sent.empty());
+	CHECK_EQ(std::string(state_name(rig.worker->snapshot()->daemon.state)), std::string("waiting"));
+	rig.net.service(8089, "2.1.0");
+	rig.advance(250, 2);
+	CHECK(rig.worker->snapshot()->connected());
+	CHECK(rig.net.sent.empty());
+}
+
 TEST(worker_results_are_capped) {
 	Rig rig;
 	rig.worker->step();
@@ -504,6 +571,85 @@ TEST(worker_thread_runs_publishes_and_stops) {
 	CHECK(transport != nullptr);
 }
 
+// ---------- the final review: the title keeps saying it is open, and closing is quick ----------
+
+TEST(worker_heartbeat_beats_from_its_own_thread_while_a_slow_call_holds_the_worker) {
+	FakeNet net;
+	net.service(8089, "2.0.0");
+	SteadyClock clock;
+	WorkerIntervals fast;
+	fast.health_ms = 20;
+	fast.jobs_active_ms = 20;
+	fast.jobs_idle_ms = 20;
+	fast.heartbeat_ms = 40;
+	std::atomic<int> beats{0}, beat_port{0};
+	std::atomic<bool> slow_started{false};
+	struct SlowTransport : FakeTransport {
+		std::atomic<bool> *started;
+		HttpResponse get(const std::string &path, int total) override {
+			if (path == "hold") {
+				*started = true;
+				std::this_thread::sleep_for(std::chrono::milliseconds(800));   // a provider that is slow to answer
+				return answer(200, "{\"ok\":true}");
+			}
+			return FakeTransport::get(path, total);
+		}
+	};
+	Worker worker(net, clock, SupervisorConfig(), [&](int) {
+		auto t = std::make_unique<SlowTransport>();
+		t->started = &slow_started;
+		return std::unique_ptr<Transport>(std::move(t));
+	}, fast);
+	worker.set_heartbeat([&](int port) {
+		beats++;
+		beat_port = port;
+	});
+	worker.start();
+	CHECK(wait_until([&] { return worker.snapshot()->connected(); }));
+	worker.submit(Request{false, "hold", {}, kLongTotalMs});
+	CHECK(wait_until([&] { return slow_started.load(); }));
+	const int before = beats.load();
+	std::this_thread::sleep_for(std::chrono::milliseconds(600));   // the worker is inside the slow call the whole time
+	CHECK(beats.load() - before >= 8);   // about every 40 ms from the thread of its own
+	CHECK_EQ(beat_port.load(), 8089);
+	std::vector<ActionResult> got;
+	CHECK(wait_until([&] {
+		auto r = worker.take_results();
+		got.insert(got.end(), r.begin(), r.end());
+		return !got.empty();
+	}));
+	worker.stop();
+	const int after_stop = beats.load();
+	std::this_thread::sleep_for(std::chrono::milliseconds(150));
+	CHECK_EQ(beats.load(), after_stop);   // stopped with the worker
+}
+
+TEST(worker_heartbeat_does_not_beat_without_a_service_or_without_a_beat_function) {
+	FakeNet net;   // nothing runs
+	SteadyClock clock;
+	WorkerIntervals fast;
+	fast.probe_idle_ms = 20;
+	fast.heartbeat_ms = 20;
+	std::atomic<int> beats{0};
+	{
+		SupervisorConfig config;
+		config.lost_after_misses = 3;
+		Worker worker(net, clock, config, [](int) { return std::make_unique<FakeTransport>(); }, fast);
+		worker.set_heartbeat([&](int) { beats++; });
+		worker.start();
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		CHECK_EQ(beats.load(), 0);
+		worker.stop();
+	}
+	// no beat function: the thread is not even started
+	net.service(8089, "2.0.0");
+	Worker plain(net, clock, SupervisorConfig(), [](int) { return std::make_unique<FakeTransport>(); }, fast);
+	plain.start();
+	CHECK(wait_until([&] { return plain.snapshot()->connected(); }));
+	plain.stop();
+	CHECK_EQ(beats.load(), 0);
+}
+
 TEST(worker_against_the_fake_service_over_real_sockets) {
 	const char *port_text = std::getenv("FAKE_DAEMON_PORT");
 	CHECK(port_text != nullptr);
@@ -540,6 +686,33 @@ TEST(worker_against_the_fake_service_over_real_sockets) {
 	CHECK(got[0].reply.ok);
 	CHECK_EQ(got[0].reply.json.str("body"), std::string("k=v"));
 	worker.stop();
+}
+
+TEST(worker_closing_does_not_wait_for_a_request_in_flight) {
+	const char *port_text = std::getenv("FAKE_DAEMON_PORT");
+	CHECK(port_text != nullptr);
+	if (!port_text)
+		return;
+	SupervisorConfig config;
+	config.first_port = config.last_port = std::atoi(port_text);
+	LoopbackNet net;
+	SteadyClock clock;
+	WorkerIntervals fast;
+	fast.health_ms = 50;
+	fast.heartbeat_ms = 50;
+	Worker worker(net, clock, config, [](int port) { return std::make_unique<LoopbackTransport>(port); }, fast);
+	worker.set_heartbeat([](int port) { get(port, "/api/health", 1500); });
+	worker.start();
+	CHECK(wait_until([&] { return worker.snapshot()->connected(); }));
+	// a provider call that would take 20 s (the fake service holds it for 15)
+	worker.submit(Request{false, "hold?s=15", {}, kLongTotalMs});
+	std::this_thread::sleep_for(std::chrono::milliseconds(400));
+	auto t0 = std::chrono::steady_clock::now();
+	worker.stop();
+	const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+	CHECK(took < 1000);
+	CHECK(!worker.running());
+	CHECK(!requests_aborted());   // the flag is only for the time of the closing
 }
 
 TEST_MAIN()

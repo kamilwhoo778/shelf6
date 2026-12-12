@@ -449,6 +449,158 @@ TEST(supervisor_never_sends_twice_in_a_launch) {
 	CHECK_EQ(net.sent.size(), (size_t)1);
 }
 
+// ---------- the final review: a newer service is never replaced by the bundled one ----------
+
+TEST(supervisor_a_newer_service_that_goes_quiet_is_not_replaced_by_the_bundled_one) {
+	FakeNet net;
+	FakeClock clock;
+	net.service(8089, "2.1.0");
+	Supervisor s(net, clock, config());
+	s.tick();
+	CHECK_EQ(name_of(s), std::string("connected"));
+	net.gone(8089); // an update of the service restarts it: it is briefly absent
+	for (int i = 0; i < 3; i++) { clock.t += 2000; s.tick(); }
+	CHECK_EQ(name_of(s), std::string("probing"));
+	s.tick();
+	CHECK_EQ(name_of(s), std::string("waiting")); // waits for it; the bundled 2.0.0 is not sent
+	CHECK(net.sent.empty());
+	clock.t += 5000;
+	net.service(8089, "2.1.0");
+	s.tick();
+	CHECK_EQ(name_of(s), std::string("connected"));
+	CHECK(net.sent.empty());
+}
+
+TEST(supervisor_a_newer_service_that_never_comes_back_fails_without_sending) {
+	FakeNet net;
+	FakeClock clock;
+	net.service(8089, "2.1.0");
+	Supervisor s(net, clock, config());
+	s.tick();
+	net.gone(8089);
+	for (int i = 0; i < 3; i++) { clock.t += 2000; s.tick(); }
+	s.tick();
+	clock.t += 15000;
+	s.tick();
+	CHECK_EQ(name_of(s), std::string("failed"));
+	CHECK_EQ(s.status().reason, std::string("The Debrid Manager service stopped answering"));
+	s.retry();
+	s.tick();
+	s.tick();
+	CHECK(net.sent.empty()); // still nothing sent: the newer one was seen this launch
+}
+
+TEST(supervisor_a_service_update_in_progress_holds_the_start_for_30_seconds) {
+	FakeNet net;
+	FakeClock clock;
+	net.service(8089, "2.0.0"); // the same version as the bundled one: it is being replaced by 2.1.0
+	Supervisor s(net, clock, config());
+	s.tick();
+	CHECK_EQ(name_of(s), std::string("connected"));
+	s.hold_start();
+	net.gone(8089);
+	for (int i = 0; i < 3; i++) { clock.t += 2000; s.tick(); }
+	s.tick();
+	CHECK_EQ(name_of(s), std::string("waiting"));
+	clock.t += 20000; // longer than the usual 15 s: the hold gives it until 30 s
+	s.tick();
+	CHECK_EQ(name_of(s), std::string("waiting"));
+	CHECK(net.sent.empty());
+	net.service(8089, "2.1.0");
+	s.tick();
+	CHECK_EQ(name_of(s), std::string("connected"));
+	CHECK(net.sent.empty());
+}
+
+TEST(supervisor_the_hold_ends_after_30_seconds_and_then_the_bundled_service_starts) {
+	FakeNet net;
+	FakeClock clock;
+	net.service(8089, "2.0.0");
+	Supervisor s(net, clock, config());
+	s.tick();
+	s.hold_start();
+	net.gone(8089);
+	for (int i = 0; i < 3; i++) { clock.t += 2000; s.tick(); }
+	s.tick();
+	clock.t += 30000;
+	s.tick();
+	CHECK_EQ(name_of(s), std::string("failed"));
+	CHECK(net.sent.empty());
+	s.retry();
+	s.tick();
+	CHECK_EQ(name_of(s), std::string("starting")); // nothing came: the service the title carries starts
+	s.tick();
+	CHECK_EQ(net.sent.size(), (size_t)1);
+}
+
+// ---------- the final review: the protocol ----------
+
+TEST(supervisor_a_service_with_another_protocol_is_not_used) {
+	for (int protocol : {0, 2, 99}) {
+		FakeNet net;
+		FakeClock clock;
+		net.service(8089, "2.0.0");
+		net.ports[8089].health.protocol = protocol;
+		Supervisor s(net, clock, config());
+		s.tick();
+		CHECK_EQ(name_of(s), std::string("failed"));
+		CHECK(s.status().reason.find("does not match this app") != std::string::npos);
+		CHECK(s.status().reason.find("version " + std::to_string(protocol)) != std::string::npos);
+		CHECK(s.status().reason.find("then choose Try again") != std::string::npos);
+		CHECK(net.sent.empty());
+		CHECK_EQ(s.status().port, 0);
+	}
+}
+
+TEST(supervisor_an_older_service_is_replaced_whatever_its_protocol) {
+	FakeNet net;
+	FakeClock clock;
+	net.service(8089, "1.9.0");
+	net.ports[8089].health.protocol = 0;
+	Supervisor s(net, clock, config());
+	s.tick();
+	CHECK_EQ(name_of(s), std::string("replacing"));
+	s.tick();
+	net.service(8089, "2.0.0");
+	s.tick();
+	CHECK_EQ(name_of(s), std::string("connected"));
+}
+
+TEST(supervisor_an_older_service_that_cannot_be_replaced_and_does_not_match_fails) {
+	FakeNet net;
+	FakeClock clock;
+	net.service(8089, "1.9.0");
+	net.ports[8089].health.protocol = 0;
+	net.send_result = {SendStatus::NoLoader, ""};
+	Supervisor s(net, clock, config());
+	s.tick();
+	s.tick();
+	CHECK_EQ(name_of(s), std::string("failed"));
+	CHECK(s.status().reason.find("does not match this app") != std::string::npos);
+}
+
+TEST(supervisor_a_connected_service_that_changes_protocol_is_dropped) {
+	FakeNet net;
+	FakeClock clock;
+	net.service(8089, "2.0.0");
+	Supervisor s(net, clock, config());
+	s.tick();
+	CHECK_EQ(name_of(s), std::string("connected"));
+	net.ports[8089].health.protocol = 2;
+	clock.t += 2000;
+	s.tick();
+	CHECK_EQ(name_of(s), std::string("failed"));
+	CHECK(s.status().reason.find("does not match this app") != std::string::npos);
+}
+
+TEST(health_reads_the_boot_id) {
+	json::ParseResult doc = json::parse("{\"ok\":true,\"app\":\"Debrid Manager\",\"version\":\"2.0.0\",\"protocol\":1,\"boot_id\":\"6a1-3f-2c\"}");
+	CHECK(doc.ok);
+	CHECK_EQ(parse_health(doc.value).boot_id, std::string("6a1-3f-2c"));
+	json::ParseResult old = json::parse("{\"ok\":true,\"app\":\"Debrid Manager\",\"version\":\"2.0.0\"}");
+	CHECK_EQ(parse_health(old.value).boot_id, std::string());
+}
+
 // ---------- the real network ----------
 
 static int env_port(const char *name) {
@@ -468,6 +620,7 @@ TEST(loopback_net_probes_health) {
 	CHECK_EQ(dm.health.mode, std::string("payload"));
 	CHECK_EQ(dm.health.protocol, 1);
 	CHECK_EQ(dm.health.pid, 1234);
+	CHECK_EQ(dm.health.boot_id, std::string("boot-1"));
 	CHECK_EQ(dm.health.title_seen_ms_ago, (int64_t)100); // the probe itself carries the title header
 	ProbeResult old = net.health(env_port("FAKE_OLD_PORT"));
 	CHECK(old.kind == ProbeKind::DebridManager);

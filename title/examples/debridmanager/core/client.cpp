@@ -54,7 +54,8 @@ Reply interpret_file(const HttpResponse &response) {
 	r.status = response.status;
 	if (!response.error.empty()) {
 		r.error = response.error;
-		r.unreachable = true;
+		r.too_large = response.too_large;
+		r.unreachable = !response.too_large;
 		return r;
 	}
 	if (response.status >= 200 && response.status < 300 && !response.body.empty()) {
@@ -221,6 +222,8 @@ Request installs_cancel(const std::string &path) {
 	add(form, "path", path);
 	return post_request("installs/cancel", std::move(form), kLongTotalMs);
 }
+
+Request installs_dismiss(const std::string &path) { return post_request("installs/dismiss", {{"path", path}}, kLongTotalMs); }
 
 Request installs_icon(const std::string &path) {
 	Request r = get_request("installs/icon?path=" + encode_component(path), kLongTotalMs);

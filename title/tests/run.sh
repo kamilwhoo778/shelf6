@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Host tests for the title's GPU-free core (title/examples/debridmanager/core), built with the Mac's clang++.
 #
-#   bash title/tests/run.sh
+#   bash title/tests/run.sh                    every test
+#   bash title/tests/run.sh test_daemon ...    only these (while working on one part)
 #
 # The HTTP and worker tests talk to fake_daemon.py on 127.0.0.1, so this needs local port binding: run it
 # outside the command sandbox. Builds go to title/build/host-tests/.
@@ -66,6 +67,11 @@ export DM_FIXTURES="$here/fixtures" DM_ART="$title/art" DM_TMP="$out/tmp" DM_REP
 status=0
 for t in "$here"/test_*.cpp; do
     name=$(basename "$t" .cpp)
+    if [[ $# -gt 0 ]]; then
+        wanted=0
+        for w in "$@"; do [[ $w == "$name" || $w == "$name.cpp" ]] && wanted=1; done
+        [[ $wanted == 1 ]] || continue
+    fi
     echo "== $name"
     "$cxx" "${flags[@]}" "$t" "${core_sources[@]}" -o "$out/$name"
     "$out/$name" || status=1

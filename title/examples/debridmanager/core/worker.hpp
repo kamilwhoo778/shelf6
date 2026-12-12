@@ -57,6 +57,10 @@ struct Snapshot {
 	uint32_t installs_answers = 0;
 	std::string space_folder;
 	JobsSummary summary;
+	// Counts the starts of the service that this title has seen (the boot id, or the process id of an older service,
+	// changed). The jobs it numbered before are not the jobs it numbers now: what a screen keeps by job number (a
+	// confirmation, a toast it was about to give, a speed line) must be dropped when this changes.
+	uint32_t service_epoch = 0;
 	bool connected() const { return daemon.state == DaemonState::Connected; }
 };
 
@@ -76,6 +80,7 @@ struct WorkerIntervals {
 	int space_ms = 15000;
 	int installs_active_ms = 1000;   // installs while one is starting, queued or running (the service advises 1 s)
 	int installs_idle_ms = 3000;     // otherwise, while the Install section or a finished download's Install button is on screen
+	int heartbeat_ms = 2000;         // the title-presence request of its own thread (see Worker::set_heartbeat)
 };
 
 using TransportFactory = std::function<std::unique_ptr<Transport>(int port)>;
@@ -105,13 +110,24 @@ public:
 	void refresh();                          // poll everything again at once
 	void retry();                            // after a failure, look for the service again
 
+	// The service must see the title as open for as long as it is: it swaps the title's own files only while no request carrying
+	// the title's header comes in. The worker thread can sit in one slow provider call for 20 s, so a thread of its own calls
+	// `beat(port)` every heartbeat_ms while the service is connected (the program gives it a plain GET /api/health). Before
+	// start(); without one nothing beats (the tests that script the network).
+	using Heartbeat = std::function<void(int port)>;
+	void set_heartbeat(Heartbeat beat) { heartbeat_ = std::move(beat); }
+	// The service is being replaced by a newer one (its own update): do not start the bundled one meanwhile (30 s)
+	void service_restarting();
+
 	// One round of work: actions, the supervisor, the polls that are due. Returns the delay in milliseconds
 	// until the next round is useful (0 = again at once).
 	int step();
 
 private:
 	void loop();
+	void beat_loop();
 	void publish();
+	void note_boot(const DaemonStatus &status);
 	void run_actions(int64_t now);
 	static Reply not_running();
 	Reply run_one(const Request &request);
@@ -135,6 +151,7 @@ private:
 	bool installs_rescanned_ = false;   // the rescan of this stretch of wanting has been asked
 	bool was_connected_ = false;
 	bool dirty_ = true;
+	std::string boot_;                   // the service's boot id (or pid) as last seen: a change is a restart
 
 	mutable std::mutex mutex_;  // guards everything below
 	std::condition_variable wake_;
@@ -147,9 +164,17 @@ private:
 	bool refresh_ = false;
 	bool retry_ = false;
 	std::string space_folder_;
+	bool hold_start_ = false;
 
 	std::thread thread_;
 	bool stop_ = false;
+
+	Heartbeat heartbeat_;
+	std::atomic<int> beat_port_{0};   // where to beat; 0: nowhere (not connected)
+	std::thread beat_thread_;
+	std::mutex beat_mutex_;
+	std::condition_variable beat_wake_;
+	bool beat_stop_ = false;
 };
 
 } // namespace dm

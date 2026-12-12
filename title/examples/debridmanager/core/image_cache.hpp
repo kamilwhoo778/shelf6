@@ -4,7 +4,13 @@
 // fake in the host tests).
 //
 // Pictures are cached by path and revision (the item's icon_revision): a new revision fetches again, and the old picture is freed.
-// At most two requests are in flight, so the worker's other polling is not held up, and the cache keeps a bounded number of textures.
+// At most two requests are in flight (the worker answers the screens' requests one at a time, so more would only queue
+// behind each other), and the cache keeps a bounded number of textures.
+//
+// A picture that cannot be had is not asked for again every few seconds: one that is too large to fetch (over 16 MiB), too
+// large to decode (art over 4096 x 4096, an icon over 1024 x 1024) or not a PNG stays absent for good (until its revision
+// changes); one the service refused is asked for again after 5 minutes; only a service that did not answer at all is asked
+// again after 20 seconds.
 #pragma once
 
 #include "pngdecode.hpp"
@@ -44,6 +50,10 @@ public:
 	static constexpr int kMaxUploadsPerFrame = 2;
 	static constexpr int kIconMax = 256;                 // icons are drawn at about 140 px
 	static constexpr int kArtMaxWidth = 960, kArtMaxHeight = 540;
+	static constexpr int kArtMaxDecode = 4096;          // a bigger picture is refused from its header, not decoded
+	static constexpr int kIconMaxDecode = 1024;
+	static constexpr float kRetryUnreachableS = 20.0f;  // the service did not answer
+	static constexpr float kRetryRefusedS = 300.0f;     // it answered with an error
 
 	ImageCache(ResultRouter &router, TextureHost *host) : router_(router), host_(host) {}
 	~ImageCache();
