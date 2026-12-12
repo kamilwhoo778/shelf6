@@ -619,7 +619,7 @@ TEST(loopback_net_probes_health) {
 	LoopbackNet net;
 	ProbeResult dm = net.health(env_port("FAKE_DAEMON_PORT"));
 	CHECK(dm.kind == ProbeKind::DebridManager);
-	CHECK_EQ(dm.health.version, std::string("2.0.0"));
+	CHECK_EQ(dm.health.version, std::string(kAppVersion));
 	CHECK_EQ(dm.health.mode, std::string("payload"));
 	CHECK_EQ(dm.health.protocol, 1);
 	CHECK_EQ(dm.health.pid, 1234);

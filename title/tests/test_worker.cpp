@@ -1,6 +1,7 @@
 #include "check.hpp"
 #include "fakes.hpp"
 #include "http.hpp"
+#include "version.hpp"
 #include "worker.hpp"
 
 #include <atomic>
@@ -71,7 +72,7 @@ struct Rig {
 
 	explicit Rig(bool service = true) {
 		if (service)
-			net.service(8089, "2.0.0");
+			net.service(8089, kAppVersion);
 		worker = std::make_unique<Worker>(net, clock, SupervisorConfig(), [this](int port) {
 			made++;
 			ports_asked.push_back(port);
@@ -97,7 +98,7 @@ TEST(worker_publishes_a_snapshot_when_it_connects) {
 	auto s = rig.worker->snapshot();
 	CHECK(s->connected());
 	CHECK_EQ(s->daemon.port, 8089);
-	CHECK_EQ(s->daemon.health.version, std::string("2.0.0"));
+	CHECK_EQ(s->daemon.health.version, std::string(kAppVersion));
 	CHECK(s->status.has() && s->jobs.has() && s->space.has());
 	CHECK_EQ(s->status.value.str("default_folder"), std::string("/data/dl"));
 	CHECK_EQ(s->space_folder, std::string("/data/dl"));
@@ -374,7 +375,7 @@ TEST(worker_service_absent_starts_it_and_reports_each_state) {
 	CHECK_EQ(delay > 0, true);
 	CHECK_EQ(std::string(state_name(rig.worker->snapshot()->daemon.state)), std::string("waiting"));
 	CHECK_EQ(rig.net.sent.size(), (size_t)1);
-	rig.net.service(8090, "2.0.0");
+	rig.net.service(8090, kAppVersion);
 	rig.advance(250);
 	auto s = rig.worker->snapshot();
 	CHECK(s->connected());
@@ -396,7 +397,7 @@ TEST(worker_failure_reason_reaches_the_snapshot_and_retry_looks_again) {
 	auto s = rig.worker->snapshot();
 	CHECK_EQ(std::string(state_name(s->daemon.state)), std::string("failed"));
 	CHECK(s->daemon.reason.find("No payload loader is running") != std::string::npos);
-	rig.net.service(8089, "2.0.0");
+	rig.net.service(8089, kAppVersion);
 	rig.worker->retry();
 	rig.worker->step();
 	CHECK(rig.worker->snapshot()->connected());
@@ -470,7 +471,7 @@ TEST(worker_a_service_that_went_quiet_and_came_back_as_the_same_start_is_no_rest
 	rig.net.gone(8089);
 	rig.advance(2000, 4);
 	CHECK(!rig.worker->snapshot()->connected());
-	rig.net.service(8089, "2.0.0");
+	rig.net.service(8089, kAppVersion);
 	rig.net.ports[8089].health.boot_id = "boot-a";
 	rig.advance(250, 2);
 	CHECK(rig.worker->snapshot()->connected());
@@ -478,7 +479,7 @@ TEST(worker_a_service_that_went_quiet_and_came_back_as_the_same_start_is_no_rest
 	// and one that came back as another start
 	rig.net.gone(8089);
 	rig.advance(2000, 4);
-	rig.net.service(8089, "2.0.0");
+	rig.net.service(8089, kAppVersion);
 	rig.net.ports[8089].health.boot_id = "boot-b";
 	rig.advance(250, 2);
 	CHECK(rig.worker->snapshot()->connected());
@@ -533,7 +534,7 @@ template <class F> static bool wait_until(F done, int timeout_ms = 3000) {
 
 TEST(worker_thread_runs_publishes_and_stops) {
 	FakeNet net;
-	net.service(8089, "2.0.0");
+	net.service(8089, kAppVersion);
 	SteadyClock clock;
 	FakeTransport *transport = nullptr;
 	WorkerIntervals fast;
@@ -598,7 +599,7 @@ TEST(worker_thread_runs_publishes_and_stops) {
 
 TEST(worker_heartbeat_beats_from_its_own_thread_while_a_slow_call_holds_the_worker) {
 	FakeNet net;
-	net.service(8089, "2.0.0");
+	net.service(8089, kAppVersion);
 	SteadyClock clock;
 	WorkerIntervals fast;
 	fast.health_ms = 20;
@@ -665,7 +666,7 @@ TEST(worker_heartbeat_does_not_beat_without_a_service_or_without_a_beat_function
 		worker.stop();
 	}
 	// no beat function: the thread is not even started
-	net.service(8089, "2.0.0");
+	net.service(8089, kAppVersion);
 	Worker plain(net, clock, SupervisorConfig(), [](int) { return std::make_unique<FakeTransport>(); }, fast);
 	plain.start();
 	CHECK(wait_until([&] { return plain.snapshot()->connected(); }));
@@ -692,7 +693,7 @@ TEST(worker_against_the_fake_service_over_real_sockets) {
 		return s->connected() && s->jobs.has() && s->status.has() && s->space.has();
 	}));
 	auto s = worker.snapshot();
-	CHECK_EQ(s->daemon.health.version, std::string("2.0.0"));
+	CHECK_EQ(s->daemon.health.version, std::string(kAppVersion));
 	CHECK_EQ(s->summary.active, 1);
 	CHECK_EQ(s->summary.speed, (int64_t)2000000);
 	CHECK_EQ(s->space_folder, std::string("/data/downloads"));

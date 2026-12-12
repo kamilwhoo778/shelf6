@@ -39,7 +39,8 @@ start_fake() { # variable, name, args...
     done
     export "$var=$(grep '^PORT ' "$out/$name.port" | cut -d' ' -f2)"
 }
-start_fake FAKE_DAEMON_PORT dm
+# The right one reports the version this build has (src/app.h's APP_VERSION), so that a version bump needs no edit here
+start_fake FAKE_DAEMON_PORT dm --version "$(sed -n 's/^#define APP_VERSION "\(.*\)"/\1/p' "$repo/src/app.h")"
 start_fake FAKE_OLD_PORT old --version 1.9.0
 start_fake FAKE_FOREIGN_PORT foreign --app "Some Other Server"
 start_fake FAKE_SILENT_PORT silent --app silent

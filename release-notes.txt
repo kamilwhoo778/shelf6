@@ -1,18 +1,5 @@
-Debrid Manager 2.0.0
+Debrid Manager 2.0.1
 
-- Debrid Manager is now a full-screen app on the PS5 home screen. Open it like a game and use the controller. The phone and browser page is gone: everything now happens in the app on the PS5.
-- L1 and R1 switch between TorBox, Real-Debrid, Premiumize, Downloads, Install and Settings. The buttons you can press are shown at the bottom.
-- Sign in with a QR code and a short code. Scan it with your phone and approve it there. Nothing to type on the PS5.
-- Your whole library loads by itself, so there is no Load more. Search, sort and filter it, then download one file or a whole item.
-- L2 and R2 jump a screen at a time in a library. Go to top and Refresh library are in OPTIONS.
-- Downloads shows speed, time left and a short speed history. Pause, resume, retry, move or remove a download, and type an archive password on screen.
-- New Install screen for finished games and packages, with their icons and artwork. Install a package, or add a game folder or disk image and choose the drive. Folders and disk images need ShadowMountPlus.
-- A game folder is made runnable when it is installed. This fixes games that would not start.
-- Before it installs, the app checks there is room. It warns you about a game that is already installed, an older version, or a patch without its base game.
-- New in Settings > Downloads: Install automatically after download (packages only, needs ShadowMountPlus) and Delete after successful installation. Files are deleted only after the console confirms the install. Otherwise they are kept and the app says why.
-- A finished download stays on the Install screen when you clear it from Downloads or restart the app. Remove from list takes it off the screen and never deletes its files.
-- The app starts its background service by itself. Downloads carry on after you close the app. If no payload loader is running, the app tells you.
-- Settings > Service and updates shows new versions and installs them. What's new appears after an update.
-- If you copy the app to the PS5 over FTP, set eboot.bin and every .prx and .elf file to 755 (SITE CHMOD 755). FTP often drops these permissions, and the app will not start without them.
-- Adding an item by pasting a link is gone. Add items on your provider's own site or app, and they show up in the library.
-- The old Debrid Manager tile under Media is no longer added. If you still have it, you can delete it.
+- Updates and downloads now come from GitLab (gitlab.com/johninnld/debrid-manager-ps5).
+- Version 2.0.0 cannot see this update by itself. Install 2.0.1 by hand once, using the install steps on that page.
+- After that, updates arrive in the app again.
