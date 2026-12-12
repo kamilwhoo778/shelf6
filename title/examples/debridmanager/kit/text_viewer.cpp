@@ -75,9 +75,7 @@ float TextViewer::max_scroll() const { return std::max(0.0f, content_height() - 
 
 void TextViewer::update(const SectionFrame &f) {
 	const bool reduced = context_.reduced_motion;
-	const float tau = reduced ? 0.0f : 0.07f;
-	const float target = open_ ? 1.0f : 0.0f;
-	amount_ = tau <= 0.0f ? target : ease_toward(amount_, target, f.dt, tau);
+	amount_.step(open_, f.dt, reduced);   // debrid-manager: Polish P2 (core/motion.hpp)
 	if (open_ && f.focused) {
 		using hui::Action;
 		using hui::Direction;
@@ -106,12 +104,11 @@ void TextViewer::draw(const SectionDraw &d) const {
 	if (!visible())
 		return;
 	const Tokens &k = tokens();
-	const float a = smooth01(amount_);
+	const float a = util::shown(amount_);
 	DrawList &list = d.overlay;
 	veil(list, a);
 	const Rect P = panel_rect();
-	list.push_opacity(a);
-	list.push_transform(1.0f, P.cx(), P.cy(), 0.0f, (1.0f - a) * 24.0f);
+	util::push_panel(list, P, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	glass_panel(list, paint, context_.glass_theme, P, kGlassCover);
 	hui::ui::text(list, context_.fonts.display, title_, P.x + 56.0f, P.y + 74.0f, 36.0f, k.text);

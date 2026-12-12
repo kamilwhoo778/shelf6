@@ -302,7 +302,7 @@ private:
 
 	// the confirmation
 	bool confirm_open_ = false;
-	float confirm_amount_ = 0.0f;
+	Presence confirm_amount_;
 	int confirm_focus_ = 0;
 	int confirm_kind_ = 0;     // 0 sign out, 1 install the service update
 	SectionId confirm_provider_ = SectionId::TorBox;
@@ -840,8 +840,7 @@ void SettingsSection::update(const SectionFrame &f) {
 		card_.close();   // the service stopped it, or it was cancelled elsewhere
 
 	// ---- motion ----
-	const float tau = reduced ? 0.0f : 0.07f;
-	confirm_amount_ = tau <= 0.0f ? (confirm_open_ ? 1.0f : 0.0f) : ease_toward(confirm_amount_, confirm_open_ ? 1.0f : 0.0f, f.dt, tau);
+	confirm_amount_.step(confirm_open_, f.dt, reduced);   // debrid-manager: Polish P2 (core/motion.hpp)
 	tab_pill_.target(tab_rect(static_cast<int>(page_)));
 	if (reduced)
 		tab_pill_.snap(tab_rect(static_cast<int>(page_)));
@@ -1260,15 +1259,14 @@ void SettingsSection::draw_rows(const SectionDraw &d) const {
 
 void SettingsSection::draw_confirm(const SectionDraw &d) const {
 	const Tokens &k = tokens();
-	const float a = smooth01(confirm_amount_);
+	const float a = util::shown(confirm_amount_);
 	DrawList &list = d.overlay;
 	veil(list, a);
 	const float w = 900.0f, inner = w - 80.0f;
 	const std::vector<std::string> body_lines = context_.fonts.regular.font->wrap(confirm_.body, 26.0f, inner);
 	const float h = 122.0f + 36.0f * static_cast<float>(body_lines.size()) + 28.0f + 64.0f + 40.0f - 6.0f;
 	const Rect r{(kScreenW - w) / 2.0f, (kScreenH - h) / 2.0f - 20.0f, w, h};
-	list.push_opacity(a);
-	list.push_transform(1.0f, r.cx(), r.cy(), 0.0f, (1.0f - a) * 24.0f);
+	util::push_panel(list, r, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	glass_panel(list, paint, context_.glass_theme, r, kGlassCover);
 	const float x = r.x + 40.0f;

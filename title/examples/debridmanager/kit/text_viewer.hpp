@@ -45,7 +45,7 @@ private:
 
 	SectionContext &context_;
 	bool open_ = false;
-	float amount_ = 0.0f;
+	Presence amount_;
 	std::string title_;
 	std::vector<Line> lines_;
 	float size_ = 26.0f;

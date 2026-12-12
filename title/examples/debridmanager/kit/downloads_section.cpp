@@ -358,7 +358,7 @@ private:
 
 	// the actions menu
 	bool menu_open_ = false;
-	float menu_amount_ = 0.0f;
+	Presence menu_amount_;
 	std::string menu_key_;
 	std::vector<dl::Action> menu_actions_;
 	int menu_focus_ = 0;
@@ -366,14 +366,14 @@ private:
 
 	// the confirmation
 	bool confirm_open_ = false;
-	float confirm_amount_ = 0.0f;
+	Presence confirm_amount_;
 	std::string confirm_key_;
 	dl::Action confirm_action_;
 	int confirm_focus_ = 1;            // starts on the safe choice
 
 	// the password
 	bool pass_open_ = false;
-	float pass_amount_ = 0.0f;
+	Presence pass_amount_;
 	std::string pass_key_, pass_name_, pass_why_;
 	std::string pass_text_;
 	bool pass_show_ = false;
@@ -603,8 +603,8 @@ void DownloadsSection::update(const SectionFrame &f) {
 	}
 
 	// ---- motion ----
-	const float tau = reduced ? 0.0f : 0.07f;
-	const auto approach = [&](float &value, bool open) { value = tau <= 0.0f ? (open ? 1.0f : 0.0f) : ease_toward(value, open ? 1.0f : 0.0f, dt, tau); };
+	// debrid-manager: Polish P2. Panels open on the theme's spring and close faster (Reduce motion: a plain fade), core/motion.hpp
+	const auto approach = [&](Presence &value, bool open) { value.step(open, dt, reduced); };
 	approach(menu_amount_, menu_open_);
 	approach(confirm_amount_, confirm_open_);
 	approach(pass_amount_, pass_open_);
@@ -1104,10 +1104,8 @@ void DownloadsSection::draw_cards(const SectionDraw &d) const {
 	const float x0 = area.x - 24.0f, w = area.w + 48.0f;
 	const float scroll = scroll_.offset();
 
-	auto cards = [&](float y0, float y1, float alpha) {
+	auto cards = [&](float y0, float y1) {
 		d.list.push_clip({x0, y0, w, y1 - y0});
-		if (alpha < 1.0f)
-			d.list.push_opacity(alpha);
 		for (int pass = 0; pass < 2; pass++) {
 			for (size_t i = 0; i < rows_.size(); i++) {
 				if ((static_cast<int>(i) == focused) != (pass == 1))
@@ -1118,28 +1116,16 @@ void DownloadsSection::draw_cards(const SectionDraw &d) const {
 				draw_card(d, i, c);
 			}
 		}
-		if (alpha < 1.0f)
-			d.list.pop_opacity();
 		d.list.pop_clip();
 	};
 
-	// a card cut by the edge of the area dissolves over kFadeH, in thin bands each a little more transparent
+	// debrid-manager: Polish P4. A card cut by the edge of the area dissolves over kFadeH: the cards are drawn once and the shell lays
+	// the background back over the cut edge (EdgeFade)
 	const float content_bottom = area.y + tops_.back() + item_height(rows_.back()) - scroll;
 	const bool fade_top = scroll > 0.5f;
 	const bool fade_bottom = content_bottom > bottom + 0.5f;
-	const float solid_top = fade_top ? area.y + kFadeH : area.y - 12.0f;
-	const float solid_bottom = fade_bottom ? bottom - kFadeH : bottom + 6.0f;
-	cards(solid_top, solid_bottom, 1.0f);
-	constexpr int kBands = 10;
-	constexpr float kBand = kFadeH / static_cast<float>(kBands);
-	for (int i = 0; i < kBands; i++) {
-		const float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(kBands);
-		const float alpha = 1.0f - t * t * (3.0f - 2.0f * t);
-		if (fade_top)
-			cards(area.y + kFadeH - static_cast<float>(i + 1) * kBand, area.y + kFadeH - static_cast<float>(i) * kBand, alpha);
-		if (fade_bottom)
-			cards(bottom - kFadeH + static_cast<float>(i) * kBand, bottom - kFadeH + static_cast<float>(i + 1) * kBand, alpha);
-	}
+	cards(fade_top ? area.y : area.y - 12.0f, fade_bottom ? bottom : bottom + 6.0f);
+	d.fade = EdgeFade{{x0, area.y, w, bottom - area.y}, kFadeH, fade_top, fade_bottom};
 }
 
 void DownloadsSection::draw_panel(const SectionDraw &d) const {
@@ -1303,7 +1289,7 @@ void DownloadsSection::draw_menu(const SectionDraw &d) const {
 
 void DownloadsSection::draw_confirm(const SectionDraw &d) const {
 	const Tokens &k = tokens();
-	const float a = smooth01(confirm_amount_);
+	const float a = util::shown(confirm_amount_);
 	DrawList &list = d.overlay;
 	list.rounded_rect({0.0f, 0.0f, kScreenW, kScreenH}, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.62f * a});
 	const dl::Item *item = find(confirm_key_);
@@ -1312,8 +1298,7 @@ void DownloadsSection::draw_confirm(const SectionDraw &d) const {
 	const std::vector<std::string> body_lines = context_.fonts.regular.font->wrap(confirm_action_.body, 26.0f, inner);
 	const float h = 122.0f + 36.0f * static_cast<float>(name_lines.size()) + 8.0f + 36.0f * static_cast<float>(body_lines.size()) + 22.0f + 64.0f + 40.0f - 6.0f;
 	const Rect r{(kScreenW - w) / 2.0f, (kScreenH - h) / 2.0f - 20.0f, w, h};
-	list.push_opacity(a);
-	list.push_transform(1.0f, r.cx(), r.cy(), 0.0f, (1.0f - a) * 24.0f);
+	util::push_panel(list, r, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	glass_panel(list, paint, context_.glass_theme, r);
 	const float x = r.x + 40.0f;

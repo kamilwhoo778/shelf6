@@ -215,6 +215,11 @@ void App::switch_section(int index, bool keep_zone, hui::ui::Feedback &fb) {
 	if (index == current_)
 		return;
 	sections_[static_cast<size_t>(current_)]->leave();
+	// debrid-manager: Polish P2. The two sections change places over about 220 ms (a plain fade under Reduce motion)
+	if (started_ && !startup_showing()) {
+		swap_.start(index > current_ ? 1 : -1, reduced_);
+		swap_from_ = current_;
+	}
 	current_ = index;
 	sections_[static_cast<size_t>(current_)]->enter();
 	source_->set_downloads_open(current() == SectionId::Downloads);
@@ -547,6 +552,7 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 	}
 
 	update_effects(dt);
+	swap_.update(dt);
 	started_ = true;
 }
 
@@ -656,17 +662,81 @@ void App::draw_shell(hui::app::Frame &frame, float alpha) const {
 	DrawList &list = frame.scene;
 	const float in = smooth01(shell_in_);
 	list.push_opacity(alpha * in);
-	// the sections: the area is the content rectangle, with a slight rise on entry
-	const Rect area = content_rect();
-	const Section &section = *sections_[static_cast<size_t>(current_)];
-	SectionDraw d{list, frame.overlay, frame.glass_texture, area, *snapshot_, zone_ == Zone::Content, time_};
-	list.push_transform(1.0f, 0.0f, 0.0f, 0.0f, (1.0f - in) * 18.0f);
-	section.draw(d);
-	list.pop_transform();
+	// the sections: the area is the content rectangle, with a slight rise on entry. While two sections change places (debrid-manager:
+	// Polish P2) the one that leaves fades and slides 24 px against the rail's direction and the one that arrives rises 24 px and
+	// fades in; the arriving one is drawn last, on top.
+	behind_.clear();
+	discard_overlay_.clear();
+	discard_behind_.clear();
+	if (swap_.active() && swap_from_ != current_) {
+		const Pose out = swap_.outgoing();
+		draw_section(frame, swap_from_, out.alpha, out.dy, false);
+		const Pose arriving = swap_.incoming();
+		draw_section(frame, current_, arriving.alpha, arriving.dy, true);
+	} else {
+		draw_section(frame, current_, 1.0f, 0.0f, true);
+	}
 	draw_rail(list, 1.0f);
 	draw_strip(list, 1.0f);
 	list.pop_opacity();
 	draw_hints(list, alpha * in);
+}
+
+// One section's content, drawn with `alpha` and `dy`. A section that is leaving (live false) draws no dialogs, and has no focus.
+void App::draw_section(hui::app::Frame &frame, int index, float alpha, float dy, bool live) const {
+	if (alpha <= 0.002f)
+		return;
+	DrawList &list = frame.scene;
+	const float in = smooth01(shell_in_);
+	const Section &section = *sections_[static_cast<size_t>(index)];
+	EdgeFade fade;
+	SectionDraw d{list, live ? frame.overlay : discard_overlay_, live ? behind_ : discard_behind_, fade, frame.glass_texture, content_rect(), *snapshot_,
+	              live && zone_ == Zone::Content, time_};
+	const float shift = dy + (1.0f - in) * 18.0f;
+	if (alpha < 0.999f)
+		list.push_opacity(alpha);
+	list.push_transform(1.0f, 0.0f, 0.0f, 0.0f, shift);
+	section.draw(d);
+	draw_edge_fade(list, fade, shift);
+	list.pop_transform();
+	if (alpha < 0.999f)
+		list.pop_opacity();
+}
+
+// debrid-manager: Polish P4. The cut edge of a grid dissolves: the background is laid back over `height` px at the top and/or the
+// bottom, in three strips whose opacity follows a smoothstep from nothing on the inside to everything at the edge. The atmosphere's
+// image is the whole background, so the strips are exact; the fallback's landscape is not the whole of it (faint blobs are missing).
+void App::draw_edge_fade(DrawList &list, const EdgeFade &fade, float dy) const {
+	if (fade.height <= 0.0f || (!fade.top && !fade.bottom))
+		return;
+	const bool atmosphere = atmosphere_ready();
+	const std::uint32_t texture = atmosphere ? res_.atmosphere_texture : res_.backdrop_texture;
+	if (!texture)
+		return;
+	// where the picture is drawn: the atmosphere covers the canvas; the landscape is the old drifting, dimmed picture
+	Rect picture{0.0f, 0.0f, kW, kH};
+	float tone = 1.0f, opacity = 1.0f;
+	if (!atmosphere) {
+		const AtmosphereParams p = atmosphere_params();
+		picture = {-kW * 0.02f + p.drift_x, -kH * 0.02f + p.drift_y, kW * 1.04f, kH * 1.04f};
+		tone = 0.36f;
+		opacity = 0.88f;
+	}
+	const auto strip = [&](float y0, float y1, float a0, float a1) {
+		const Rect r{fade.area.x, y0, fade.area.w, y1 - y0};
+		const Rect uv{(r.x - picture.x) / picture.w, (r.y + dy - picture.y) / picture.h, r.w / picture.w, r.h / picture.h};
+		list.image_gradient(texture, r, uv, Color{tone, tone, tone, a0 * opacity}, Color{tone, tone, tone, a1 * opacity});
+	};
+	const float third = fade.height / 3.0f;
+	const float stops[4] = {1.0f, smooth01(2.0f / 3.0f), smooth01(1.0f / 3.0f), 0.0f};
+	if (fade.top)
+		for (int i = 0; i < 3; i++)
+			strip(fade.area.y + static_cast<float>(i) * third, fade.area.y + static_cast<float>(i + 1) * third, stops[i], stops[i + 1]);
+	if (fade.bottom) {
+		const float edge = fade.area.y + fade.area.h;
+		for (int i = 0; i < 3; i++)
+			strip(edge - static_cast<float>(i + 1) * third, edge - static_cast<float>(i) * third, stops[i + 1], stops[i]);
+	}
 }
 
 void App::draw_rail(DrawList &list, float) const {

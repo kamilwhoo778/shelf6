@@ -53,7 +53,7 @@ private:
 
 	SectionContext &context_;
 	bool open_ = false;
-	float amount_ = 0.0f;
+	Presence amount_;
 	SectionId provider_ = SectionId::TorBox;
 	SigninPhase phase_ = SigninPhase::Idle;
 	float scan_ = 0.0f;       // seconds the scan line has run

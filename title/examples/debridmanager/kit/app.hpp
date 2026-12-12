@@ -12,6 +12,7 @@
 #include "../core/image_cache.hpp"
 #include "../core/installs.hpp"
 #include "../core/mark_geometry.hpp"
+#include "../core/motion.hpp"
 #include "../core/pngdecode.hpp"
 #include "../core/preferences.hpp"
 #include "../core/title_update.hpp"
@@ -74,6 +75,9 @@ public:
 	// signed in
 	hui::gfx::Color light_color() const;
 	const Preferences &preferences() const { return prefs_; }
+	// debrid-manager: Polish P3. What the shell and the sections draw for a panel's glass to blur: queued after the scene and before the
+	// glass copy (see debridmanager.cpp). Valid after draw().
+	const hui::gfx::DrawList &behind() const { return behind_; }
 
 private:
 	struct Menu {
@@ -116,6 +120,8 @@ private:
 	void draw_hints(hui::gfx::DrawList &list, float alpha) const;
 	void draw_toasts(hui::gfx::DrawList &list, std::uint32_t glass) const;
 	void draw_menu(hui::gfx::DrawList &list, std::uint32_t glass) const;
+	void draw_section(hui::app::Frame &frame, int index, float alpha, float dy, bool live) const;
+	void draw_edge_fade(hui::gfx::DrawList &list, const EdgeFade &fade, float dy) const;
 
 	hui::app::Context &context_;
 	Resources res_;
@@ -141,6 +147,10 @@ private:
 	ToastQueue toasts_;
 
 	int current_ = 0;
+	SectionSwap swap_;                    // debrid-manager: Polish P2. The content of two sections changing places
+	int swap_from_ = 0;                   // the section that is leaving while swap_ is active
+	mutable hui::gfx::DrawList behind_;   // Polish P3 (see behind())
+	mutable hui::gfx::DrawList discard_overlay_, discard_behind_;   // what a leaving section draws above the scene: not shown
 	Zone zone_ = Zone::Rail;
 	Menu menu_;
 	bool close_requested_ = false;

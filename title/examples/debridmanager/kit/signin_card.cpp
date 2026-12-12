@@ -83,9 +83,7 @@ void SigninCard::celebrate() {
 
 void SigninCard::update(float dt, const SigninView &view) {
 	const bool reduced = context_.reduced_motion;
-	const float tau = reduced ? 0.0f : 0.07f;
-	const float target = open_ ? 1.0f : 0.0f;
-	amount_ = tau <= 0.0f ? target : ease_toward(amount_, target, dt, tau);
+	amount_.step(open_, dt, reduced);   // debrid-manager: Polish P2 (core/motion.hpp)
 	if (view.phase != phase_) {
 		phase_ = view.phase;
 		phase_age_ = 0.0f;
@@ -225,12 +223,11 @@ void SigninCard::draw(const SectionDraw &d, const SigninView &view, const Accoun
 	if (!visible())
 		return;
 	const Tokens &k = tokens();
-	const float a = smooth01(amount_);
+	const float a = util::shown(amount_);
 	DrawList &list = d.overlay;
 	veil(list, a);
 	const Rect C = card_rect();
-	list.push_opacity(a);
-	list.push_transform(1.0f, C.cx(), C.cy(), 0.0f, (1.0f - a) * 24.0f);
+	util::push_panel(list, C, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	glass_panel(list, paint, context_.glass_theme, C, kGlassCover);
 

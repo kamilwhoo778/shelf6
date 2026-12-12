@@ -19,6 +19,7 @@
 
 #include "../core/downloads_monitor.hpp"
 #include "../core/image_cache.hpp"
+#include "../core/motion.hpp"
 #include "../core/installs.hpp"
 #include "../core/preferences.hpp"
 #include "../core/results.hpp"
@@ -107,9 +108,22 @@ struct SectionFrame {
 	hui::ui::Feedback &feedback;
 };
 
+// debrid-manager: Polish P4. A grid whose cards are cut by the edge of its area says where, and the shell dissolves the cut: it
+// lays the background back over `height` px at the top and/or the bottom of `area`, from nothing on the inside to everything at
+// the edge. The cards themselves are drawn once, clipped to the area. A section that has no such grid leaves it empty.
+struct EdgeFade {
+	hui::gfx::Rect area;                 // where the cards are clipped
+	float height = 0.0f;                 // how deep the dissolve goes
+	bool top = false;                    // cards are cut at the top / bottom edge
+	bool bottom = false;
+};
+
 struct SectionDraw {
 	hui::gfx::DrawList &list;            // the screen
 	hui::gfx::DrawList &overlay;         // dialogs and the details panel, above the glass copy
+	hui::gfx::DrawList &behind;          // debrid-manager: Polish P3. Full-screen pictures a panel's glass should blur: drawn over the
+	                                     // screen and under the glass copy (the Install details' art)
+	EdgeFade &fade;                      // debrid-manager: Polish P4. Filled by a section's grid (see EdgeFade)
 	std::uint32_t glass_texture;         // for theme.glass surfaces on the overlay list
 	hui::gfx::Rect area;                 // the content area
 	const Snapshot &snapshot;

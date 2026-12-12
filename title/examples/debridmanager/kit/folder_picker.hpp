@@ -80,8 +80,8 @@ private:
 	FolderBrowser browser_;
 	std::string heading_;
 	bool open_ = false;
-	float amount_ = 0.0f;
-	float naming_amount_ = 0.0f;
+	Presence amount_;
+	Presence naming_amount_;
 
 	Zone zone_ = Zone::List;
 	int drive_ = 0;

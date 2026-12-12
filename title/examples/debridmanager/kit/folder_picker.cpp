@@ -204,8 +204,7 @@ std::vector<FolderPicker::CrumbBox> FolderPicker::crumb_boxes(bool *cut) const {
 
 void FolderPicker::update(const SectionFrame &f) {
 	const bool reduced = context_.reduced_motion;
-	const float tau = reduced ? 0.0f : 0.07f;
-	const auto approach = [&](float &value, bool on) { value = tau <= 0.0f ? (on ? 1.0f : 0.0f) : ease_toward(value, on ? 1.0f : 0.0f, f.dt, tau); };
+	const auto approach = [&](Presence &value, bool on) { value.step(on, f.dt, reduced); };   // debrid-manager: Polish P2 (core/motion.hpp)
 	approach(amount_, open_);
 	approach(naming_amount_, open_ && naming_);
 
@@ -438,12 +437,11 @@ void FolderPicker::draw(const SectionDraw &d) const {
 	if (!visible())
 		return;
 	const Tokens &k = tokens();
-	const float a = smooth01(amount_);
+	const float a = util::shown(amount_);
 	DrawList &list = d.overlay;
 	veil(list, a);
 	const Rect P = panel_rect();
-	list.push_opacity(a);
-	list.push_transform(1.0f, P.cx(), P.cy(), 0.0f, (1.0f - a) * 24.0f);
+	util::push_panel(list, P, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	glass_panel(list, paint, context_.glass_theme, P, kGlassCover);
 

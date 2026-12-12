@@ -2,6 +2,7 @@
 // every section uses). They live in dm::ui::util so a file that has its own helper of the same name never sees two of a name.
 #pragma once
 
+#include "../core/motion.hpp"
 #include "gfx/draw_list.hpp"
 #include "theme.hpp"
 #include "ui/fonts.hpp"
@@ -39,6 +40,17 @@ constexpr float kUnderFade = 0.82f;   // how far the section beneath dims (0..1)
 inline void glass_panel(hui::gfx::DrawList &list, hui::ui::Painter &paint, const hui::ui::Theme &theme, const hui::gfx::Rect &r, float cover = 0.94f) {
 	paint.panel(r);
 	list.rounded_rect(r, theme.radius_card, tokens().card.with_alpha(cover));
+}
+
+// debrid-manager: Polish P2. How much of a panel is shown, for a Presence (core/motion.hpp): its spring may swing a hair past 1
+inline float shown(float amount) { return std::clamp(amount, 0.0f, 1.0f); }
+
+// A panel opens: it fades in and grows from 96% to 100% about its own centre (Reduce motion: the fade alone), and closes the same
+// way in reverse, faster. Pushes one opacity and one transform: end with list.pop_transform(); list.pop_opacity();
+inline void push_panel(hui::gfx::DrawList &list, const hui::gfx::Rect &r, float amount, bool reduced) {
+	const float a = shown(amount);
+	list.push_opacity(a);
+	list.push_transform(panel_scale(a, reduced), r.cx(), r.cy(), 0.0f, 0.0f);
 }
 
 // The dark veil behind a dialog

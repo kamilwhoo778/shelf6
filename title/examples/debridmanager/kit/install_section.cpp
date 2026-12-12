@@ -51,6 +51,7 @@ constexpr float kCardW = 648.0f, kCardH = 164.0f, kGapX = 24.0f, kGapY = 20.0f;
 constexpr float kFadeH = 44.0f;
 constexpr float kStripH = 124.0f, kStripGap = 16.0f;
 constexpr float kPanelW = 640.0f;
+constexpr float kDetailsCover = 0.12f;   // Polish P3: how much graphite lies over the details panel's glass, so the frosted art reads (0.94 elsewhere)
 constexpr float kIcon = 132.0f;
 constexpr float kScreenW = hui::gfx::kVirtualWidth, kScreenH = hui::gfx::kVirtualHeight;
 constexpr int kDriveRows = 6;
@@ -240,6 +241,7 @@ private:
 		details_open_ = true;
 		details_key_ = item.path;
 		art_shown_ = 0.0f;
+		art_time_ = 0.0f;
 	}
 	void open_picker(const inst::Item &item);
 	void fetch_destinations();
@@ -294,15 +296,16 @@ private:
 
 	// the details panel
 	bool details_open_ = false;
-	float details_amount_ = 0.0f;
+	Presence details_amount_;
 	std::string details_key_;
 	float art_shown_ = 0.0f;
+	float art_time_ = 0.0f;        // debrid-manager: Polish P2. Seconds since the details opened: the art's zoom and drift
 	int pending_job_ = 0;          // a finished download's Install button: open on its items once they are listed
 	float pending_age_ = 0.0f;
 
 	// the drive picker
 	bool pick_open_ = false;
-	float pick_amount_ = 0.0f;
+	Presence pick_amount_;
 	std::string pick_key_;
 	inst::Destinations dest_;
 	bool dest_loading_ = false;
@@ -312,7 +315,7 @@ private:
 	hui::ui::SpringRect pick_pill_;
 
 	// the question
-	float prompt_amount_ = 0.0f;
+	Presence prompt_amount_;
 	int prompt_focus_ = 1;
 	bool prompt_open_last_ = false;
 };
@@ -519,8 +522,8 @@ void InstallSection::update(const SectionFrame &f) {
 	}
 
 	// ---- motion ----
-	const float tau = reduced ? 0.0f : 0.07f;
-	const auto approach = [&](float &value, bool open) { value = tau <= 0.0f ? (open ? 1.0f : 0.0f) : ease_toward(value, open ? 1.0f : 0.0f, dt, tau); };
+	// debrid-manager: Polish P2. Panels open on the theme's spring and close faster (Reduce motion: a plain fade), core/motion.hpp
+	const auto approach = [&](Presence &value, bool open) { value.step(open, dt, reduced); };
 	approach(details_amount_, details_open_);
 	approach(pick_amount_, pick_open_);
 	approach(prompt_amount_, flow_.prompt().open);
@@ -534,6 +537,7 @@ void InstallSection::update(const SectionFrame &f) {
 
 	// the art fades in when it arrives
 	if (details_open_) {
+		art_time_ += dt;
 		const inst::Item *it = find(details_key_);
 		const bool has_art = it && it->source == inst::Source::Folder && context_.images.art(it->path).texture != 0;
 		art_shown_ = reduced ? (has_art ? 1.0f : 0.0f) : ease_toward(art_shown_, has_art ? 1.0f : 0.0f, dt, 0.25f);
@@ -940,10 +944,8 @@ void InstallSection::draw_grid(const SectionDraw &d) const {
 	const int focused = depth_.focused();
 	const int n = static_cast<int>(rows_.size());
 
-	auto cards = [&](float y0, float y1, float alpha) {
+	auto cards = [&](float y0, float y1) {
 		d.list.push_clip({x0, y0, w, y1 - y0});
-		if (alpha < 1.0f)
-			d.list.push_opacity(alpha);
 		for (int pass = 0; pass < 2; pass++) {
 			for (int i = 0; i < n; i++) {
 				if ((i == focused) != (pass == 1))
@@ -954,29 +956,17 @@ void InstallSection::draw_grid(const SectionDraw &d) const {
 				draw_card(d, static_cast<size_t>(i), c);
 			}
 		}
-		if (alpha < 1.0f)
-			d.list.pop_opacity();
 		d.list.pop_clip();
 	};
 
-	// a row cut by the edge of the area dissolves over kFadeH, in thin bands each a little more transparent
+	// debrid-manager: Polish P4. A row cut by the edge of the area dissolves over kFadeH: the cards are drawn once and the shell lays
+	// the background back over the cut edge (EdgeFade)
 	const int rows = (n + 1) / 2;
 	const float content_bottom = top + static_cast<float>(rows) * (kCardH + kGapY) - kGapY - scroll;
 	const bool fade_top = scroll > 0.5f;
 	const bool fade_bottom = content_bottom > bottom + 0.5f;
-	const float solid_top = fade_top ? top + kFadeH : top - 12.0f;
-	const float solid_bottom = fade_bottom ? bottom - kFadeH : bottom + 6.0f;
-	cards(solid_top, solid_bottom, 1.0f);
-	constexpr int kBands = 10;
-	constexpr float kBand = kFadeH / static_cast<float>(kBands);
-	for (int i = 0; i < kBands; i++) {
-		const float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(kBands);
-		const float alpha = 1.0f - t * t * (3.0f - 2.0f * t);
-		if (fade_top)
-			cards(top + kFadeH - static_cast<float>(i + 1) * kBand, top + kFadeH - static_cast<float>(i) * kBand, alpha);
-		if (fade_bottom)
-			cards(bottom - kFadeH + static_cast<float>(i) * kBand, bottom - kFadeH + static_cast<float>(i + 1) * kBand, alpha);
-	}
+	cards(fade_top ? top : top - 12.0f, fade_bottom ? bottom : bottom + 6.0f);
+	d.fade = EdgeFade{{x0, top, w, bottom - top}, kFadeH, fade_top, fade_bottom};
 }
 
 void InstallSection::draw_empty(const SectionDraw &d) const {
@@ -1008,27 +998,35 @@ void InstallSection::draw_details(const SectionDraw &d) const {
 	if (!item)
 		return;
 	const Tokens &k = tokens();
-	const float a = smooth01(details_amount_);
+	const float a = util::shown(details_amount_);
 	DrawList &list = d.overlay;
 	const Rect screen{0.0f, 0.0f, kScreenW, kScreenH};
 
-	// the background: the app's landscape, and over it the game's art when it has one; then a veil so it is only a mood
-	list.rounded_rect(screen, 0.0f, k.page.with_alpha(a));
+	// debrid-manager: Polish P3. The background goes on the `behind` list, which the frame queues before the glass copy: the panel's glass
+	// blurs this (the game's art, or the landscape), not only the screen beneath. The app's landscape, over it the game's art when it
+	// has one (it comes in with a slow zoom and then drifts very slowly: core/motion.hpp), then a veil so it is only a mood.
+	DrawList &bg = d.behind;
+	bg.rounded_rect(screen, 0.0f, k.page.with_alpha(a));
 	if (context_.backdrop_texture != 0)
-		list.image(context_.backdrop_texture, screen, cover_uv(context_.backdrop_aspect, kScreenW / kScreenH), Color{1.0f, 1.0f, 1.0f, a});
+		bg.image(context_.backdrop_texture, screen, cover_uv(context_.backdrop_aspect, kScreenW / kScreenH), Color{1.0f, 1.0f, 1.0f, a});
 	if (item->source == inst::Source::Folder) {
 		const Picture art = context_.images.art(item->path);
-		if (art.texture != 0)
-			list.image(art.texture, screen, cover_uv(art.height > 0 ? static_cast<float>(art.width) / static_cast<float>(art.height) : 1.78f, kScreenW / kScreenH),
-			           Color{1.0f, 1.0f, 1.0f, a * smooth01(art_shown_)});
+		if (art.texture != 0) {
+			const bool reduced = context_.reduced_motion;
+			const float zoom = art_zoom(art_time_, reduced);
+			const float spare_x = (zoom - 1.0f) * kScreenW * 0.5f;   // the sideways room the zoom leaves to drift in
+			const Rect drawn{screen.x - (zoom - 1.0f) * kScreenW * 0.5f + spare_x * art_drift(art_time_, reduced), screen.y - (zoom - 1.0f) * kScreenH * 0.5f,
+			                 kScreenW * zoom, kScreenH * zoom};
+			bg.image(art.texture, drawn, cover_uv(art.height > 0 ? static_cast<float>(art.width) / static_cast<float>(art.height) : 1.78f, kScreenW / kScreenH),
+			         Color{1.0f, 1.0f, 1.0f, a * smooth01(art_shown_)});
+		}
 	}
-	list.rounded_rect(screen, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.52f * a});
+	bg.rounded_rect(screen, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.46f * a});
 
 	const Rect P = panel_rect();
-	list.push_opacity(a);
-	list.push_transform(1.0f, 0.0f, 0.0f, (1.0f - a) * (kPanelW + 80.0f), 0.0f);
+	util::push_panel(list, P, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
-	util::glass_panel(list, paint, context_.glass_theme, P, 0.94f);
+	util::glass_panel(list, paint, context_.glass_theme, P, kDetailsCover);
 
 	const hui::ui::FontRef &semibold = context_.fonts.semibold;
 	const hui::ui::FontRef &regular = context_.fonts.regular;
@@ -1137,14 +1135,13 @@ void InstallSection::draw_picker(const SectionDraw &d) const {
 	if (!item)
 		return;
 	const Tokens &k = tokens();
-	const float a = smooth01(pick_amount_);
+	const float a = util::shown(pick_amount_);
 	DrawList &list = d.overlay;
 	util::veil(list, a);
 	const int rows = std::max(1, std::min<int>(kDriveRows, static_cast<int>(dest_.drives.size())));
 	const Rect r = pick_panel(rows);
 	const float x = r.x + 40.0f, w = r.w - 80.0f;
-	list.push_opacity(a);
-	list.push_transform(1.0f, r.cx(), r.cy(), 0.0f, (1.0f - a) * 24.0f);
+	util::push_panel(list, r, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	util::glass_panel(list, paint, context_.glass_theme, r, 0.94f);
 	hui::ui::text(list, context_.fonts.display, item->kind == inst::Kind::Unknown || item->source == inst::Source::Image ? "Add to your library" : "Add to your library", x, r.y + 68.0f, 36.0f, k.text);
@@ -1198,7 +1195,7 @@ void InstallSection::draw_picker(const SectionDraw &d) const {
 
 void InstallSection::draw_prompt(const SectionDraw &d) const {
 	const Tokens &k = tokens();
-	const float a = smooth01(prompt_amount_);
+	const float a = util::shown(prompt_amount_);
 	const inst::Prompt &p = flow_.prompt();
 	DrawList &list = d.overlay;
 	util::veil(list, a);
@@ -1208,8 +1205,7 @@ void InstallSection::draw_prompt(const SectionDraw &d) const {
 	const std::vector<std::string> body_lines = context_.fonts.regular.font->wrap(p.body, 26.0f, inner);
 	const float h = 70.0f + 44.0f * static_cast<float>(head_lines.size()) + 12.0f + 36.0f * static_cast<float>(body_lines.size()) + 26.0f + 64.0f + 40.0f;
 	const Rect r{(kScreenW - w) / 2.0f, (kScreenH - h) / 2.0f - 20.0f, w, h};
-	list.push_opacity(a);
-	list.push_transform(1.0f, r.cx(), r.cy(), 0.0f, (1.0f - a) * 24.0f);
+	util::push_panel(list, r, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	util::glass_panel(list, paint, context_.glass_theme, r, 0.94f);
 	const float x = r.x + 40.0f;

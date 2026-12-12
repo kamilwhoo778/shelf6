@@ -594,7 +594,7 @@ private:
 
 	// the details panel
 	bool details_open_ = false;
-	float details_amount_ = 0.0f;
+	Presence details_amount_;
 	std::string details_key_;
 	lib::Inventory inv_;
 	float inv_age_ = 0.0f;
@@ -605,20 +605,20 @@ private:
 
 	// the confirmation
 	bool confirm_open_ = false;
-	float confirm_amount_ = 0.0f;
+	Presence confirm_amount_;
 	lib::Plan plan_;
 	int confirm_focus_ = 0;
 	std::string chosen_folder_;   // debrid-manager: Task 8: where this download goes, when the picker chose; empty: the default
 
 	// the sort menu
 	bool sort_open_ = false;
-	float sort_amount_ = 0.0f;
+	Presence sort_amount_;
 	int sort_focus_ = 0;
 	hui::ui::SpringRect sort_pill_;
 
 	// the search
 	bool search_open_ = false;
-	float search_amount_ = 0.0f;
+	Presence search_amount_;
 	int search_zone_ = 0;   // 0 the keyboard, 1 the scope chips
 	int scope_focus_ = 0;
 	hui::ui::Keyboard keys_;
@@ -717,8 +717,8 @@ void LibrarySection::update(const SectionFrame &f) {
 	}
 
 	// ---- motion ----
-	const float tau = reduced ? 0.0f : 0.07f;
-	auto approach = [&](float &value, bool open) { value = tau <= 0.0f ? (open ? 1.0f : 0.0f) : ease_toward(value, open ? 1.0f : 0.0f, dt, tau); };
+	// debrid-manager: Polish P2. Panels open on the theme's spring and close faster (Reduce motion: a plain fade), core/motion.hpp
+	auto approach = [&](Presence &value, bool open) { value.step(open, dt, reduced); };
 	approach(details_amount_, details_open_);
 	approach(confirm_amount_, confirm_open_);
 	approach(sort_amount_, sort_open_);
@@ -1297,10 +1297,8 @@ void LibrarySection::draw_grid(const SectionDraw &d, const Listing &l, float top
 	const int focused = depth_.focused();
 
 	// the cards that touch the clip, the focused one last so its lift is not cut by a neighbour
-	auto draw_cards = [&](float y0, float y1, float alpha) {
+	auto draw_cards = [&](float y0, float y1) {
 		d.list.push_clip({x0, y0, w, y1 - y0});
-		if (alpha < 1.0f)
-			d.list.push_opacity(alpha);
 		for (int pass = 0; pass < 2; pass++) {
 			for (int i = 0; i < cells_; i++) {
 				if ((i == focused) != (pass == 1))
@@ -1314,30 +1312,17 @@ void LibrarySection::draw_grid(const SectionDraw &d, const Listing &l, float top
 					draw_more_card(d, l, i, c);
 			}
 		}
-		if (alpha < 1.0f)
-			d.list.pop_opacity();
 		d.list.pop_clip();
 	};
 
-	// a row cut by the edge of the area dissolves over kFadeH instead of ending in a hard line: the cut edge is drawn in
-	// thin bands, each a little more transparent than the one inside it
+	// debrid-manager: Polish P4. A row cut by the edge of the area dissolves over kFadeH instead of ending in a hard line: the cards are
+	// drawn once, and the shell lays the background back over the cut edge, more and more opaque toward it (EdgeFade)
 	const int rows = (cells_ + 1) / 2;
 	const float content_bottom = top + static_cast<float>(rows) * (kCardH + kGapY) - kGapY - scroll;
 	const bool fade_top = scroll > 0.5f;
 	const bool fade_bottom = content_bottom > bottom + 0.5f;
-	const float solid_top = fade_top ? top + kFadeH : top - 12.0f;
-	const float solid_bottom = fade_bottom ? bottom - kFadeH : bottom + 6.0f;
-	draw_cards(solid_top, solid_bottom, 1.0f);
-	constexpr int kBands = 12;
-	constexpr float kBand = kFadeH / static_cast<float>(kBands);
-	for (int i = 0; i < kBands; i++) {
-		const float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(kBands);   // 0 at the solid side, 1 at the edge
-		const float alpha = 1.0f - t * t * (3.0f - 2.0f * t);
-		if (fade_top)
-			draw_cards(top + kFadeH - static_cast<float>(i + 1) * kBand, top + kFadeH - static_cast<float>(i) * kBand, alpha);
-		if (fade_bottom)
-			draw_cards(bottom - kFadeH + static_cast<float>(i) * kBand, bottom - kFadeH + static_cast<float>(i + 1) * kBand, alpha);
-	}
+	draw_cards(fade_top ? top : top - 12.0f, fade_bottom ? bottom : bottom + 6.0f);
+	d.fade = EdgeFade{{x0, top, w, bottom - top}, kFadeH, fade_top, fade_bottom};
 }
 
 void LibrarySection::draw_skeletons(const SectionDraw &d, float top) const {
@@ -1438,12 +1423,11 @@ void LibrarySection::draw_details(const SectionDraw &d) const {
 	if (!e)
 		return;
 	const Tokens &k = tokens();
-	const float a = smooth01(details_amount_);
+	const float a = util::shown(details_amount_);
 	const PanelGeometry g = panel_geometry(*e);
 	DrawList &list = d.overlay;
 	list.rounded_rect({0.0f, 0.0f, kScreenW, kScreenH}, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.5f * a});
-	list.push_opacity(a);
-	list.push_transform(1.0f, 0.0f, 0.0f, (1.0f - a) * (kPanelW + 80.0f), 0.0f);
+	util::push_panel(list, g.panel, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	glass_panel(list, paint, context_.glass_theme, g.panel);
 
@@ -1512,7 +1496,7 @@ void LibrarySection::draw_details(const SectionDraw &d) const {
 
 void LibrarySection::draw_confirm(const SectionDraw &d) const {
 	const Tokens &k = tokens();
-	const float a = smooth01(confirm_amount_);
+	const float a = util::shown(confirm_amount_);
 	DrawList &list = d.overlay;
 	list.rounded_rect({0.0f, 0.0f, kScreenW, kScreenH}, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.62f * a});
 	const bool install = plan_.kind == lib::Plan::Kind::Install;
@@ -1534,8 +1518,7 @@ void LibrarySection::draw_confirm(const SectionDraw &d) const {
 	const float h = 122.0f + 36.0f * static_cast<float>(name_lines.size()) + 6.0f + 40.0f * static_cast<float>(info_lines) +
 	                (install ? 6.0f + 36.0f * static_cast<float>(copy_lines.size()) : 0.0f) + 18.0f + 64.0f + 40.0f - 10.0f;
 	const Rect r{(kScreenW - w) / 2.0f, (kScreenH - h) / 2.0f - 20.0f, w, h};
-	list.push_opacity(a);
-	list.push_transform(1.0f, r.cx(), r.cy(), 0.0f, (1.0f - a) * 24.0f);
+	util::push_panel(list, r, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	glass_panel(list, paint, context_.glass_theme, r);
 	const float x = r.x + 40.0f;

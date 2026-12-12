@@ -206,6 +206,9 @@ public:
 		kit.renderer.begin();
 		kit.renderer.backdrop(frame.backdrop);
 		kit.renderer.draw(frame.scene);
+		if (!app->behind().empty()) {
+			kit.renderer.draw(app->behind());   // debrid-manager: Polish P3: full-screen art that a panel's glass blurs
+		}
 		if (frame.glass) {
 			kit.renderer.glass();
 		}
