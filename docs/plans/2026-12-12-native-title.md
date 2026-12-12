@@ -201,6 +201,13 @@ Daemon (C, `src/smp.c`, per Spec decision 7; read `../ShadowMountPlus/docs/api.m
 4. Fallback: without ShadowMountPlus `pkg_install`, `installs/add` for a PKG uses the existing shsrv path in `stream.c` with the local file. Folders and images return the plain-language error "Installing game folders and images needs ShadowMountPlus".
 5. Setting `auto_install` (default off): after classification, add installable PKGs to the queue (base before patch before DLC is ShadowMountPlus's job), with the UI closed too.
 6. Host tests: `tests/mock_smp.py` that implements the used endpoints, covering classification, queue add/start, folder install, status passthrough, cancel, the path allow-list rejection, the fallback without ShadowMountPlus, and auto-install.
+6a. Setting `delete_after_install` ("Delete after successful installation", default off). When it is on, the daemon deletes an installed item's downloaded files, but only after it has positively verified the installation, and it never deletes on doubt:
+   - **Verification, PKG through ShadowMountPlus:** the queue reports that item finished without error, and a fresh check confirms it is installed. For a base game, `games/info` for its `title_id` shows it installed. For a patch, `patch.installed` is true with `patch.version` equal to the package's version. For DLC, its `content_id` is in the `dlc` array.
+   - **Verification, folder or image through `sources/install`:** the storage job finished without error; the destination folder exists with `eboot.bin` and `sce_sys/param.json`, whose `titleId` and version match the source; and `games/info` lists the title with the destination as its source.
+   - **The shsrv fallback (no ShadowMountPlus):** verify only if a reliable installed-state check exists on the console. Find one or prove there is none, and report which. Without one, keep the files and tell the user the install could not be confirmed.
+   - **What is deleted:** only that item's own path (the `.pkg`, folder or image) inside the job's output, and the job's archives if they are still there. Never anything outside the download folder. Never a path ShadowMountPlus uses as a live source: `manual/add` registers in place, so those are never deleted. Never while another queued or running install still references the path.
+   - **Reporting:** the job's item records `deleted_after_install` or the reason it was kept. The title shows "Installed and cleaned up" or "Installed, files kept: <reason>".
+   - **Host tests:** delete on verified success for a base, a patch and a folder; keep on a queue error, on a version mismatch, on a missing `eboot.bin`, for an in-place `manual/add` source, and in the fallback without verification; and a path-escape attempt is refused.
 
 Title:
 
@@ -208,7 +215,7 @@ Title:
    - A grid of detected installable items with their icon0 art (fetched through the daemon, decoded with the kit's image path, cached by path and revision), title, base/patch/DLC, version, size and installed state.
    - A details panel with the game's pic0/pic1 as a dimmed full-bleed background behind a glass panel (text never sits directly on the art).
    - Install (PKG) or Add to library (folder or image), with a destination-drive picker showing each drive's free space and the last choice preselected.
-   - The queue with progress and cancel, and a ShadowMountPlus missing/limited banner. Downloads' finished jobs show Install, and a "Ready to install" toast appears once per job. Settings > Downloads gains "Install automatically after download".
+   - The queue with progress and cancel, and a ShadowMountPlus missing/limited banner. Downloads' finished jobs show Install, and a "Ready to install" toast appears once per job. Settings > Downloads gains "Install automatically after download" and "Delete after successful installation" (explaining that files are removed only once the installation is confirmed). Each installed item shows "Installed and cleaned up" or "Installed, files kept: <reason>".
 8. Preview scenes: `install-ready`, `install-details-art`, `install-destination`, `install-progress`, `install-no-smp` (fixture icons and pic0 under `title/tests/fixtures/`).
 
 Acceptance: host tests pass, payload and title build, previews render.
