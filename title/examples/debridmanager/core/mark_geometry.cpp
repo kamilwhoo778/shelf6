@@ -85,7 +85,14 @@ std::vector<P2> rounded_polyline(const std::vector<P2> &pts, float fillet, float
 
 // ---------- the sweep ----------
 
-void sweep(Mesh &mesh, const std::vector<P2> &path, const Profile &prof, float kind, bool cap_start, bool cap_end) {
+// How much narrower and shallower the profile is at a path point (1, 1 = as drawn)
+struct Taper {
+	float width = 1.0f, depth = 1.0f;
+};
+using TaperFn = Taper (*)(float x);
+
+void sweep(Mesh &mesh, const std::vector<P2> &path, const Profile &prof, float kind, bool cap_start, bool cap_end,
+           TaperFn taper = nullptr) {
 	const size_t K = path.size(), N = prof.size();
 	const uint32_t base = static_cast<uint32_t>(mesh.vertices.size());
 	std::vector<float> length(K, 0.0f);
@@ -102,11 +109,12 @@ void sweep(Mesh &mesh, const std::vector<P2> &path, const Profile &prof, float k
 	for (size_t k = 0; k < K; k++) {
 		const P2 t = tangent(k);
 		const P2 un = {-t.y, t.x}; // the profile's u axis: to the left of the path
+		const Taper tp = taper ? taper(path[k].x) : Taper{};
 		for (size_t j = 0; j < N; j++) {
 			Vertex v{};
-			v.px = path[k].x + prof.pu[j] * un.x;
-			v.py = path[k].y + prof.pu[j] * un.y;
-			v.pz = prof.pv[j];
+			v.px = path[k].x + prof.pu[j] * tp.width * un.x;
+			v.py = path[k].y + prof.pu[j] * tp.width * un.y;
+			v.pz = prof.pv[j] * tp.depth;
 			v.nx = prof.nu[j] * un.x;
 			v.ny = prof.nu[j] * un.y;
 			v.nz = prof.nv[j];
@@ -130,12 +138,13 @@ void sweep(Mesh &mesh, const std::vector<P2> &path, const Profile &prof, float k
 	auto cap = [&](size_t k, float sign) {
 		const P2 t = tangent(k);
 		const P2 un = {-t.y, t.x};
+		const Taper tp = taper ? taper(path[k].x) : Taper{};
 		const uint32_t first = static_cast<uint32_t>(mesh.vertices.size());
 		for (size_t j = 0; j < N; j++) {
 			Vertex v{};
-			v.px = path[k].x + prof.pu[j] * un.x;
-			v.py = path[k].y + prof.pu[j] * un.y;
-			v.pz = prof.pv[j];
+			v.px = path[k].x + prof.pu[j] * tp.width * un.x;
+			v.py = path[k].y + prof.pu[j] * tp.width * un.y;
+			v.pz = prof.pv[j] * tp.depth;
 			v.nx = sign * t.x;
 			v.ny = sign * t.y;
 			v.nz = 0.0f;
@@ -174,6 +183,13 @@ float smooth(float a, float b, float x) {
 	return t * t * (3.0f - 2.0f * t);
 }
 
+// Where an outer strand lies over the bar it merges into, it sinks a hair (1.5% narrower, 6% shallower), so the
+// bar's surface is always the one in front and the two never fight over the same pixels: the join is one clean crease
+Taper outer_strand_taper(float x) {
+	const float t = smooth(unit(470, 0).x, unit(560, 0).x, x);
+	return {1.0f - 0.015f * t, 1.0f - 0.06f * t};
+}
+
 } // namespace
 
 float wrap_angle(float a) {
@@ -209,17 +225,19 @@ Model build_model() {
 	const float half = 86.0f / kPx * 0.5f;
 	const Profile strand = rounded_rect(half, 0.074f, 0.036f, 5);
 	const P2 bar_start = unit(290, 594.5f);
-	const P2 bar_end = unit(900, 594.5f);
+	const P2 bar_end = unit(925, 594.5f); // a little inside the D's inner wall (899 px), so the bar is buried in it
 	m.strand_start_x = bar_start.x;
 	m.merge_start_x = unit(448.5f, 0).x;
 	m.merge_end_x = unit(590, 0).x;
+	m.orbit_fade_start_x = unit(430, 0).x;
+	m.orbit_fade_end_x = unit(500, 0).x;
 	m.bar_end_x = bar_end.x;
 	m.bar_y = bar_start.y;
 	const float fillet = 62.0f / kPx;
 	// upper strand
 	{
 		std::vector<P2> pts{unit(290, 453), unit(448.5f, 453), unit(590, 594.5f), unit(700, 594.5f)};
-		sweep(m.strands[0], rounded_polyline(pts, fillet, step), strand, 1.0f, true, false);
+		sweep(m.strands[0], rounded_polyline(pts, fillet, step), strand, 1.0f, true, false, outer_strand_taper);
 	}
 	// the middle strand, which goes on as the merged bar into the D's inner wall
 	{
@@ -229,7 +247,7 @@ Model build_model() {
 	// lower strand
 	{
 		std::vector<P2> pts{unit(290, 736), unit(448.5f, 736), unit(590, 594.5f), unit(700, 594.5f)};
-		sweep(m.strands[2], rounded_polyline(pts, fillet, step), strand, 1.0f, true, false);
+		sweep(m.strands[2], rounded_polyline(pts, fillet, step), strand, 1.0f, true, false, outer_strand_taper);
 	}
 	return m;
 }
@@ -239,32 +257,51 @@ const Model &model() {
 	return instance;
 }
 
+// The strands circle where they are free: each ring of a strand sits on a small ellipse about its place in the
+// emblem (a little up and down, a lot toward and away from the viewer), the three a third of a turn apart, and the
+// phase lags along the strand so it curves like a ribbon in a current. Past the bend the circling fades out
+// before the strands touch, so they never cross each other's bodies; at spread 0 nothing moves at all.
+float orbit_envelope(const Model &m, float cx) {
+	return 1.0f - smooth(m.orbit_fade_start_x, m.orbit_fade_end_x, cx);
+}
+
+void orbit_offset(const Model &m, int index, const Pose &pose, float cx, float &dy, float &dz) {
+	const float s = pose.spread * orbit_envelope(m, cx);
+	const float phase = pose.angle[index] - kOrbitWave * (cx - m.strand_start_x);
+	dy = kOrbitAmpY * std::sin(phase) * s;
+	dz = kOrbitAmpZ * std::cos(phase) * s;
+}
+
 void pose_strand(const Model &m, int index, const Pose &pose, Vertex *out) {
 	const Mesh &flat = m.strands[static_cast<size_t>(index)];
-	const float spread = pose.spread;
-	constexpr float kTwist = 1.9f;  // radians a strand turns per unit of length before it merges
-	constexpr float kHalfPi = 1.57079633f;
 	for (size_t i = 0; i < flat.vertices.size(); i++) {
 		Vertex v = flat.vertices[i];
-		if (spread > 0.0f) {
-			const float cx = flat.centre_x[i], cy = flat.centre_y[i];
-			const float apart = 1.0f - smooth(m.merge_start_x, m.merge_end_x, cx); // 1 while the strands are apart
-			const float w = spread * apart;                                       // how far this ring has left the emblem
-			// the ring's centre swings out to the orbit's radius and round the bar's axis; the ribbon turns with it,
-			// its wide face along the circle, so the three strands wrap the axis like a braid
-			const float r = cy * (1.0f - w) + pose.radius * w;
-			const float alpha = pose.angle[index] * w + kTwist * (m.merge_start_x - cx) * w;
-			const float beta = alpha + kHalfPi * w;
-			const float dy = v.py - cy, dz = v.pz;
-			const float cb = std::cos(beta), sb = std::sin(beta);
-			v.py = r * std::cos(alpha) + dy * cb - dz * sb;
-			v.pz = r * std::sin(alpha) + dy * sb + dz * cb;
-			const float ny = v.ny * cb - v.nz * sb, nz = v.ny * sb + v.nz * cb;
-			v.ny = ny;
-			v.nz = nz;
+		if (pose.spread > 0.0f) {
+			float dy, dz;
+			orbit_offset(m, index, pose, flat.centre_x[i], dy, dz);
+			v.py += dy;
+			v.pz += dz;
 		}
 		out[i] = v;
 	}
+}
+
+void strand_centre(const Model &m, int index, const Pose &pose, float cx, float &y, float &z) {
+	const Mesh &flat = m.strands[static_cast<size_t>(index)];
+	// the flat centre line at x: the ring whose centre is nearest (the paths run left to right)
+	size_t best = 0;
+	float gap = 1e9f;
+	for (size_t i = 0; i < flat.centre_x.size(); i++) {
+		const float d = std::fabs(flat.centre_x[i] - cx);
+		if (d < gap) {
+			gap = d;
+			best = i;
+		}
+	}
+	float dy, dz;
+	orbit_offset(m, index, pose, cx, dy, dz);
+	y = flat.centre_y[best] + dy;
+	z = dz;
 }
 
 // ---------- the animation ----------
@@ -281,7 +318,7 @@ float smoother(float t) {
 
 void MarkAnim::update(float dt, bool connected, bool failed, bool reduced) {
 	time_ += dt;
-	yaw_ = reduced ? 0.26f : 0.30f * std::sin(time_ * 0.55f + 0.6f);
+	yaw_ = reduced ? 0.26f : (0.38f - 0.22f * converge_) * std::sin(time_ * 0.55f + 0.6f) + 0.08f;
 	if (reduced) {
 		// No motion: the strands rest where they are, and a connection snaps to the emblem
 		if (connected) {
@@ -290,6 +327,7 @@ void MarkAnim::update(float dt, bool connected, bool failed, bool reduced) {
 			glow_ = 1.0f;
 		} else {
 			glow_ = failed ? 0.3f : 0.7f;
+			droop_ = failed ? 1.0f : 0.0f;
 			state_ = failed ? MarkState::Stalled : MarkState::Orbiting;
 		}
 		return;
@@ -309,10 +347,12 @@ void MarkAnim::update(float dt, bool connected, bool failed, bool reduced) {
 	}
 	if (failed) {
 		speed_ = approach(speed_, 0.0f, 2.2f, dt);
+		droop_ = approach(droop_, 1.0f, 2.0f, dt);
 		glow_ = approach(glow_, 0.3f, 2.0f, dt);
 		state_ = MarkState::Stalled;
 	} else {
 		speed_ = approach(speed_, 1.0f, 2.0f, dt);
+		droop_ = approach(droop_, 0.0f, 2.0f, dt);
 		glow_ = approach(glow_, 0.72f, 2.0f, dt);
 		state_ = MarkState::Orbiting;
 	}
@@ -323,7 +363,8 @@ Pose MarkAnim::pose() const {
 	Pose p;
 	for (int i = 0; i < 3; i++)
 		p.angle[i] = froze_ ? frozen_[i] : wrap_angle(static_cast<float>(i) * 2.0943951f + theta_);
-	p.spread = froze_ || state_ == MarkState::Done ? 1.0f - smoother(converge_) : 1.0f;
+	// Stalled: the strands settle toward the emblem's shape, still a little off it, and wait
+	p.spread = froze_ || state_ == MarkState::Done ? 1.0f - smoother(converge_) : 1.0f - 0.65f * droop_;
 	return p;
 }
 

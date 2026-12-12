@@ -35,7 +35,9 @@ struct Model {
 	float strand_start_x = 0.0f;  // where the strands' left ends are
 	float merge_start_x = 0.0f;   // where the outer strands begin to bend toward the bar
 	float merge_end_x = 0.0f;     // where all three have become one
-	float bar_end_x = 0.0f;       // where the bar meets the D's inner wall
+	float bar_end_x = 0.0f;       // where the bar ends, a little inside the D's inner wall
+	float orbit_fade_start_x = 0.0f; // the circling dies out between these two (before the strands touch)
+	float orbit_fade_end_x = 0.0f;
 	float bar_y = 0.0f;
 };
 
@@ -45,10 +47,18 @@ Model build_model();
 
 // How the strands sit this frame
 struct Pose {
-	float angle[3] = {0, 0, 0};  // each strand's turn about the bar's axis (radians), before the blend
-	float spread = 0.0f;         // 0 flat (the emblem) .. 1 fully orbiting; scales the angle and the radius
-	float radius = 0.62f;        // the orbit's radius at the strands' left ends
+	float angle[3] = {0, 0, 0};  // where each strand is on its circle (radians); a third of a turn apart
+	float spread = 0.0f;         // 0 flat (the emblem) .. 1 fully circling; scales the circle
 };
+
+// The circle's size (model units) and how fast its phase lags along a strand (radians per unit of length)
+constexpr float kOrbitAmpY = 0.05f;
+constexpr float kOrbitAmpZ = 0.45f;
+constexpr float kOrbitWave = 4.5f;
+
+// Where strand `index`'s centre line is at x in `pose` (y up, z toward the viewer); for the tests and the checks
+// that two strands never cross each other's bodies
+void strand_centre(const Model &m, int index, const Pose &pose, float cx, float &y, float &z);
 
 // Writes the vertices of strand `index` (0..2) in `pose` to out (flat.vertices.size() of them, where flat is
 // m.strands[index]). With spread 0 they equal the flat model exactly.
@@ -86,6 +96,7 @@ private:
 	float converge_ = 0.0f;  // 0..1
 	float glow_ = 0.55f;
 	float yaw_ = 0.0f;
+	float droop_ = 0.0f;     // 0..1: how far the circling has settled while stalled
 	float frozen_[3] = {0, 0, 0};
 	bool froze_ = false;
 };

@@ -109,6 +109,61 @@ TEST(orbit_pose_leaves_the_axis_and_stays_finite) {
 	CHECK(depth > 0.3f); // they swing well out of the plane
 }
 
+// Two ribbons collide when their centre lines come within a ribbon's width (0.215) in y and its depth (0.15) in z
+// of each other. Wherever the strands are apart in the emblem, they must stay clear of each other at every phase of
+// the circling and every stage of the convergence.
+TEST(circling_strands_never_cross_each_others_bodies) {
+	const Model &m = model();
+	int checked = 0;
+	for (int step = 0; step < 72; step++) {
+		for (float spread : {1.0f, 0.75f, 0.5f, 0.25f, 0.1f}) {
+			Pose pose;
+			pose.spread = spread;
+			const float theta = 6.2831853f * static_cast<float>(step) / 72.0f;
+			for (int i = 0; i < 3; i++)
+				pose.angle[i] = wrap_angle(theta + static_cast<float>(i) * 2.0943951f);
+			for (float x = m.strand_start_x; x < m.merge_end_x + 0.1f; x += 0.01f) {
+				float y[3], z[3], flat_y[3];
+				Pose flat;
+				for (int i = 0; i < 3; i++) {
+					strand_centre(m, i, pose, x, y[i], z[i]);
+					float fz;
+					strand_centre(m, i, flat, x, flat_y[i], fz);
+				}
+				for (int a = 0; a < 3; a++)
+					for (int b = a + 1; b < 3; b++) {
+						if (std::fabs(flat_y[a] - flat_y[b]) < 0.23f)
+							continue; // already touching in the emblem: the circling is faded out there
+						checked++;
+						const bool crossing = std::fabs(y[a] - y[b]) < 0.215f && std::fabs(z[a] - z[b]) < 0.15f;
+						CHECK(!crossing);
+					}
+			}
+		}
+	}
+	CHECK(checked > 1000);
+}
+
+TEST(a_converged_mark_is_exactly_the_emblem) {
+	const Model &m = model();
+	Pose done; // spread 0, whatever the phase
+	done.angle[0] = 1.1f;
+	done.angle[1] = -2.0f;
+	done.angle[2] = 0.4f;
+	for (int i = 0; i < 3; i++) {
+		std::vector<Vertex> out(m.strands[i].vertices.size());
+		pose_strand(m, i, done, out.data());
+		bool same = true;
+		for (size_t k = 0; k < out.size(); k++)
+			if (out[k].py != m.strands[i].vertices[k].py || out[k].pz != m.strands[i].vertices[k].pz)
+				same = false;
+		CHECK(same);
+		// every strand is flat in the D's plane
+		for (const Vertex &v : m.strands[i].vertices)
+			CHECK(std::fabs(v.pz) < 0.08f);
+	}
+}
+
 TEST(wrap_angle_stays_in_range) {
 	for (float a = -30.0f; a < 30.0f; a += 0.37f) {
 		const float w = wrap_angle(a);
