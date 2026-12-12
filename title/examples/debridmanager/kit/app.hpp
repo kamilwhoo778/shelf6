@@ -18,6 +18,7 @@
 #include "../core/version.hpp"
 #include "../core/shell_model.hpp"
 #include "../core/source.hpp"
+#include "atmosphere.hpp"
 #include "mark3d.hpp"
 #include "section.hpp"
 #include "ui/motion.hpp"
@@ -36,6 +37,10 @@ struct Resources {
 	int backdrop_height = 0;
 	std::uint32_t mark_texture = 0; // the 3D mark's image (Renderer::import_texture of Mark3D::view())
 	Mark3D *mark = nullptr;
+	// debrid-manager: Polish P1. The atmosphere (landscape, fog, the focus light) drawn by one shader into an image of its own
+	// (kit/atmosphere.cpp), and that image as a kit texture. Null or zero: the old landscape picture with soft blobs.
+	Atmosphere *atmosphere = nullptr;
+	std::uint32_t atmosphere_texture = 0;
 	// debrid-manager: Task 8. The title's own folder ("/app0" on the console: the notices and the release notes are read from it) and
 	// the file its preferences are kept in (empty: none, as in the Mac preview)
 	std::string app_root;
@@ -56,7 +61,7 @@ public:
 
 	// The OPTIONS menu's "Close" was chosen: the program leaves
 	bool close_requested() const { return close_requested_; }
-	// Records the Vulkan work that must run ahead of the frame (the 3D mark); call it from the offscreen callback
+	// Records the Vulkan work that must run ahead of the frame (the 3D mark, the atmosphere); call it from the offscreen callback
 	void record_offscreen(VkCommandBuffer cmd, std::uint32_t frame);
 
 	// For tests and scenes
@@ -99,6 +104,8 @@ private:
 	void update_effects(float dt);
 	bool installs_wanted() const;   // debrid-manager: Task 10b: something on screen shows installs
 	hui::gfx::Rect light_target() const;
+	bool atmosphere_ready() const;
+	AtmosphereParams atmosphere_params() const;
 
 	// drawing
 	void draw_backdrop(hui::app::Frame &frame) const;

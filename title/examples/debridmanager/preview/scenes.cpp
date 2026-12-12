@@ -395,6 +395,8 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("shell-downloads-active", "Connected, two active transfers: ring, badge and status summary", "", shell_downloads_active) \
 	DM_SCENE("shell-update-failed", "A replacement failed and the older service stays: warning in the strip and a toast", "", shell_update_failed) \
 	DM_SCENE("library-torbox", "TorBox library: two columns of cards, the card with a very long name focused", "cross,down,down,right", library_torbox) \
+	DM_SCENE("atmosphere-focus-left", "The atmosphere with the focus on a card in the left column: the amber light gathers there", "cross,down", library_torbox) \
+	DM_SCENE("atmosphere-focus-right", "The same screen with the focus moved to the right column: the light has followed", "cross,down,right", library_torbox) \
 	DM_SCENE("library-details", "TorBox details panel of the long-named entry: Download all, As one ZIP and its files", "cross,down,down,right,cross", library_torbox) \
 	DM_SCENE("library-search", "Search with the on-screen keyboard: pkg typed, matches filtered live", "cross,triangle,up,left,cross,down,left,left,cross,left,left,left,cross", library_torbox) \
 	DM_SCENE("library-signed-out", "TorBox signed out: the sign-in card that opens Settings > Accounts", "cross", library_signed_out) \

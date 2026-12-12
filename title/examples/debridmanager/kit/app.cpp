@@ -1,6 +1,7 @@
 #include "app.hpp"
 
 #include "../core/daemon.hpp"
+#include "../core/motion.hpp"
 #include "../core/version.hpp"
 #include "depth.hpp"
 #include "filament.hpp"
@@ -184,7 +185,25 @@ bool App::installs_wanted() const {
 	return false;
 }
 
+bool App::atmosphere_ready() const { return res_.atmosphere && res_.atmosphere->ready() && res_.atmosphere_texture != 0; }
+
+// What the atmosphere shader is given this frame: the same numbers the old blobs used
+AtmosphereParams App::atmosphere_params() const {
+	AtmosphereParams p;
+	p.time = fx_time_;
+	p.light_x = light_x_;
+	p.light_y = light_y_;
+	p.strength = 0.9f + 0.2f * (reduced_ ? 0.0f : hui::ui::breathe(fx_time_, 6.0f));
+	p.shell = (1.0f - smooth01(startup_amount_)) * smooth01(shell_in_);
+	p.reduced = reduced_;
+	p.drift_x = reduced_ ? 0.0f : 36.0f * std::sin(fx_time_ * 2.0f * kPi / 900.0f);
+	p.drift_y = reduced_ ? 0.0f : 12.0f * std::sin(fx_time_ * 2.0f * kPi / 700.0f + 1.0f);
+	return p;
+}
+
 void App::record_offscreen(VkCommandBuffer cmd, std::uint32_t frame) {
+	if (atmosphere_ready())
+		res_.atmosphere->record(cmd, atmosphere_params());
 	// The mark is drawn only while the startup screen is up
 	if (res_.mark && res_.mark->ready() && startup_amount_ > 0.01f)
 		res_.mark->record(cmd, frame, anim_);
@@ -247,8 +266,10 @@ void App::update_effects(float dt) {
 		}
 	} else {
 		const Rect t = light_target();
-		light_x_ = ease_toward(light_x_, t.x, dt, 0.6f);
-		light_y_ = ease_toward(light_y_, t.y, dt, 0.6f);
+		// debrid-manager: Polish P2. The light is no more than about 120 ms behind the focus (core/motion.hpp), and a held
+		// direction moves it evenly
+		light_x_ = light_follow(light_x_, t.x, dt);
+		light_y_ = light_follow(light_y_, t.y, dt);
 	}
 	rail_depth_.focus(zone_ == Zone::Rail ? current_ : -1);
 	rail_depth_.update(dt, !started_ || reduced_);
@@ -541,25 +562,29 @@ void App::draw(hui::app::Frame &frame) const {
 	frame.post.params[0] = 0.55f;
 
 	DrawList &list = frame.scene;
-	// the landscape, dimmed to about 35% and drifting very slowly (under 1% of the width a minute)
-	if (res_.backdrop_texture) {
-		const float dx = reduced_ ? 0.0f : 36.0f * std::sin(fx_time_ * 2.0f * kPi / 900.0f);
-		const float dy = reduced_ ? 0.0f : 12.0f * std::sin(fx_time_ * 2.0f * kPi / 700.0f + 1.0f);
-		list.image(res_.backdrop_texture, {-kW * 0.02f + dx, -kH * 0.02f + dy, kW * 1.04f, kH * 1.04f}, hui::gfx::kFullUv,
-		           Color{0.36f, 0.36f, 0.36f, 0.88f});
-	}
-	// Calm surfaces for the text: a graphite fog gathers behind the rail and the top strip (the landscape's
-	// bright streaks stay visible in the centre and on the right)
-	{
+	if (atmosphere_ready()) {
+		// debrid-manager: Polish P1. The atmosphere shader draws all of it (kit/atmosphere.cpp): the landscape dimmed to about 35% and
+		// drifting very slowly (under 1% of the width a minute), the fog, the focus-following amber light and the calm graphite
+		// behind the rail and the top strip. It covers the whole canvas, so the kit's own backdrop is not drawn under it.
+		frame.backdrop.mode = hui::gfx::BackdropMode::none;
+		list.image(res_.atmosphere_texture, {0.0f, 0.0f, kW, kH}, hui::gfx::kFullUv, Color{1.0f, 1.0f, 1.0f, 1.0f});
+	} else {
+		// The fallback when the pipeline is not ready: the landscape as a picture, and soft blobs for the fog and the light
+		if (res_.backdrop_texture) {
+			const float dx = reduced_ ? 0.0f : 36.0f * std::sin(fx_time_ * 2.0f * kPi / 900.0f);
+			const float dy = reduced_ ? 0.0f : 12.0f * std::sin(fx_time_ * 2.0f * kPi / 700.0f + 1.0f);
+			list.image(res_.backdrop_texture, {-kW * 0.02f + dx, -kH * 0.02f + dy, kW * 1.04f, kH * 1.04f}, hui::gfx::kFullUv,
+			           Color{0.36f, 0.36f, 0.36f, 0.88f});
+		}
+		// Calm surfaces for the text: a graphite fog gathers behind the rail and the top strip (the landscape's
+		// bright streaks stay visible in the centre and on the right)
 		const float shell = (1.0f - smooth01(startup_amount_)) * smooth01(shell_in_);
 		if (shell > 0.003f) {
 			const Color fog{k.page.r, k.page.g, k.page.b, 1.0f};
 			list.shadow({0.0f, -40.0f, 560.0f, kH + 80.0f}, 0.0f, 190.0f, fog.with_alpha(0.94f * shell));
 			list.shadow({300.0f, -150.0f, kW - 300.0f, 330.0f}, 0.0f, 150.0f, fog.with_alpha(0.90f * shell));
 		}
-	}
-	// the amber light that follows the focus
-	{
+		// the amber light that follows the focus
 		const float breathe = reduced_ ? 0.0f : hui::ui::breathe(fx_time_, 6.0f);
 		const float strength = 0.9f + 0.2f * breathe;
 		list.shadow({light_x_ - 470.0f, light_y_ - 290.0f, 940.0f, 580.0f}, 290.0f, 330.0f, k.accent.with_alpha(0.105f * strength));

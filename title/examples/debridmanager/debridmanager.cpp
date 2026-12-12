@@ -39,6 +39,8 @@ public:
 	} textures;
 	std::unique_ptr<dm::ui::App> app;
 	dm::ui::Mark3D mark;
+	dm::ui::Atmosphere atmosphere;   // debrid-manager: Polish P1: the landscape, fog and focus light, one shader
+	std::vector<std::uint8_t> atmosphere_pixels;
 	hui::app::Frame frame;
 	hui::ui::Feedback feedback;
 	double fpsSeconds{ 0.0 };
@@ -58,6 +60,7 @@ public:
 	// and uploaded as a texture. Without it the shell still draws, on graphite.
 	std::uint32_t loadBackdrop(int &width, int &height)
 	{
+		atmosphere_pixels.clear();
 		std::string root = kit.assets;
 		const size_t slash = root.rfind("/hui");
 		if (slash != std::string::npos) {
@@ -72,6 +75,8 @@ public:
 		}
 		width = image.width;
 		height = image.height;
+		// debrid-manager: Polish P1. The atmosphere shader samples its own copy of the landscape
+		atmosphere_pixels = image.rgba;
 		return kit.renderer.create_texture(image.width, image.height, image.rgba.data());
 	}
 
@@ -107,6 +112,13 @@ public:
 			resources.prefs_path = dm::kPreferencesPath;
 #endif
 		}
+		if (!atmosphere_pixels.empty() &&
+		    atmosphere.init(physicalDevice, device, queue, vulkanDevice->queueFamilyIndices.graphics, pipelineCache, atmosphere_pixels.data(),
+		                    resources.backdrop_width, resources.backdrop_height)) {
+			resources.atmosphere = &atmosphere;
+			resources.atmosphere_texture = kit.renderer.import_texture(atmosphere.view());
+		}
+		atmosphere_pixels = std::vector<std::uint8_t>();   // the shader has its copy on the GPU
 		if (mark.init(physicalDevice, device, pipelineCache, maxConcurrentFrames)) {
 			resources.mark = &mark;
 			resources.mark_texture = kit.renderer.import_texture(mark.view());
@@ -199,7 +211,7 @@ public:
 		}
 		kit.renderer.draw(frame.overlay);
 		kit.renderer.backdrop(frame.post);
-		// the 3D mark's pass runs ahead of the kit's own
+		// the 3D mark's and the atmosphere's passes run ahead of the kit's own
 		buildKitCommandBuffer(nullptr, [this](VkCommandBuffer cmd) { app->record_offscreen(cmd, currentBuffer); });
 		submitFrame();
 	}
@@ -210,6 +222,7 @@ public:
 			vkDeviceWaitIdle(device);
 		}
 		mark.release();
+		atmosphere.release();
 	}
 };
 
