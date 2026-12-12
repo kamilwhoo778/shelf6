@@ -293,12 +293,13 @@ SMP's install queue and the queue is started when it is idle; a game folder or i
 the drive's `homebrew` folder, made first through `files/mkdir` when it is missing). Before a game folder goes to
 `sources/install` (the button and auto-install alike) its files and folders are set to 0777 with an explicit chmod, because
 SMP copies each file with its own mode and a FreeBSD exec refuses a file without an execute bit even for root: links are
-never followed, nothing outside the download or on another device is touched, the walk stops 40 levels down, and a
-mode that cannot be set fails the item with "Could not make the game's files runnable: <reason>" instead of starting the
-copy (images and packages are not touched). When SMP reports the copy done, the copy in the drive's `homebrew` folder gets
-the same treatment, and its modes are read back: every folder, `eboot.bin` and every `.prx` and `.sprx` (the whole name, so
-`x.prx.esbak` is an ordinary file) must have all execute bits, otherwise the item fails with "<path> could not be made
-runnable: <reason>" and is neither confirmed nor cleaned up. It is refused, with the HTTP
+never followed, nothing outside the download or on another device is touched and the walk stops 40 levels down. Only a
+guard stops the install (the folder is gone, is a link, or is not inside the download); a mode the drive will not take
+(USB exFAT refuses chmod) is logged once and the install goes on (images and packages are not touched). The copy decides:
+when SMP reports it done, the copy in the drive's `homebrew` folder gets the same treatment, and its modes are read back:
+every folder, `eboot.bin` and every `.prx` and `.sprx` (the whole name, so `x.prx.esbak` is an ordinary file) must have all
+execute bits, otherwise the item fails with "<path, relative to the homebrew folder> could not be made runnable: <reason>"
+and is neither confirmed nor cleaned up. It is refused, with the HTTP
 status and `{"ok":false,"error":"<sentence>","code":"...","needs_confirmation":false,"offer_base_first":false,
 "base_path":""}`, by these guards:
 

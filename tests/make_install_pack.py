@@ -7,6 +7,9 @@ SPEC is comma separated:
     pkg,FILE,TITLE_ID,KIND,VERSION[,key=value...]   a package: first line "SMPMOCK {json}", then padding.
                                                     keys: size_bytes, content_id, title_name, has_icon (1)
     game,DIR,TITLE_ID,VERSION                       a game folder: eboot.bin, sce_sys/param.json, icon0/pic0/pic1.png, data.bin
+    realgame,DIR,TITLE_ID,VERSION                   a game folder laid out like real games: eboot.bin, sce_module/libc.prx,
+                                                    prx/eossdk-ps5-shipping.prx, a/b/c/x.sprx, sce_module/libfoo.prx.esbak,
+                                                    data/blob.dat, sce_sys/param.json and icon0.png
     image,FILE                                      a disk image (100000 bytes)
     raw,FILE,SIZE                                   a file whose byte i is i % 251 (what tests/fake_shsrv.py checks)
     realpkg,FILE,TITLE_ID,KIND,VERSION[,content_id=..] a package with a real header and param.sfo (tests/make_console_records.py)
@@ -42,6 +45,16 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_STORED) as z:
             z.writestr(d + "/sce_sys/pic0.png", PNG + b"pic0")
             z.writestr(d + "/sce_sys/pic1.png", PNG + b"pic1")
             z.writestr(d + "/data.bin", bytes(i % 251 for i in range(300000)))
+        elif kind == "realgame":
+            d, tid, ver = a
+            z.writestr(d + "/eboot.bin", b"ELF" * 100)
+            z.writestr(d + "/sce_module/libc.prx", b"ELF" + b"libc" * 50)
+            z.writestr(d + "/prx/eossdk-ps5-shipping.prx", b"ELF" + b"eossdk" * 50)
+            z.writestr(d + "/a/b/c/x.sprx", b"ELF" + b"x" * 50)
+            z.writestr(d + "/sce_module/libfoo.prx.esbak", b"a backup of a module, not a module")
+            z.writestr(d + "/data/blob.dat", bytes(i % 251 for i in range(20000)))
+            z.writestr(d + "/sce_sys/param.json", json.dumps({"titleId": tid, "titleName": "Real " + tid, "contentVersion": ver}))
+            z.writestr(d + "/sce_sys/icon0.png", PNG)
         elif kind == "realpkg":
             f, tid, k, ver, *opts = a
             data, _ = make_console_records.real_pkg(tid, k, ver, dict(o.split("=", 1) for o in opts).get("content_id"))
