@@ -5,7 +5,7 @@
  "data": [
   {
    "id": 1001,
-   "name": "Starfall.Racers.v1.07.PS4.FPKG-HARBOR",
+   "name": "Starfall.Racers.v1.07.PS4.FPKG",
    "size": 24041750528,
    "created_at": "2026-11-28T19:04:11+00:00",
    "updated_at": "2026-11-28T19:04:11+00:00",
@@ -17,7 +17,7 @@
    "files": [
     {
      "id": 1,
-     "name": "Starfall.Racers.v1.07.PS4.FPKG-HARBOR/UP0001-CUSA00001_00-STARFALLRACERS0-A0107-V0100.pkg",
+     "name": "Starfall.Racers.v1.07.PS4.FPKG/UP0001-CUSA00001_00-STARFALLRACERS0-A0107-V0100.pkg",
      "short_name": "UP0001-CUSA00001_00-STARFALLRACERS0-A0107-V0100.pkg",
      "size": 22548578304,
      "mimetype": "application/octet-stream",
@@ -25,7 +25,7 @@
     },
     {
      "id": 2,
-     "name": "Starfall.Racers.v1.07.PS4.FPKG-HARBOR/update/UP0001-CUSA00001_00-STARFALLRACERS0-A0107-V0100-PATCH.pkg",
+     "name": "Starfall.Racers.v1.07.PS4.FPKG/update/UP0001-CUSA00001_00-STARFALLRACERS0-A0107-V0100-PATCH.pkg",
      "short_name": "UP0001-CUSA00001_00-STARFALLRACERS0-A0107-V0100-PATCH.pkg",
      "size": 1388314624,
      "mimetype": "application/octet-stream",
@@ -33,7 +33,7 @@
     },
     {
      "id": 3,
-     "name": "Starfall.Racers.v1.07.PS4.FPKG-HARBOR/readme.nfo",
+     "name": "Starfall.Racers.v1.07.PS4.FPKG/readme.nfo",
      "short_name": "readme.nfo",
      "size": 2048,
      "mimetype": "application/octet-stream",
