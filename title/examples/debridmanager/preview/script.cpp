@@ -61,6 +61,14 @@ std::vector<const Press *> script()
 		if (word.empty()) {
 			continue;
 		}
+		// debrid-manager: Task 8. "wait20" lets 20 press slots (6 frames each) pass: a sign-in's two-second poll, a burst
+		if (word.size() > 4 && word.compare(0, 4, "wait") == 0 && word.find_first_not_of("0123456789", 4) == std::string::npos) {
+			const int slots = std::atoi(word.c_str() + 4);
+			for (int i = 0; i < slots; i++) {
+				list.push_back(nullptr);
+			}
+			continue;
+		}
 		const Press *found = nullptr;
 		for (const Press &press : presses) {
 			if (word == press.word) {
@@ -68,7 +76,7 @@ std::vector<const Press *> script()
 			}
 		}
 		if (!found) {
-			std::fprintf(stderr, "DM_PREVIEW_INPUT: no button \"%s\" (up down left right cross circle triangle square l1 r1 l2 r2 options)\n",
+			std::fprintf(stderr, "DM_PREVIEW_INPUT: no button \"%s\" (up down left right cross circle triangle square l1 r1 l2 r2 options, waitN)\n",
 				word.c_str());
 			std::exit(2);
 		}
@@ -90,6 +98,9 @@ hui::InputFrame input_at(uint32_t frame)
 	const size_t index = (frame - firstFrame) / framesPerPress;
 	if (index >= list.size()) {
 		return input;
+	}
+	if (!list[index]) {
+		return input;   // a wait slot
 	}
 	const Press &press = *list[index];
 	input.pressed = hui::action_bit(press.action);

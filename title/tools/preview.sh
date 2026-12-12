@@ -14,7 +14,7 @@
 #   --out        where the PNG goes [title/build/preview/<scene>.png]
 #   --frames     the frame to write [120, or long enough for --input]
 #   --input      pad presses, one every 6 frames from frame 150: up down left right cross circle triangle
-#                square l1 r1 l2 r2 options [the scene's own script from scenes.cpp]
+#                square l1 r1 l2 r2 options, and waitN (N slots with no press) [the scene's own script from scenes.cpp]
 #   --daemon     start tests/fake_daemon.py on 127.0.0.1 and pass its port to the scene
 #                (DM_PREVIEW_DAEMON); scenes that read fixtures from tests/fixtures/ need no daemon
 #
@@ -57,7 +57,8 @@ fi
 if [[ -z $frames ]]; then
     frames=120
     if [[ -n $input ]]; then   # leave the pad time to press everything, then 40 frames for the springs to settle
-        presses=$(awk -F, '{print NF}' <<<"$input")
+        # (a wait20 word is twenty idle slots)
+        presses=$(awk -F, '{ n = 0; for (i = 1; i <= NF; i++) { w = $i; gsub(/ /, "", w); if (w ~ /^wait[0-9]+$/) n += substr(w, 5) + 0; else if (w != "") n++ } print n }' <<<"$input")
         frames=$((150 + 6 * presses + 40))
     fi
 fi
@@ -95,6 +96,8 @@ app="$build/app"
 mkdir -p "$app"
 ln -sfn "$assets" "$app/assets"
 ln -sfn "$title/dist/PPSA97630/shaders" "$app/shaders"
+# Settings > About reads the notices from the title's folder (debrid-manager: Task 8)
+if [[ -d $title/dist/PPSA97630/licenses ]]; then ln -sfn "$title/dist/PPSA97630/licenses" "$app/licenses"; fi
 rm -f "$out"
 printf 'frames %s\nscreenshot\nsamples debridmanager\n' "$frames" > "$app/test-run.txt"
 

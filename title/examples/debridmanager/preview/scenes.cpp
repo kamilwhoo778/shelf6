@@ -167,6 +167,76 @@ SceneSetup library_partial(const SceneEnv &env) {
 	return library(env, SectionId::TorBox, true, [](FixtureService &s) { s.fail("list?kind=usenet", "usenet is unavailable right now"); });
 }
 
+// ---- Settings and accounts (Task 8): fixtures for the status, the settings, the sign-in, the update and the folders ----
+
+// A connected service whose status is a fixture, a few hours into its run
+Snapshot settings_snapshot(const SceneEnv &env, const char *status_file) {
+	Snapshot s = connected();
+	s.daemon.health.uptime_s = 3 * 3600 + 12 * 60;
+	const std::string status = env.read_fixture(status_file);
+	if (!status.empty())
+		s.status.value = parse(status.c_str());
+	return s;
+}
+
+SceneSetup settings_scene(const SceneEnv &env, const char *status_file, SectionId section = SectionId::Settings, std::function<void(FixtureService &)> tune = nullptr,
+                          bool reduced = false) {
+	auto source = std::make_shared<FixedSource>(settings_snapshot(env, status_file));
+	auto service = std::make_shared<FixtureService>(env.fixtures_dir);
+	if (tune)
+		tune(*service);
+	source->respond([service](const Request &request) { return (*service)(request); });
+	SceneSetup setup;
+	setup.source = source;
+	setup.section = section;
+	setup.reduced_motion = reduced;
+	return setup;
+}
+
+SceneSetup settings_accounts(const SceneEnv &env) { return settings_scene(env, "status-accounts.json"); }
+SceneSetup settings_page(const SceneEnv &env) { return settings_scene(env, "status-accounts.json"); }
+SceneSetup settings_service_page(const SceneEnv &env) {
+	return settings_scene(env, "status-accounts.json", SectionId::Settings, [&env](FixtureService &s) {
+		const std::string newer = env.read_fixture("update-newer.json");
+		s.body("update", newer);
+	});
+}
+
+// The library of a signed-out TorBox: its sign-in card opens Settings > Accounts and starts the sign-in, whose card shows the
+// code the service handed out. With `done`, the service reports the account signed in on the first poll (two seconds in), and
+// its status then names the account.
+SceneSetup signin_scene(const SceneEnv &env, bool done, bool reduced = false) {
+	auto source = std::make_shared<FixedSource>(settings_snapshot(env, "status-signed-out.json"));
+	const auto make = [&env](const char *file) {
+		auto service = std::make_shared<FixtureService>(env.fixtures_dir);
+		service->body("signin?", env.read_fixture(file));
+		return service;
+	};
+	auto base = std::make_shared<FixtureService>(env.fixtures_dir);
+	auto waiting = make("signin-waiting.json");
+	auto success = make("signin-success.json");
+	source->respond([base, waiting, success, done](const Request &request) {
+		if (!request.post && request.path.compare(0, 7, "signin?") == 0)
+			return done ? (*success)(request) : (*waiting)(request);
+		return (*base)(request);
+	});
+	if (done) {
+		Snapshot later = settings_snapshot(env, "status-accounts.json");
+		later.seq = 2;
+		later.status.at_ms = 14000;
+		source->at(4.5, later);
+	}
+	SceneSetup setup;
+	setup.source = source;
+	setup.section = SectionId::TorBox;
+	setup.reduced_motion = reduced;
+	return setup;
+}
+SceneSetup signin_qr(const SceneEnv &env) { return signin_scene(env, false); }
+SceneSetup signin_success(const SceneEnv &env) { return signin_scene(env, true); }
+SceneSetup signin_success_reduced(const SceneEnv &env) { return signin_scene(env, true, true); }
+SceneSetup signin_qr_reduced(const SceneEnv &env) { return signin_scene(env, false, true); }
+
 // ---- Downloads (Task 7): the fixtures' jobs and streams, and a minute of speed history for the focused job ----
 
 // A connected, signed-in snapshot whose jobs (and Stream Installs) come from fixtures; at_ms is when the answer "arrived"
@@ -302,6 +372,21 @@ SceneSetup downloads_empty(const SceneEnv &env) {
 	DM_SCENE("library-install", "Stream Install of a pkg file asks first, with what the install does", "cross,down,down,right,cross,down,triangle", library_torbox) \
 	DM_SCENE("library-sort", "The Sort menu (square): six orders, the current one marked", "cross,square,down", library_torbox) \
 	DM_SCENE("library-filters", "The quick filters PS5 and PKG on: the list narrows, the count reads N of M entries", "cross,up,right,cross,right,right,cross", library_torbox) \
+	DM_SCENE("settings-accounts", "Settings > Accounts: TorBox signed in with its name, plan and expiry, Real-Debrid signed out, Premiumize not available in this build", "cross,down", settings_accounts) \
+	DM_SCENE("settings-signout", "Sign out asks first, with the safe choice focused", "cross,cross", settings_accounts) \
+	DM_SCENE("signin-qr", "A provider's sign-in card: the QR code, the user code in mono, the address, the amber scan line and the waiting dots", "cross,cross", signin_qr) \
+	DM_SCENE("signin-qr-reduced", "The same card with Reduce motion: no scan line, still dots", "cross,cross", signin_qr_reduced) \
+	DM_SCENE("signin-success", "The account came in: the check mark and the burst of amber sparks, mid-burst", "cross,cross,wait20", signin_success) \
+	DM_SCENE("signin-success-reduced", "The same with Reduce motion: the still check mark, no sparks", "cross,cross,wait20", signin_success_reduced) \
+	DM_SCENE("settings-downloads", "Settings > Downloads: the folder, unpack, archives, auto-remove, connections, files at a time and the date format", "cross,up,right,down,down,down,down,down", settings_page) \
+	DM_SCENE("folder-picker", "The folder picker: drives, breadcrumbs, folders and the files already in this one (dimmed)", "cross,up,right,down,cross", settings_page) \
+	DM_SCENE("settings-display", "Settings > Display: Reduce motion", "cross,up,right,right,down", settings_page) \
+	DM_SCENE("settings-service", "Settings > Service and updates: the service's version, port and uptime, a newer release, and the title's own update", "cross,up,right,right,right,down,down,down", settings_service_page) \
+	DM_SCENE("settings-about", "Settings > About: the version, What's new and Licences", "cross,up,right,right,right,right,down", settings_page) \
+	DM_SCENE("settings-whatsnew", "About > What's new: the release notes in a scrollable panel", "cross,up,right,right,right,right,down,cross", settings_page) \
+	DM_SCENE("settings-licences", "About > Licences: the staged notices in a scrollable panel", "cross,up,right,right,right,right,down,down,cross", settings_page) \
+	DM_SCENE("library-folder", "The confirmation's Choose folder (square): the folder picker over the download confirmation", "cross,down,down,right,cross,cross,square", library_torbox) \
+	DM_SCENE("library-confirm-folder", "A folder chosen in the picker: the confirmation names it as the destination", "cross,down,down,right,cross,cross,square,down,cross,triangle", library_torbox) \
 	DM_SCENE("downloads-active", "Downloads with three running transfers: amber filaments, speed, ETA and the 60 s sparkline of the focused one", "cross", downloads_active) \
 	DM_SCENE("downloads-mixed", "Downloads: waiting, failed with its error (focused), password needed, done and paused", "cross,down", downloads_mixed) \
 	DM_SCENE("downloads-full", "Downloads with every state and the Stream Installs: sweep, unpacking, storage, waiting for parts", "cross,down,down,down", downloads_full) \
