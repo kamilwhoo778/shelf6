@@ -14,8 +14,9 @@
  */
 #pragma once
 
-#include "app/concept.hpp"
 #include "core/input.hpp"
+#include "../core/shell_model.hpp"
+#include "../core/source.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -33,10 +34,18 @@ struct SceneEnv {
 	std::string read_fixture(const std::string &name) const;
 };
 
+// What a scene sets up: the data the shell reads (a scripted Snapshot, so nothing needs a live service),
+// the section it opens on, and the Reduce motion setting
+struct SceneSetup {
+	std::shared_ptr<dm::DataSource> source;
+	dm::SectionId section = dm::SectionId::TorBox;
+	bool reduced_motion = false;
+};
+
 struct Scene {
 	const char *name;        // what DM_PREVIEW_SCENE and preview.sh take
 	const char *description; // one line, for `preview.sh --list`
-	std::unique_ptr<hui::app::Concept> (*make)(hui::app::Context &, const SceneEnv &);
+	SceneSetup (*make)(const SceneEnv &);
 };
 
 // The registered scenes (scenes.cpp)

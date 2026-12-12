@@ -12,8 +12,8 @@
 #
 #   <scene>      a name registered in examples/debridmanager/preview/scenes.cpp (--list prints them)
 #   --out        where the PNG goes [title/build/preview/<scene>.png]
-#   --frames     the frame to write [120]
-#   --input      pad presses, one every 6 frames from frame 30: up down left right cross circle triangle
+#   --frames     the frame to write [120, or long enough for --input]
+#   --input      pad presses, one every 6 frames from frame 150: up down left right cross circle triangle
 #                square l1 r1 l2 r2 options
 #   --daemon     start tests/fake_daemon.py on 127.0.0.1 and pass its port to the scene
 #                (DM_PREVIEW_DAEMON); scenes that read fixtures from tests/fixtures/ need no daemon
@@ -32,7 +32,7 @@ stack=$(cd -- "${PS5_STACK_DIR:-$repo/..}" && pwd)
 build="$title/build/preview"
 fail() { echo "preview.sh: $*" >&2; exit 2; }
 
-scene="" out="" frames=120 input="" daemon=false list=false
+scene="" out="" frames="" input="" daemon=false list=false
 while (( $# )); do
     case "$1" in
         --out) out=${2:?--out needs a file}; shift 2 ;;
@@ -50,6 +50,13 @@ if $list; then
     exit 0
 fi
 [[ -n $scene ]] || fail "usage: preview.sh <scene> [--out file.png] [--frames N] [--input list] [--daemon] (--list shows the scenes)"
+if [[ -z $frames ]]; then
+    frames=120
+    if [[ -n $input ]]; then   # leave the pad time to press everything, then 40 frames for the springs to settle
+        presses=$(awk -F, '{print NF}' <<<"$input")
+        frames=$((150 + 6 * presses + 40))
+    fi
+fi
 [[ $frames =~ ^[0-9]+$ && $frames -gt 0 ]] || fail "--frames wants a positive number"
 [[ -n $out ]] || out="$build/$scene.png"
 mkdir -p "$(dirname "$out")"

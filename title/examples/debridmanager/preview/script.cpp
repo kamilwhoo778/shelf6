@@ -18,7 +18,7 @@ namespace dm::preview {
 
 namespace {
 
-constexpr uint32_t firstFrame = 30;
+constexpr uint32_t firstFrame = 150; // after the startup screen has handed over to the shell
 constexpr uint32_t framesPerPress = 6;
 
 struct Press {
