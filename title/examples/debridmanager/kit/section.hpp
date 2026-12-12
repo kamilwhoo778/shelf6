@@ -11,6 +11,10 @@
 //  - Everything a section draws sits inside `area` (the 1920x1080 canvas minus the 96/54 px safe margins,
 //    the rail, the status strip and the hint bar) except dialogs, which use the overlay list.
 //  - Text is at least 24 px. Sounds and rumble go through `feedback`.
+//  - Cards and rows that take the pad's focus use focus depth, as the rail does: keep a dm::FocusDepth
+//    (core/focus_depth.hpp), call focus(index) and update(dt, context.reduced_motion) in update(), and draw
+//    each card inside a DepthScope (depth.hpp). The focused card steps forward (1.035), the others back
+//    (0.985) and 8% dimmer, on springs; under Reduce motion the change is instant.
 #pragma once
 
 #include "../core/shell_model.hpp"

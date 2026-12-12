@@ -87,7 +87,7 @@ SceneSetup startup_error(const SceneEnv &) {
 	Snapshot s;
 	s.seq = 1;
 	s.daemon.state = DaemonState::Failed;
-	s.daemon.reason = "No payload loader is running (port 9021). Start one, then reopen Debrid Manager.";
+	s.daemon.reason = "No payload loader is running (port 9021). Start one, then choose Try again.";
 	return with(s);
 }
 

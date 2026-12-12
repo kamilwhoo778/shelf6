@@ -159,7 +159,7 @@ private:
 	void connect(const Scan &s);
 	void begin_wait(bool lost);
 	void do_send(bool replacing);
-	std::string send_reason(const SendResult &r) const;
+	std::string send_reason(const SendResult &r, bool replacing) const;
 	bool new_enough(const Health &h) const;
 
 	Net &net_;

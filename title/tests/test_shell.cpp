@@ -129,7 +129,7 @@ TEST(startup_text_is_plain_language) {
 	CHECK(!t.failed && !t.done);
 	CHECK_EQ(t.headline, std::string("Starting the Debrid Manager service"));
 	d.state = DaemonState::Failed;
-	d.reason = "No payload loader is running (port 9021). Start one, then reopen Debrid Manager.";
+	d.reason = "No payload loader is running (port 9021). Start one, then choose Try again.";
 	t = startup_text(d);
 	CHECK(t.failed);
 	CHECK_EQ(t.detail, d.reason);

@@ -240,15 +240,17 @@ void Supervisor::begin_wait(bool lost) {
 	deadline_ms_ = clock_.now_ms() + config_.start_timeout_ms;
 }
 
-std::string Supervisor::send_reason(const SendResult &r) const {
+// replacing: the older service is still running and there is no Try again button, so the way out is to reopen the app
+std::string Supervisor::send_reason(const SendResult &r, bool replacing) const {
+	const std::string then = replacing ? ", then reopen Debrid Manager." : ", then choose Try again.";
 	switch (r.status) {
 	case SendStatus::Missing: return "The Debrid Manager service is missing from this app";
 	case SendStatus::NotElf:
 	case SendStatus::TooLarge: return "The Debrid Manager service in this app is damaged";
 	case SendStatus::NoLoader:
-		return "No payload loader is running (port " + std::to_string(kLoaderPort) + "). Start one, then reopen Debrid Manager.";
+		return "No payload loader is running (port " + std::to_string(kLoaderPort) + "). Start one" + then;
 	default:
-		return "The payload loader did not accept the Debrid Manager service. Start it again, then reopen Debrid Manager.";
+		return "The payload loader did not accept the Debrid Manager service. Start it again" + then;
 	}
 }
 
@@ -258,10 +260,10 @@ void Supervisor::do_send(bool replacing) {
 		if (replacing) {
 			// The older service still works: stay with it and say why it was not replaced
 			status_.state = DaemonState::Connected;
-			status_.warning = "The Debrid Manager service could not be updated. " + send_reason(r);
+			status_.warning = "The Debrid Manager service could not be updated. " + send_reason(r, true);
 			return;
 		}
-		fail(send_reason(r));
+		fail(send_reason(r, false));
 		return;
 	}
 	elf_sent_ = true;

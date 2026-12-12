@@ -146,7 +146,7 @@ TEST(supervisor_absent_loader_missing) {
 	s.tick();
 	CHECK_EQ(name_of(s), std::string("failed"));
 	CHECK_EQ(s.status().reason,
-	         std::string("No payload loader is running (port 9021). Start one, then reopen Debrid Manager."));
+	         std::string("No payload loader is running (port 9021). Start one, then choose Try again."));
 	CHECK_EQ(s.sends(), 0);
 	CHECK(!s.elf_sent());
 }

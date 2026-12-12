@@ -2,6 +2,7 @@
 // interface (section.hpp). Tasks 6 to 10 swap the real screens in here, one entry at a time.
 #include "section.hpp"
 
+#include <algorithm>
 #include <string>
 
 #include "icons.hpp"
@@ -17,13 +18,27 @@ namespace {
 struct Words {
 	std::string headline;
 	std::string body;
+	double bar = -1.0; // 0..1: draw a progress bar of this much; negative: none
 };
 
 // What each section says while it has nothing to show. Plain language, one idea per line.
-Words empty_words(SectionId id, bool signed_in, int active) {
-	if (id == SectionId::Downloads && active > 0)
-		return {std::to_string(active) + (active == 1 ? " download is running" : " downloads are running"),
-		        "The full list, with each file's speed and progress, comes next."};
+Words empty_words(SectionId id, bool signed_in, const Snapshot &snapshot) {
+	if (id == SectionId::Downloads) {
+		// Until the real list arrives (Task 7), say what the service says: how many, how fast, how far
+		const Progress progress = aggregate_progress(snapshot);
+		if (progress.active > 0) {
+			Words w;
+			w.headline = std::to_string(progress.active) + (progress.active == 1 ? " download is running" : " downloads are running");
+			w.body = format_speed(snapshot.summary.speed);
+			if (progress.known) {
+				w.body += ", " + std::to_string(static_cast<int>(progress.fraction * 100.0)) + "% done";
+				w.bar = progress.fraction;
+			}
+			return w;
+		}
+		if (snapshot.summary.total > 0)
+			return {"Nothing is downloading", "Your finished downloads are listed here.", -1.0};
+	}
 	switch (id) {
 	case SectionId::TorBox:
 		return signed_in ? Words{"TorBox is signed in", "Your TorBox library will be listed here."}
@@ -53,7 +68,7 @@ public:
 
 	void draw(const SectionDraw &d) const override {
 		const Tokens &k = tokens();
-		const Words words = empty_words(id_, provider_signed_in(d.snapshot, id_), d.snapshot.summary.active);
+		const Words words = empty_words(id_, provider_signed_in(d.snapshot, id_), d.snapshot);
 		const float w = 860.0f, h = 400.0f;
 		const Rect card{d.area.cx() - w / 2, d.area.cy() - h / 2 - 10.0f, w, h};
 		hui::ui::Painter paint(d.list, context_.fonts, context_.theme);
@@ -64,8 +79,16 @@ public:
 		d.list.ring(card.cx(), icon_y, 58.0f, 2.0f, k.accent.with_alpha(0.45f));
 		draw_section_icon(d.list, context_.fonts, id_, card.cx(), icon_y, 58.0f, k.accent);
 		hui::ui::text(d.list, context_.fonts.display, words.headline, card.cx(), card.y + 232.0f, 44.0f, k.text, hui::gfx::Align::center);
-		hui::ui::paragraph(d.list, context_.fonts.regular, words.body, card.cx(), card.y + 288.0f, 28.0f, w - 140.0f, 40.0f, k.muted, 3,
-		                   hui::gfx::Align::center);
+		if (words.bar >= 0.0) {
+			// the aggregate progress: a track, the amber fill, then the speed and how far
+			const Rect track{card.cx() - 280.0f, card.y + 268.0f, 560.0f, 14.0f};
+			d.list.rounded_rect(track, 7.0f, k.line);
+			d.list.rounded_rect({track.x, track.y, std::max(14.0f, track.w * static_cast<float>(words.bar)), track.h}, 7.0f, k.accent);
+			hui::ui::text(d.list, context_.fonts.regular, words.body, card.cx(), card.y + 332.0f, 28.0f, k.muted, hui::gfx::Align::center);
+		} else {
+			hui::ui::paragraph(d.list, context_.fonts.regular, words.body, card.cx(), card.y + 288.0f, 28.0f, w - 140.0f, 40.0f, k.muted, 3,
+			                   hui::gfx::Align::center);
+		}
 	}
 
 private:

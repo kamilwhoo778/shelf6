@@ -1,6 +1,7 @@
 #include "app.hpp"
 
 #include "../core/version.hpp"
+#include "depth.hpp"
 #include "icons.hpp"
 #include "theme.hpp"
 
@@ -190,6 +191,8 @@ void App::update_effects(float dt) {
 		light_x_ = ease_toward(light_x_, t.x, dt, 0.6f);
 		light_y_ = ease_toward(light_y_, t.y, dt, 0.6f);
 	}
+	rail_depth_.focus(zone_ == Zone::Rail ? current_ : -1);
+	rail_depth_.update(dt, !started_ || reduced_);
 	tab_pulse_ = std::max(0.0f, tab_pulse_ - dt * 5.0f);
 	try_pulse_.update(dt, 6.0f);
 }
@@ -228,6 +231,7 @@ void App::update_menu(const InputFrame &input, hui::ui::Feedback &fb) {
 			fb.play(Cue::select);
 			break;
 		case MenuItem::ReduceMotion:
+			// TODO(Task 8, Settings): persist Reduce motion; until then it lasts for this run only
 			context_.settings.reduced_motion = !context_.settings.reduced_motion;
 			context_.settings_changed = true;
 			fb.play(Cue::toggle);
@@ -398,6 +402,16 @@ void App::draw(hui::app::Frame &frame) const {
 		list.image(res_.backdrop_texture, {-kW * 0.02f + dx, -kH * 0.02f + dy, kW * 1.04f, kH * 1.04f}, hui::gfx::kFullUv,
 		           Color{0.36f, 0.36f, 0.36f, 0.88f});
 	}
+	// Calm surfaces for the text: a graphite fog gathers behind the rail and the top strip (the landscape's
+	// bright streaks stay visible in the centre and on the right)
+	{
+		const float shell = (1.0f - smooth01(startup_amount_)) * smooth01(shell_in_);
+		if (shell > 0.003f) {
+			const Color fog{k.page.r, k.page.g, k.page.b, 1.0f};
+			list.shadow({0.0f, -40.0f, 560.0f, kH + 80.0f}, 0.0f, 190.0f, fog.with_alpha(0.94f * shell));
+			list.shadow({300.0f, -150.0f, kW - 300.0f, 330.0f}, 0.0f, 150.0f, fog.with_alpha(0.90f * shell));
+		}
+	}
 	// the amber light that follows the focus
 	{
 		const float breathe = reduced_ ? 0.0f : hui::ui::breathe(fx_time_, 6.0f);
@@ -491,63 +505,62 @@ void App::draw_rail(DrawList &list, float) const {
 	const float in = smooth01(shell_in_);
 	list.push_transform(1.0f, 0.0f, 0.0f, (1.0f - in) * -36.0f, 0.0f);
 	list.shadow({rail.x, rail.y + 8.0f, rail.w, rail.h}, 22.0f, 28.0f, Color{0, 0, 0, 0.45f});
-	list.bordered_rect(rail, 22.0f, k.card.with_alpha(0.82f), 1.0f, k.line.with_alpha(0.9f));
+	list.bordered_rect(rail, 22.0f, k.card.with_alpha(0.92f), 1.0f, k.line.with_alpha(0.9f));
 
 	// header: the mark and the name
 	draw_mark_flat(list, rail.x + 46.0f, rail.y + 56.0f, 46.0f, k.accent);
 	hui::ui::text(list, fonts.display, "Debrid Manager", rail.x + 80.0f, base(rail.y + 56.0f, 25.0f), 25.0f, k.text);
 	list.rounded_rect({rail.x + 20.0f, rail.y + 100.0f, rail.w - 40.0f, 1.5f}, 0.0f, k.line);
 
-	// the amber pill glides to the current section
+	// the amber pill glides to the current section, and stands out with the focused item (focus depth)
 	const Rect pill = pill_.value();
 	const float on_rail = rail_focus_;
-	list.shadow({pill.x, pill.y + 4.0f, pill.w, pill.h}, 20.0f, 18.0f, k.accent.with_alpha(0.28f * on_rail));
-	list.rounded_rect(pill, 20.0f, k.accent.with_alpha(0.16f + 0.80f * on_rail));
-	if (on_rail < 0.99f)
-		list.bordered_rect(pill, 20.0f, Color{0, 0, 0, 0}, 2.0f, k.accent.with_alpha(0.55f * (1.0f - on_rail)));
+	{
+		DepthScope scope(list, pill, rail_depth_, current_);
+		list.shadow({pill.x, pill.y + 4.0f, pill.w, pill.h}, 20.0f, 18.0f, k.accent.with_alpha(0.28f * on_rail));
+		list.rounded_rect(pill, 20.0f, k.accent.with_alpha(0.16f + 0.80f * on_rail));
+		if (on_rail < 0.99f)
+			list.bordered_rect(pill, 20.0f, Color{0, 0, 0, 0}, 2.0f, k.accent.with_alpha(0.55f * (1.0f - on_rail)));
+	}
 
 	const Progress progress = aggregate_progress(*snapshot_);
 	for (int i = 0; i < kSectionCount; i++) {
 		const SectionId id = static_cast<SectionId>(i);
 		const Rect r = rail_item_rect(i);
+		// the neighbours of the focused item step back and dim a little
+		DepthScope scope(list, r, rail_depth_, i);
 		// how much of the pill is under this item right now: 1 on it, 0 two items away
 		const float under = smooth01(1.0f - std::fabs(pill.cy() - r.cy()) / 70.0f);
 		const Color on_pill = mix(k.accent, k.accent_text, on_rail);
-		const Color ink = mix(k.muted, on_pill, under);
-		const float icon_x = r.x + 40.0f, icon_y = r.cy();
+		const Color ink = scope.tint(mix(k.muted, on_pill, under));
+		const float icon_x = r.x + 36.0f, icon_y = r.cy();
+		// the status column: signed-in dots and the active count sit on one vertical line at the row's right end
+		const float column_x = r.x + r.w - 26.0f;
 		draw_section_icon(list, fonts, id, icon_x, icon_y, 44.0f, ink);
 		if (id == SectionId::Downloads && progress.active > 0) {
-			// the aggregate progress ring around the icon, and how many are active at the row's end
+			// the aggregate progress ring around the icon, and how many are active
 			const Color track = mix(k.line, k.accent_text, under * on_rail).with_alpha(0.55f);
 			const Color fill = mix(k.accent, k.accent_text, under * on_rail);
 			list.ring(icon_x, icon_y, 27.0f, 3.0f, track);
 			if (ring_.value > 0.004f)
 				list.arc(icon_x, icon_y, 28.5f, 5.0f, 0.0f, std::max(ring_.value, 0.03f) * 2.0f * kPi, fill, true);
-			const float bx = r.x + r.w - 26.0f;
-			list.circle(bx, icon_y, 16.0f, fill);
+			list.circle(column_x, icon_y, 16.0f, fill);
 			const std::string count = progress.active > 9 ? "9+" : std::to_string(progress.active);
-			hui::ui::text(list, fonts.semibold, count, bx, base(icon_y, 24.0f), 24.0f, mix(k.accent_text, k.accent, under * on_rail), Align::center);
+			hui::ui::text(list, fonts.semibold, count, column_x, base(icon_y, 24.0f), 24.0f, mix(k.accent_text, k.accent, under * on_rail), Align::center);
 		}
-		hui::ui::text(list, fonts.semibold, section_label(id), r.x + 84.0f, base(r.cy(), 28.0f), 28.0f, mix(k.text, on_pill, under));
+		hui::ui::text(list, fonts.semibold, section_label(id), r.x + 80.0f, base(r.cy(), 26.0f), 26.0f, scope.tint(mix(k.text, on_pill, under)));
 		if (is_provider(id)) {
 			// signed in or not, at a glance
-			const bool signed_in = provider_signed_in(*snapshot_, id);
-			const float dx = r.x + r.w - 26.0f;
-			if (signed_in) {
-				list.circle(dx, r.cy(), 10.0f, mix(k.card, k.accent_text, under * on_rail).with_alpha(under > 0.5f ? 0.9f : 0.0f));
-				list.circle(dx, r.cy(), 7.5f, k.success);
+			if (provider_signed_in(*snapshot_, id)) {
+				list.circle(column_x, r.cy(), 10.0f, mix(k.card, k.accent_text, under * on_rail).with_alpha(under > 0.5f ? 0.9f : 0.0f));
+				list.circle(column_x, r.cy(), 7.5f, scope.tint(k.success));
 			} else {
-				list.ring(dx, r.cy(), 8.0f, 2.0f, mix(k.control, k.accent_text, under * on_rail));
+				list.ring(column_x, r.cy(), 8.0f, 2.0f, scope.tint(mix(k.control, k.accent_text, under * on_rail)));
 			}
 		}
-		if (i == 2)
-			list.rounded_rect({rail.x + 20.0f, r.y + r.h + 14.0f, rail.w - 40.0f, 1.5f}, 0.0f, k.line);
 	}
-
-	// the footer: which version of the service this is
-	list.rounded_rect({rail.x + 20.0f, rail.y + rail.h - 76.0f, rail.w - 40.0f, 1.5f}, 0.0f, k.line);
-	const std::string version = std::string("Version ") + kAppVersion;
-	hui::ui::text(list, fonts.mono, version, rail.x + 28.0f, base(rail.y + rail.h - 38.0f, 24.0f), 24.0f, k.muted);
+	// the dividers between the groups
+	list.rounded_rect({rail.x + 20.0f, rail_item_rect(2).y + 80.0f + 14.0f, rail.w - 40.0f, 1.5f}, 0.0f, k.line);
 	list.pop_transform();
 }
 
@@ -558,7 +571,7 @@ void App::draw_strip(DrawList &list, float) const {
 	const float in = smooth01(shell_in_);
 	list.push_transform(1.0f, 0.0f, 0.0f, 0.0f, (1.0f - in) * -20.0f);
 	list.shadow({strip.x, strip.y + 6.0f, strip.w, strip.h}, 22.0f, 22.0f, Color{0, 0, 0, 0.35f});
-	list.bordered_rect(strip, 22.0f, k.card.with_alpha(0.74f), 1.0f, k.line.with_alpha(0.9f));
+	list.bordered_rect(strip, 22.0f, k.card.with_alpha(0.90f), 1.0f, k.line.with_alpha(0.9f));
 
 	// the section's title
 	hui::ui::text(list, fonts.display, section_label(current()), strip.x + 30.0f, base(strip.cy(), 36.0f), 36.0f, k.text);
@@ -572,17 +585,22 @@ void App::draw_strip(DrawList &list, float) const {
 		x -= 36.0f;
 	};
 	bool any = false;
+	// Each field keeps a slot as wide as its widest text, so the numbers changing never move their neighbours
+	// (the UI font has no tabular figures; the slots do the same job)
+	const auto slot = [&](const std::string &text, const char *widest) {
+		return std::max(fonts.regular.measure(text, 26.0f), fonts.regular.measure(widest, 26.0f));
+	};
 	if (!t.transfers.empty()) {
-		const float w = fonts.mono.measure(t.transfers, 24.0f);
-		hui::ui::text(list, fonts.mono, t.transfers, x, base(cy, 24.0f), 24.0f, t.transfers_active ? k.accent : k.muted, Align::right);
+		const float w = std::max(slot(t.transfers, "99 active, 999.9 MB/s"), fonts.regular.measure("No active transfers", 26.0f));
+		hui::ui::text(list, fonts.regular, t.transfers, x, base(cy, 26.0f), 26.0f, t.transfers_active ? k.accent : k.muted, Align::right);
 		x -= w;
 		any = true;
 	}
 	if (!t.space.empty()) {
 		if (any)
 			separator();
-		const float w = fonts.mono.measure(t.space, 24.0f);
-		hui::ui::text(list, fonts.mono, t.space, x, base(cy, 24.0f), 24.0f, k.muted, Align::right);
+		const float w = slot(t.space, "9999 GB free");
+		hui::ui::text(list, fonts.regular, t.space, x, base(cy, 26.0f), 26.0f, k.muted, Align::right);
 		x -= w;
 		any = true;
 	}
@@ -711,7 +729,7 @@ void App::draw_menu(DrawList &list, std::uint32_t glass) const {
 		}
 		hui::ui::text(list, fonts.semibold, label, r.x + 24.0f, base(r.cy(), 28.0f), 28.0f, ink);
 		if (value)
-			hui::ui::text(list, fonts.mono, value, r.x + r.w - 24.0f, base(r.cy(), 26.0f), 26.0f, mix(k.muted, k.accent_text, under), Align::right);
+			hui::ui::text(list, fonts.semibold, value, r.x + r.w - 24.0f, base(r.cy(), 26.0f), 26.0f, mix(k.muted, k.accent_text, under), Align::right);
 		(void)focused;
 	}
 	list.pop_transform();

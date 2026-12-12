@@ -46,10 +46,8 @@
 
 namespace ps5ui {
 
-// The screen of a title made with new-title.py --ui: its copy of one of the
-// kit's designs, in examples/<program>/kit/screen.cpp (compiled outside the
-// program's namespace, as every file in a program's kit/ folder is).
-std::unique_ptr<hui::app::Concept> make_screen(hui::app::Context &context);
+// debrid-manager: the template's make_screen() (the kit design copied into examples/<program>/kit/screen.cpp)
+// is gone; the program's screen is dm::ui::App (examples/debridmanager/kit/app.hpp), built by debridmanager.cpp.
 
 // The title's theme: the one picked on the start screen's Themes, kept in
 // /app0/hui/theme.txt. It styles the start screen, the Samples menu and the

@@ -7,6 +7,7 @@
 #pragma once
 
 #include "app/concept.hpp"
+#include "../core/focus_depth.hpp"
 #include "../core/mark_geometry.hpp"
 #include "../core/pngdecode.hpp"
 #include "../core/shell_model.hpp"
@@ -117,6 +118,7 @@ private:
 	std::string last_error_toast_;
 
 	hui::ui::SpringRect pill_;
+	FocusDepth rail_depth_{kSectionCount}; // the rail items' focus depth (core/focus_depth.hpp)
 	hui::tween::Spring ring_;      // the Downloads ring's value
 	float rail_focus_ = 1.0f;      // 1: the rail has the pad, 0: the content has it
 	float light_x_ = 960.0f, light_y_ = 540.0f;
