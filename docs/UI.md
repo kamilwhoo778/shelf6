@@ -42,8 +42,8 @@ A left rail lists TorBox, Real-Debrid, Premiumize, Downloads, Install and Settin
 | ○ | close the panel or dialog; on a screen, back to the list of sections |
 | △ / □ | search and sort in libraries; the other actions of a card elsewhere (the hint bar says which) |
 | L1 / R1 | previous and next section (not while a dialog or panel is open) |
-| R2 | refresh a library |
-| OPTIONS | the menu, including Close |
+| L2 / R2 | page up and down a library (hold to go faster) |
+| OPTIONS | the menu: Go to top, Refresh library and Close |
 | L3 + R3 held for a second | show or hide the frame-time readout (never saved) |
 
 ## One item model
@@ -54,7 +54,7 @@ Premiumize group inventories are cached and loaded with at most two metadata req
 
 ## Search and sorting
 
-Search defaults to the selected provider; All providers is explicit. Premiumize searches the same groups and their included filenames. Loading or failed inventories stay visibly incomplete. Real-Debrid and TorBox page their lists: search and sorting cover the loaded entries until more pages are read. A short page cannot override an authoritative remaining total, and repeated or prematurely exhausted pages report incomplete coverage.
+Search defaults to the selected provider; All providers is explicit. Premiumize searches the same groups and their included filenames. Loading or failed inventories stay visibly incomplete. Real-Debrid and TorBox lists arrive a page at a time and the whole library is fetched by itself: search and sorting cover the entries loaded so far and take in each page as it arrives. A short page cannot override an authoritative remaining total, and repeated or prematurely exhausted pages report incomplete coverage.
 
 Title, size and date can be sorted in either direction. Unknown values stay last. PS4 + PS5 matches either platform; FPKG narrows results by release-name and file-extension heuristics. The sort order and the filters are kept for the next start.
 

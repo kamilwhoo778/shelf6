@@ -8,7 +8,7 @@ Debrid Manager is a full-screen app on the PS5 home screen. You use it with the 
 
 Have a jailbroken PS5 with these running:
 
-- a **payload loader** that accepts ELF files on port 9021 (for example elfldr). The app uses it to start the background service. After a console restart, start the loader before you open the app.
+- a **payload loader** that accepts ELF files on port 9021 (for example elfldr or etaHEN). The app uses it to start the background service, so the loader must be running before you open the app. After a console restart, start the loader first.
 - **ShadowMountPlus**, which puts homebrew titles from `/data/homebrew` on the home screen. The Install screen uses it too. Without it, `.pkg` files can still be installed through the console's own installer (shsrv), but game folders and disk images need it.
 
 You also need a network connection and at least one TorBox, Real-Debrid or Premiumize account. A phone is handy for approving the sign-in, but nothing is typed or opened on it except the code.
@@ -18,15 +18,24 @@ You also need a network connection and at least one TorBox, Real-Debrid or Premi
 1. Download `PPSA97630.zip` from the [latest release](https://github.com/JohninNLD/debrid-manager-ps5/releases/latest).
 2. Unpack it on your PC. The result is one folder named `PPSA97630`.
 3. Copy that folder to `/data/homebrew/PPSA97630` on the console (for example with an FTP client; the console's FTP server is usually on port 2120).
-4. Let ShadowMountPlus pick it up, for example by starting it again or asking it to scan. **Debrid Manager** appears on the home screen.
+4. **Check the file permissions.** FTP uploads often lose them, and the app will not start without them. If your FTP client does not keep permissions, set `eboot.bin` and every `.prx` and `.elf` file to 755 with `SITE CHMOD 755 <path>`:
 
-The service, `debrid-manager.elf`, is inside the app. You do not send it to the console yourself.
+   ```
+   SITE CHMOD 755 /data/homebrew/PPSA97630/eboot.bin
+   SITE CHMOD 755 /data/homebrew/PPSA97630/sce_module/libc.prx
+   SITE CHMOD 755 /data/homebrew/PPSA97630/assets/debrid-manager.elf
+   ```
+
+   Many clients have a command line or a "raw command" box for this; in a plain `ftp` client the command is `quote SITE CHMOD 755 <path>`.
+5. Let ShadowMountPlus pick it up, for example by starting it again or asking it to scan. **Debrid Manager** appears on the home screen.
+
+The service, `debrid-manager.elf`, is inside the app. You do not send it to the console yourself. If you used an older Debrid Manager payload and Payload Manager still loads it automatically, turn that autoload off: the app starts its own service.
 
 ## Open it the first time
 
-1. Open **Debrid Manager** from the home screen. The mark on the start screen turns while the app looks for its service. When none is running, the app sends the one it carries to the payload loader and waits for it to answer.
+1. Make sure the payload loader is running, then open **Debrid Manager** from the home screen. The mark on the start screen turns while the app looks for its service. When none is running, the app sends the one it carries to the payload loader and waits for it to answer.
 2. If something is missing, the start screen says what in plain words, for example that no payload loader is running. Fix that, then open the app again.
-3. The app opens on the first section. L1 and R1 move between sections, and the bottom of the screen always shows what each button does.
+3. The app opens on the first section. L1 and R1 move between sections, and the bottom of the screen always shows what each button does. Once a service is connected, its library loads by itself; L2 and R2 move a screen at a time, and **OPTIONS** has **Go to top** and **Refresh library**.
 
 Closing the app does not stop the service: downloads and installs carry on. A console restart does, so start the loader again and open the app.
 

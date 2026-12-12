@@ -4,9 +4,9 @@
 
 Everything is done with the controller. **L1** and **R1** switch between TorBox, Real-Debrid, Premiumize, Downloads, Install and Settings, and the bar at the bottom of the screen always shows what each button does right now. **✕** selects, **○** closes a panel or dialog or, on a screen, moves back to the list of sections, and **OPTIONS** opens the menu (it can close the app).
 
-![A TorBox library: two columns of cards, the focused one lifted](ui/library.png)
+![A TorBox library: two columns of cards, the focused one lifted](ui/app-library.png)
 
-*Screens in this guide are rendered on a Mac from sample data, not captured on a console. The names are made up.*
+*Rendered by the app's preview tool on a Mac from sample data; on the PS5 it looks the same. The names are made up.*
 
 ## Find a download
 
@@ -17,7 +17,7 @@ Open **TorBox**, **Real-Debrid** or **Premiumize**. Each service has one library
 - **PS4, PS5, FPKG, PKG and PPSA** are filter chips above the cards: move to one and press ✕ to turn it on or off. PS4 and PS5 together include either platform; the other chips narrow the set further. PKG matches `.pkg` names and PPSA matches PS5 title IDs. These filters inspect names and included filenames, so they do not prove package type or compatibility.
 - **L2 / R2 Page** move a screenful of cards up or down; hold them to go faster. Holding up or down also speeds up after a moment. **Options → Go to top** jumps back to the first card, and **Options → Refresh library** asks the services again.
 
-Your whole library loads by itself, page after page, for every connected service: there is nothing to press. A line at the end of the cards says how many items have arrived so far, and search and the filters take in each page as it comes. If a page fails, what has loaded stays, the library says which service stopped, and **Options → Refresh library** goes on from that page. A service that is not signed in shows a card that takes you to **Settings → Accounts**.
+Your whole library loads by itself, page after page, for every connected service: there is nothing to press and no Load more. A line at the end of the cards reads "Loading your library… N so far" until the last page has arrived, and search and the filters take in each page as it comes. If a page fails, what has loaded stays, the library says which service stopped, and **Options → Refresh library** goes on from that page. A service that is not signed in shows a card that takes you to **Settings → Accounts**.
 
 ## Download and manage files
 
@@ -29,7 +29,7 @@ A `.pkg` file can also offer **△ Install** (Stream Install) in the file list w
 
 ## Install games and packages
 
-![The Install screen: packages with their icon, kind, version, size and state](ui/install.png)
+![The Install screen: packages with their icon, kind, version, size and state](ui/app-install.png)
 
 When a download finishes (and is unpacked), the **Install** screen lists what it holds: packages (base games, patches and DLC), game folders and disk images, with their icons. A finished download's own **Install** button in Downloads opens this screen on that download.
 
