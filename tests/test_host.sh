@@ -3,7 +3,9 @@
 # lists, folder picker, downloads (multi-connection, single connection without Range, broken connections,
 # pause/resume, cancel, restart resume), Real-Debrid (token renewal, unrestricted links), Premiumize (the cloud,
 # transfers, direct links), the update check, title updates (a swap, refusals, rollback, waiting for the title,
-# recovery after a crash), the health endpoint and the title header.
+# recovery after a crash), installing finished downloads through a stand-in for ShadowMountPlus (classification,
+# the queue, folders and images, guards, delete after install, auto-install, the allow-list, the fallback through
+# shsrv), the health endpoint and the title header.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 bin=$here/build/host/debrid-manager
@@ -1048,6 +1050,432 @@ check "key not in log" bash -c "! grep -rq test-key-0000 $work/app/log.txt $work
 post quit -X POST > /dev/null
 sleep 1
 check "quit stops server" bash -c "! curl -s -m 2 $base/api/status > /dev/null"
+
+# ---------- installing finished downloads (ShadowMountPlus is played by tests/mock_smp.py) ----------
+# A second copy of the app with a data folder of its own; the mock lists the real files below $work, and the drives
+# are folders below $work/inst (DEBRID_TEST_DATA and DEBRID_TEST_MNT stand for /data and /mnt).
+iport=18082 imock=18343
+ibase=http://127.0.0.1:$iport
+imockurl=http://127.0.0.1:$imock
+idl=$work/inst/dl
+idata=$work/inst/data imnt=$work/inst/mnt
+mkdir -p "$idl" "$idata/homebrew" "$imnt/usb0" "$imnt/usb1" "$imnt/usb2/homebrew" "$work/inst/outside"
+true > "$work/imock.log"
+python3 -I "$here/tests/mock_smp.py" $imock "$work/imock.log" "$work" > "$work/imock-server.log" 2>&1 &
+pids+=($!)
+for _ in $(seq 50); do curl -s -o /dev/null "$imockurl/control/state" && break; sleep 0.1; done
+echo "/user 1000000000000" > "$work/inst-free"
+ienv=("${app_env[@]}" TORBOX_PORT=$iport TORBOX_APP_DIR=$work/app-inst TORBOX_DOWNLOADS=$idl DEBRID_SMP_PORT=$imock
+    DEBRID_TEST_FREE_FILE=$work/inst-free DEBRID_TEST_DATA=$idata DEBRID_TEST_MNT=$imnt DEBRID_TEST_VERIFY_MS=3000 DEBRID_TEST_DESTS_TTL_MS=200
+    DEBRID_HOMEBREW_DIR=$work/inst/brew)
+env "${ienv[@]}" "$bin" >> "$work/app-inst.log" 2>&1 &
+ipid=$!
+pids+=($ipid)
+for _ in $(seq 50); do curl -s "$ibase/api/status" > /dev/null && break; sleep 0.1; done
+
+iget() { curl -s -m 20 "$ibase/api/$1"; }
+ipost() { local p=$1; shift; curl -s -m 20 -H 'X-Debrid-Manager: 1' "$@" "$ibase/api/$p"; }
+ictl() { curl -s -m 20 "$imockurl/control?$1" > /dev/null; }
+imock_state() { curl -s "$imockurl/control/state"; }
+ifield() { # path-suffix field: that field of the item whose path ends with the suffix
+    iget installs | jq_ "([i for i in d['items'] if i['path'].endswith('$1')] or [{}])[0].get('$2')"
+}
+ipath() { iget installs | jq_ "[i['path'] for i in d['items'] if i['path'].endswith('$1')][0]"; }
+wait_field() { # suffix field value seconds
+    for _ in $(seq $(($4 * 10))); do [[ $(ifield "$1" "$2") == "$3" ]] && return 0; sleep 0.1; done
+    echo "     $1 $2 is $(ifield "$1" "$2") (state $(ifield "$1" state): $(ifield "$1" error))"; return 1
+}
+wait_item() { # suffix seconds: the item is listed
+    for _ in $(seq $(($2 * 10))); do [[ $(ifield "$1" path) != None ]] && return 0; sleep 0.1; done; return 1
+}
+ijob() { iget jobs | jq_ "([j for j in d['jobs'] if j['id']==$1] or [{}])[0].get('$2')"; }
+mkpack() { python3 -I "$here/tests/make_install_pack.py" "$work/served/$1" "${@:2}"; }
+ifetch() { # zip subdir [more form args]: downloads a pack into $idl/<subdir> and waits until it is unpacked
+    local id
+    id=$(ipost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/local/$1" -d "name=$1" \
+        --data-urlencode "folder=$idl" --data-urlencode "subdir=$2" "${@:3}" | jq_ 'd.get("id", d.get("error"))')
+    for _ in $(seq 300); do [[ $(ijob "$id" state) == done ]] && { sleep 0.3; return 0; }; sleep 0.1; done
+    echo "     job $id is $(ijob "$id" state): $(ijob "$id" err)"; return 1
+}
+ireq() { # path-suffix form args...: POST installs/add for the item; prints "<http code> <json>"
+    local p; p=$(ipath "$1"); shift
+    ipost installs/add -w ' %{http_code}' --data-urlencode "path=$p" "$@"
+}
+icode() { ireq "$@" | python3 -I -c 'import sys; print(sys.stdin.read().rsplit(" ", 1)[1])'; }
+ijson() { ireq "$@" | python3 -I -c 'import sys; print(sys.stdin.read().rsplit(" ", 1)[0])'; }
+set_storage() { # free bytes of the internal drive, of usb0, then of usb2
+    python3 -I - "$idata" "$imnt" "$1" "$2" "$3" <<'PY' | curl -s --data-binary @- "$imockurl/control/storage" > /dev/null
+import json, sys
+data, mnt, f_int, f_usb0, f_usb2 = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+def fs(free): return {"total_bytes": 1000 * 10**9, "free_bytes": free, "available_bytes": free, "used_bytes": 0, "read_only": False}
+print(json.dumps({
+    "mounts": [dict(fs(f_usb0), source="/dev/da0p1", mount_point=mnt + "/usb0", filesystem="exfatfs"),
+               dict(fs(5 * 10**9), source="/dev/da1p1", mount_point=mnt + "/usb1", filesystem="exfatfs", read_only=True)],
+    "destinations": [dict(fs(f_int), path=data + "/homebrew", mount_point=data, filesystem="ufs"),
+                     dict(fs(f_usb2), path=mnt + "/usb2/homebrew", mount_point=mnt + "/usb2", filesystem="exfatfs"),
+                     dict(fs(f_usb0), path=mnt + "/usb0/games", mount_point=mnt + "/usb0", filesystem="exfatfs")]}))
+PY
+}
+export -f iget ipost ifield ipath wait_field wait_item ijob ireq icode ijson ictl
+export ibase imockurl idl idata imnt
+set_storage 500000000000 500000000000 500000000000
+drives_refresh() { sleep 0.3; curl -s "$ibase/api/installs/destinations" > /dev/null; } # the list is trusted for 0.2 s here
+reset_free() { echo "/user 1000000000000" > "$work/inst-free"; }
+
+# --- the allow-list: one function builds every request, from a table of the endpoints that may be used
+for ep in games/delete games/uninstall games/content/uninstall sources/delete storage/eject backports/delete packages/stream \
+    games/unpack games/move games/copy "games/storage/status/../delete" "version/../games/delete" "../games/delete" "games/info/x" "Version" ""; do
+    r=$(curl -s -G "$ibase/api/installs/selftest" --data-urlencode "what=call" --data-urlencode "endpoint=$ep" | jq_ 'd["http"]')
+    check "allow-list: '$ep' is refused and not sent" test "$r" = 0
+done
+check "allow-list: nothing but the listed calls ever reached ShadowMountPlus" bash -c "! grep -q 'delete\|uninstall\|eject\|unpack\|move\|copy\|stream\|REFUSED' $work/imock.log"
+check "allow-list: a listed endpoint goes through" bash -c "[[ \$(curl -s -G '$ibase/api/installs/selftest' --data-urlencode what=call --data-urlencode endpoint=version | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"http\"])') == 200 ]]"
+
+# --- what ShadowMountPlus is, and the settings
+iget installs > /dev/null; sleep 1.5 # the first look starts the detection and the polling
+check "installs: ShadowMountPlus found with its version and capabilities" bash -c \
+    "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; s=json.load(sys.stdin)[\"smp\"]; print(s[\"available\"], s[\"pkg_install\"], s[\"install_game_source\"], s[\"version\"])') == 'True True True 1.7-mock' ]]"
+check "installs: nothing to install at first, no queue, no current job" bash -c \
+    "curl -s $ibase/api/installs | python3 -I -c 'import json,sys; d=json.load(sys.stdin); assert d[\"items\"]==[] and d[\"current\"] is None and d[\"queue\"][\"entries\"]==[]'"
+check "settings: install settings are off or /data/homebrew by default" bash -c \
+    "curl -s $ibase/api/settings | python3 -I -c 'import json,sys; d=json.load(sys.stdin); assert d[\"auto_install\"] is False and d[\"delete_after_install\"] is False and d[\"install_destination\"]==\"/data/homebrew\"'"
+check "settings: a destination outside the drives is refused" bash -c "[[ \$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Debrid-Manager: 1' -d install_destination=/etc $ibase/api/settings) == 403 ]]"
+ipost settings -d auto_install=1 -d delete_after_install=1 --data-urlencode "install_destination=$imnt/usb2/homebrew" > /dev/null
+check "settings: they are saved and reported" bash -c \
+    "curl -s $ibase/api/settings | python3 -I -c 'import json,sys; d=json.load(sys.stdin); assert d[\"auto_install\"] is True and d[\"delete_after_install\"] is True and d[\"install_destination\"]==\"$imnt/usb2/homebrew\"' && grep -q '^auto_install=1\$' $work/app-inst/settings.txt && grep -q '^delete_after_install=1\$' $work/app-inst/settings.txt && grep -q '^install_destination=$imnt/usb2/homebrew\$' $work/app-inst/settings.txt"
+ipost settings -d auto_install=0 -d delete_after_install=0 --data-urlencode "install_destination=$idata/homebrew" > /dev/null
+
+# --- finding what can be installed: a PKG pack (base, patch, DLC), paged listing
+mkpack pack1.zip "pkg,PPSA11111-base.pkg,PPSA11111,base,01.000.000,has_icon=1,icon_revision=r7" \
+    "pkg,PPSA11111-patch.pkg,PPSA11111,patch,01.010.000" \
+    "pkg,PPSA11111-dlc.pkg,PPSA11111,dlc,01.000.000,content_id=EP9999-PPSA11111_00-DLCAAAAAAAAAAAAA"
+ictl limit=2
+check "classify: the pack downloads and unpacks" ifetch pack1.zip pack1
+check "classify: its three packages are listed through ShadowMountPlus (paged)" wait_item PPSA11111-dlc.pkg 15
+check "classify: paging asked for the second page" bash -c "grep -q 'packages {\"path\": \"$idl/pack1\", \"offset\": 2}' $work/imock.log || grep -q 'packages {\"path\":\"$idl/pack1\",\"offset\":2}' $work/imock.log"
+check "classify: base fields" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; i=[x for x in json.load(sys.stdin)[\"items\"] if x[\"path\"].endswith(\"PPSA11111-base.pkg\")][0]; print(i[\"title_id\"], i[\"kind\"], i[\"version\"], i[\"source_type\"], i[\"size\"], i[\"state\"], i[\"has_icon\"], i[\"icon_revision\"], i[\"classified_by\"])') == 'PPSA11111 base 01.000.000 pkg 100000 ready True r7 shadowmountplus' ]]"
+check "classify: patch and DLC kinds, versions and content id" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; d=json.load(sys.stdin)[\"items\"]; print(sorted((x[\"kind\"], x[\"version\"], x[\"content_id\"]) for x in d))') == \"[('base', '01.000.000', ''), ('dlc', '01.000.000', 'EP9999-PPSA11111_00-DLCAAAAAAAAAAAAA'), ('patch', '01.010.000', '')]\" ]]"
+ictl limit=256
+
+# --- a download that is still going is never installed from
+id=$(ipost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((6 * 1048576))?rate=1000000" \
+    --data-urlencode "folder=$idl" -d subdir=busy1 -d name=busy.pkg | jq_ 'd["id"]')
+sleep 1
+check "busy source: the job runs" test "$(ijob "$id" state)" = downloading
+r=$(ipost installs/add -w ' %{http_code}' --data-urlencode "path=$idl/busy1/busy.pkg.part")
+check "busy source: a file of a running download is refused with the reason" bash -c "[[ '$r' == *'still downloading'* && '$r' == *409 ]]"
+check "busy source: nothing of it is listed" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; print(any(\"busy1\" in i[\"path\"] for i in json.load(sys.stdin)[\"items\"]))') == False ]]"
+ipost jobs/cancel -d id="$id" > /dev/null
+
+# --- game folders, an image, and the art
+mkpack pack2.zip "game,GameDir,PPSA22222,01.000.000" "image,disk.exfat"
+check "classify: a game folder and an image" ifetch pack2.zip pack2
+check "classify: the folder is listed with its measured size" wait_item GameDir 15
+check "classify: folder fields" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; i=[x for x in json.load(sys.stdin)[\"items\"] if x[\"path\"].endswith(\"GameDir\")][0]; print(i[\"title_id\"], i[\"source_type\"], i[\"version\"], i[\"size\"] > 300000, i[\"has_icon\"])') == 'PPSA22222 folder 01.000.000 True True' ]]"
+check "classify: the image is listed" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; i=[x for x in json.load(sys.stdin)[\"items\"] if x[\"path\"].endswith(\"disk.exfat\")][0]; print(i[\"source_type\"], i[\"size\"])') == 'image 100000' ]]"
+# a pack with eboot.bin at its top: the output folder is itself the game
+python3 -I - "$work/served/pack2c.zip" <<'PY'
+import json, sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("eboot.bin", b"ELF" * 50)
+    z.writestr("sce_sys/param.json", json.dumps({"titleId": "PPSA22224", "titleName": "Rooted", "contentVersion": "01.000.000"}))
+PY
+check "classify: the pack is unpacked" ifetch pack2c.zip pack2c
+check "classify: the output folder that is itself the game is found through its parent's listing" wait_item pack2c 15
+check "classify: that item is the output folder itself" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; print([x[\"path\"] for x in json.load(sys.stdin)[\"items\"] if \"pack2c\" in x[\"path\"]][0])') == '$idl/pack2c' ]]"
+
+p2=$(ipath GameDir)
+check "art: a package's icon comes through ShadowMountPlus" bash -c "curl -s -G '$ibase/api/installs/icon' --data-urlencode 'path=$(ipath PPSA11111-base.pkg)' | python3 -I -c 'import sys; d=sys.stdin.buffer.read(); sys.exit(0 if d[:8]==b\"\\x89PNG\\r\\n\\x1a\\n\" else 1)'"
+check "art: the request carries the icon's revision" grep -q "packages/icon?path=.*PPSA11111-base.pkg&v=r7" "$work/imock.log"
+check "art: a game folder's icon is asked with source_type=folder" bash -c "curl -s -G '$ibase/api/installs/icon' --data-urlencode 'path=$p2' | python3 -I -c 'import sys; d=sys.stdin.buffer.read(); sys.exit(0 if d[:8]==b\"\\x89PNG\\r\\n\\x1a\\n\" else 1)' && grep -q 'source_type=folder' $work/imock.log"
+check "art: no icon, a 404" bash -c "[[ \$(curl -s -o /dev/null -w '%{http_code}' -G '$ibase/api/installs/icon' --data-urlencode 'path=$(ipath PPSA11111-patch.pkg)') == 404 ]]"
+check "art: pic0 and pic1 are read from the game folder" bash -c "[[ \$(curl -s -G '$ibase/api/installs/art' --data-urlencode 'path=$p2' -d kind=pic0 | tail -c 4) == pic0 && \$(curl -s -G '$ibase/api/installs/art' --data-urlencode 'path=$p2' -d kind=pic1 | tail -c 4) == pic1 ]]"
+check "art: a package has no pic0" bash -c "[[ \$(curl -s -o /dev/null -w '%{http_code}' -G '$ibase/api/installs/art' --data-urlencode 'path=$(ipath PPSA11111-base.pkg)' -d kind=pic0) == 404 ]]"
+check "art: a missing .png is a 404 (the .dds fallback is not served)" bash -c "rm -f $p2/sce_sys/pic1.png; touch $p2/sce_sys/pic1.dds; [[ \$(curl -s -o /dev/null -w '%{http_code}' -G '$ibase/api/installs/art' --data-urlencode 'path=$p2' -d kind=pic1) == 404 ]]"
+check "art: another kind is refused" bash -c "[[ \$(curl -s -o /dev/null -w '%{http_code}' -G '$ibase/api/installs/art' --data-urlencode 'path=$p2' -d kind=x) == 400 ]]"
+
+# --- paths from the client: only the output of a finished job
+mkdir -p "$work/inst/outside/G/sce_sys"
+cp "$p2/eboot.bin" "$work/inst/outside/G/"; cp "$p2/sce_sys/param.json" "$p2/sce_sys/icon0.png" "$p2/sce_sys/pic0.png" "$work/inst/outside/G/sce_sys/"
+ln -s "$work/inst/outside" "$idl/pack1/linkdir"
+for bad in "/etc/passwd" "$idl/pack1/../../../../etc/passwd" "$idl/pack1/linkdir/G" "$work/inst/outside/G" "$idl" "relative/path" ""; do
+    c=$(ipost installs/add -o /dev/null -w '%{http_code}' --data-urlencode "path=$bad")
+    check "paths: add refuses '$bad' ($c)" bash -c "[[ $c == 4* ]]"
+done
+c=$(ipost installs/add -o /dev/null -w '%{http_code}' --data-urlencode "path=$idl/pack1/../pack2/GameDir")
+check "paths: a '..' path that is not the item's own path is refused ($c)" bash -c "[[ $c == 4* ]]"
+c=$(curl -s -o /dev/null -w '%{http_code}' -G "$ibase/api/installs/icon" --data-urlencode "path=$idl/pack1/linkdir/G")
+check "paths: icon refuses a path through a link ($c)" bash -c "[[ $c == 4* ]]"
+c=$(curl -s -o /dev/null -w '%{http_code}' -G "$ibase/api/installs/art" -d kind=pic0 --data-urlencode "path=$idl/pack1/linkdir/G")
+check "paths: art refuses a path through a link ($c)" bash -c "[[ $c == 4* ]]"
+mkpack pack2x.zip "game,SwapDir,PPSA2X222,01.000.000"
+ifetch pack2x.zip pack2x > /dev/null
+wait_item SwapDir 15 || true
+swap=$(ipath SwapDir)
+rm -rf "$swap"; ln -s "$work/inst/outside/G" "$swap"
+check "paths: a game folder swapped for a link out of the download is refused for add" bash -c "[[ \$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Debrid-Manager: 1' --data-urlencode 'path=$swap' $ibase/api/installs/add) == 403 ]]"
+check "paths: ... and for its art and icon" bash -c "[[ \$(curl -s -o /dev/null -w '%{http_code}' -G '$ibase/api/installs/art' --data-urlencode 'path=$swap' -d kind=pic0) == 403 && \$(curl -s -o /dev/null -w '%{http_code}' -G '$ibase/api/installs/icon' --data-urlencode 'path=$swap') == 403 ]]"
+check "paths: nothing of this reached ShadowMountPlus as an install" bash -c "! grep -q 'sources/install.*outside\|sources/install.*SwapDir\|queue.*outside' $work/imock.log"
+rm -f "$swap" "$idl/pack1/linkdir"
+
+# --- the remover refuses what is not inside the download
+mkdir -p "$idl/rm1/dir" "$work/inst/rm-outside"
+echo secret > "$work/inst/rm-outside/secret"; echo item > "$idl/rm1/item.pkg"; echo x > "$idl/rm1/dir/a"
+ln -s "$work/inst/rm-outside" "$idl/rm1/link"; ln -s "$work/inst/rm-outside" "$idl/rm1/dir/link2"
+rm_try() { curl -s -G "$ibase/api/installs/selftest" -d what=remove --data-urlencode "folder=$1" --data-urlencode "root=$2" --data-urlencode "path=$3" | jq_ 'd["removed"]'; }
+export -f rm_try
+check "remove: a path outside the download is refused" bash -c "[[ \$(rm_try $idl $idl/rm1 $work/inst/rm-outside/secret) == False ]] && test -e $work/inst/rm-outside/secret"
+check "remove: a link is refused and its target kept" bash -c "[[ \$(rm_try $idl $idl/rm1 $idl/rm1/link) == False ]] && test -e $work/inst/rm-outside/secret"
+check "remove: a path that goes through a link is refused" bash -c "[[ \$(rm_try $idl $idl/rm1 $idl/rm1/link/secret) == False ]] && test -e $work/inst/rm-outside/secret"
+check "remove: '..' out of the download is refused" bash -c "[[ \$(rm_try $idl $idl/rm1 $idl/rm1/../../inst/rm-outside/secret) == False ]] && test -e $work/inst/rm-outside/secret"
+check "remove: a download outside the download folder is refused" bash -c "[[ \$(rm_try $idl $work/inst/rm-outside $work/inst/rm-outside/secret) == False ]] && test -e $work/inst/rm-outside/secret"
+check "remove: the download folder itself is refused" bash -c "[[ \$(rm_try $idl $idl $idl) == False ]] && test -d $idl && test -e $idl/rm1/item.pkg"
+check "remove: nothing that is not there" bash -c "[[ \$(rm_try $idl $idl/rm1 $idl/rm1/nothing) == False ]]"
+check "remove: a file inside the download goes" bash -c "[[ \$(rm_try $idl $idl/rm1 $idl/rm1/item.pkg) == True ]] && test ! -e $idl/rm1/item.pkg"
+check "remove: a folder goes, a link inside it is removed and not followed" bash -c "[[ \$(rm_try $idl $idl/rm1 $idl/rm1/dir) == True ]] && test ! -e $idl/rm1/dir && test -e $work/inst/rm-outside/secret"
+rm -rf "$idl/rm1" "$work/inst/rm-outside"
+
+# --- guards: a patch without its base, then the base first
+r=$(ireq PPSA11111-patch.pkg)
+check "base: a patch whose base is not installed is refused with a warning" bash -c "[[ \$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1].rsplit(\" \",1)[0]); print(d[\"code\"], d[\"error\"], d[\"offer_base_first\"], d[\"base_path\"].endswith(\"PPSA11111-base.pkg\"))' '$r') == 'base_missing The base game is not installed. True True' ]]"
+check "base: the item says so too" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; i=[x for x in json.load(sys.stdin)[\"items\"] if x[\"path\"].endswith(\"PPSA11111-patch.pkg\")][0]; print(i[\"base_missing\"], i[\"warning\"], i[\"base_path\"].endswith(\"-base.pkg\"))') == 'True The base game is not installed True' ]]"
+ictl install_ms=1200
+r=$(ireq PPSA11111-patch.pkg -d base_first=1)
+check "base: asking for the base first is accepted" bash -c "[[ '$r' == *'\"ok\":true'* ]]"
+check "base: the base is installed" wait_field PPSA11111-base.pkg state installed 25
+check "base: the patch is installed after it" wait_field PPSA11111-patch.pkg state installed 25
+check "base: ShadowMountPlus got the base first" bash -c "python3 -I - '$imockurl' <<'PY'
+import json, sys, urllib.request
+d = json.load(urllib.request.urlopen(sys.argv[1] + '/control/state'))
+g = d['games']['PPSA11111']
+adds = [l for l in open('$work/imock.log') if 'queue' in l and '\"add\"' in l]
+assert g['installed_pkg'] and g['patch']['version'] == '01.010.000', g
+assert 'base.pkg' in adds[0] and 'patch.pkg' in adds[1], adds
+PY"
+check "base: the installed items are confirmed and nothing was deleted (the setting is off)" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; i=[x for x in json.load(sys.stdin)[\"items\"] if x[\"path\"].endswith(\"PPSA11111-base.pkg\")][0]; print(i[\"confirmed\"], i[\"cleanup\"], i[\"deleted_after_install\"])') == 'True off False' ]] && test -e $(ipath PPSA11111-base.pkg)"
+check "queue: ShadowMountPlus started the queue only when it was idle" bash -c "[[ \$(grep -c 'queue.*\"start\"' $work/imock.log) -le 2 ]]"
+ictl install_ms=600
+
+# --- already installed, older, DLC
+check "installed: the installed items are marked after a new listing" wait_field PPSA11111-base.pkg already_installed True 15
+r=$(ireq PPSA11111-base.pkg)
+check "installed: adding it again needs a confirmation" bash -c "[[ \$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1].rsplit(\" \",1)[0]); print(d[\"code\"], d[\"needs_confirmation\"], d[\"error\"])' '$r') == 'already_installed True Already installed.' ]]"
+mkpack pack1o.zip "pkg,PPSA11111-patch-old.pkg,PPSA11111,patch,01.000.000"
+check "installed: an older patch downloads" ifetch pack1o.zip pack1o
+wait_item PPSA11111-patch-old.pkg 15 || true
+check "installed: it is marked as older than what is installed" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; i=[x for x in json.load(sys.stdin)[\"items\"] if x[\"path\"].endswith(\"patch-old.pkg\")][0]; print(i[\"already_installed\"], i[\"newer_installed\"], i[\"installed_version\"])') == 'True True 01.010.000' ]]"
+r=$(ireq patch-old.pkg)
+check "installed: installing an older version needs an explicit confirmation" bash -c "[[ \$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1].rsplit(\" \",1)[0]); print(d[\"code\"], d[\"needs_confirmation\"], \"newer version 01.010.000\" in d[\"error\"])' '$r') == 'older True True' ]]"
+r=$(ireq patch-old.pkg -d confirm=1)
+check "installed: with the confirmation it goes ahead" bash -c "[[ '$r' == *'\"ok\":true'* ]]"
+r=$(ireq PPSA11111-dlc.pkg)
+check "installed: DLC is accepted" bash -c "[[ '$r' == *'\"ok\":true'* ]]"
+check "installed: the DLC shows installed" wait_field PPSA11111-dlc.pkg state installed 25
+
+# --- guards: room
+reset_free
+mkpack pack3s.zip "pkg,PPSA33000-big.pkg,PPSA33000,base,01.000.000,size_bytes=2000000000"
+ifetch pack3s.zip pack3s > /dev/null
+wait_item PPSA33000-big.pkg 15 || true
+# 2,000,000,000 bytes plus 5 % plus 1 GiB is 3,173,741,824
+echo "/user 3173741823" > "$work/inst-free"
+r=$(ireq PPSA33000-big.pkg)
+check "space: one byte short of the margin (size + 5 % + 1 GiB) is refused" bash -c "[[ \$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1].rsplit(\" \",1)[0]); print(d[\"code\"], d[\"error\"])' '$r') == 'space There is not enough room on the console to install this. It needs about 3.0 GB and 3.0 GB is free.' && '$r' == *' 507' ]]"
+check "space: a refused install did not reach ShadowMountPlus" bash -c "! grep -q 'big.pkg' $work/imock.log"
+echo "/user 3173741824" > "$work/inst-free"
+r=$(ireq PPSA33000-big.pkg)
+check "space: exactly the margin is accepted" bash -c "[[ '$r' == *'\"ok\":true'* ]]"
+check "space: ... and installs" wait_field PPSA33000-big.pkg state installed 20
+reset_free
+# a folder needs room on the chosen drive: ~300 KB plus the 1 GiB margin
+set_storage 500000000000 1000000000 500000000000
+drives_refresh
+r=$(ireq GameDir -d "destination=$imnt/usb0/homebrew")
+check "space: a drive with less than 1 GiB of room refuses a game folder, naming the drive" bash -c "[[ \$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1].rsplit(\" \",1)[0]); print(d[\"code\"], \"USB drive 1\" in d[\"error\"])' '$r') == 'space True' ]]"
+set_storage 500000000000 500000000000 500000000000
+drives_refresh
+
+# --- the drives, and a folder installed to one
+check "drives: the listed drives, with their homebrew folders, room and labels" bash -c "[[ \$(sleep 0.3; curl -s '$ibase/api/installs/destinations' | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print([(x[\"label\"], x[\"path\"].replace(\"$work/inst\",\"\"), x[\"exists\"], x[\"free\"]) for x in d[\"destinations\"]])') == \"[('Internal storage', '/data/homebrew', True, 500000000000), ('USB drive 1', '/mnt/usb0/homebrew', False, 500000000000), ('USB drive 3', '/mnt/usb2/homebrew', True, 500000000000)]\" ]]"
+check "drives: a read-only drive and a scanned folder are not offered" bash -c "! curl -s $ibase/api/installs/destinations | grep -q 'usb1\|usb0/games'"
+check "drives: the saved choice is reported as the selected one" bash -c "[[ \$(curl -s $ibase/api/installs/destinations | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"selected\"])') == '$idata/homebrew' ]]"
+r=$(ireq GameDir -d "destination=/mnt/usb9/homebrew")
+check "drives: a destination that is not listed is refused" bash -c "[[ '$r' == *destination* && '$r' == *400 ]]"
+r=$(ireq GameDir -d "destination=$imnt/usb0/homebrew")
+check "folder: Add to library is accepted" bash -c "[[ '$r' == *'\"ok\":true'* ]]"
+check "folder: the drive's missing homebrew folder is made through ShadowMountPlus" bash -c "grep -q 'files/mkdir' $work/imock.log && test -d $imnt/usb0/homebrew"
+check "folder: it is copied and shows installed" wait_field GameDir state installed 25
+check "folder: ShadowMountPlus got the folder and the drive's homebrew folder" bash -c "grep -q 'sources/install {\"path\": \"$idl/pack2/GameDir\", \"destination_dir\": \"$imnt/usb0/homebrew\"}\|sources/install {\"path\":\"$idl/pack2/GameDir\",\"destination_dir\":\"$imnt/usb0/homebrew\"}' $work/imock.log && test -f $imnt/usb0/homebrew/GameDir/eboot.bin"
+check "folder: the confirmed copy is registered, not deleted (the setting is off)" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; i=[x for x in json.load(sys.stdin)[\"items\"] if x[\"path\"].endswith(\"pack2/GameDir\")][0]; print(i[\"confirmed\"], i[\"deleted_after_install\"])') == 'True False' ]] && test -d $p2"
+check "folder: the chosen drive is the new default" grep -q "^install_destination=$imnt/usb0/homebrew\$" "$work/app-inst/settings.txt"
+r=$(ireq disk.exfat)
+check "image: an image goes to the saved drive" bash -c "[[ '$r' == *'\"ok\":true'* ]]"
+check "image: it is copied" wait_field disk.exfat state installed 25
+check "image: an image has no title to check, so it is not confirmed" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; i=[x for x in json.load(sys.stdin)[\"items\"] if x[\"path\"].endswith(\"disk.exfat\")][0]; print(i[\"confirmed\"])') == False ]] && test -f $imnt/usb0/homebrew/disk.exfat"
+ipost settings --data-urlencode "install_destination=$idata/homebrew" > /dev/null
+
+# --- retry and cancel
+mkpack pack3.zip "pkg,PPSA33333-base.pkg,PPSA33333,base,01.000.000" "pkg,PPSA33334-base.pkg,PPSA33334,base,01.000.000"
+check "retry: the pack downloads" ifetch pack3.zip pack3
+wait_item PPSA33333-base.pkg 15 || true
+ictl fail=PPSA33333
+r=$(ireq PPSA33333-base.pkg)
+check "retry: the install is accepted" bash -c "[[ '$r' == *'\"ok\":true'* ]]"
+check "retry: a failed install says why" wait_field PPSA33333-base.pkg state failed 20
+check "retry: the reason is shown and the files are kept" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; i=[x for x in json.load(sys.stdin)[\"items\"] if x[\"path\"].endswith(\"PPSA33333-base.pkg\")][0]; print(i[\"error\"], i[\"can_install\"])') == 'AppInstUtil failed (mock) True' ]] && test -s $(ipath PPSA33333-base.pkg)"
+check "retry: the failed entry is taken out of the queue" bash -c "[[ \$(curl -s '$imockurl/control/state' | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"queue\"])') == '[]' ]]"
+ictl fail=
+r=$(ireq PPSA33333-base.pkg)
+check "retry: Retry installs it" bash -c "[[ '$r' == *'\"ok\":true'* ]]"
+check "retry: and it works" wait_field PPSA33333-base.pkg state installed 20
+ictl install_ms=4000
+r=$(ireq PPSA33334-base.pkg)
+check "cancel: a slow install starts" wait_field PPSA33334-base.pkg state installing 10
+check "cancel: it can be cancelled" bash -c "[[ \$(curl -s -H 'X-Debrid-Manager: 1' --data-urlencode 'path=$(ipath PPSA33334-base.pkg)' $ibase/api/installs/cancel) == *true* ]]"
+check "cancel: it goes back to ready, cancelled, with its files" wait_field PPSA33334-base.pkg state ready 20
+check "cancel: the queue is clean and the files are kept" bash -c "[[ \$(curl -s '$imockurl/control/state' | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"queue\"])') == '[]' && \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; i=[x for x in json.load(sys.stdin)[\"items\"] if x[\"path\"].endswith(\"PPSA33334-base.pkg\")][0]; print(i[\"note\"])') == 'Cancelled.' ]] && test -s $(ipath PPSA33334-base.pkg)"
+ictl install_ms=600
+
+
+# --- Delete after successful installation: only after a positive check, and only the item's own files
+ipost settings -d auto_install=0 -d delete_after_install=1 --data-urlencode "install_destination=$idata/homebrew" > /dev/null
+mkpack pack5.zip "pkg,PPSA55001-base.pkg,PPSA55001,base,01.000.000" "pkg,PPSA55001-patch.pkg,PPSA55001,patch,01.001.000" \
+    "pkg,PPSA55001-dlc.pkg,PPSA55001,dlc,01.000.000,content_id=EP9999-PPSA55001_00-DLCBBBBBBBBBBBBB" "game,Del1,PPSA55002,01.000.000"
+ifetch pack5.zip pack5 > /dev/null
+wait_item PPSA55001-base.pkg 15 || true; wait_item Del1 15 || true
+b5=$(ipath PPSA55001-base.pkg); p5=$(ipath PPSA55001-patch.pkg); d5=$(ipath PPSA55001-dlc.pkg); g5=$(ipath Del1)
+ireq PPSA55001-base.pkg > /dev/null
+check "delete: a base is installed" wait_field PPSA55001-base.pkg state installed 25
+check "delete: it is confirmed through games/info, then its package is removed" wait_field PPSA55001-base.pkg cleanup deleted 25
+check "delete: the record says so and the file is gone" bash -c "[[ \$(ifield PPSA55001-base.pkg deleted_after_install) == True && \$(ifield PPSA55001-base.pkg confirmed) == True ]] && test ! -e $b5"
+check "delete: only that package went, the others of the download are still there" bash -c "test -s $p5 && test -s $d5 && test -d $g5"
+check "delete: a removed item cannot be installed again" bash -c "[[ \$(icode PPSA55001-base.pkg) == 409 ]]"
+ireq PPSA55001-patch.pkg > /dev/null
+check "delete: a patch (its version equals the package's) is removed" wait_field PPSA55001-patch.pkg cleanup deleted 25
+check "delete: the patch file is gone" test ! -e "$p5"
+ireq PPSA55001-dlc.pkg > /dev/null
+check "delete: DLC (its content id is in the title's list) is removed" wait_field PPSA55001-dlc.pkg cleanup deleted 25
+ireq Del1 > /dev/null
+check "delete: a game folder (eboot.bin and param.json match, listed from the destination) is removed" wait_field Del1 cleanup deleted 30
+check "delete: the folder is gone and its copy is in place" bash -c "test ! -e $g5 && test -f $idata/homebrew/Del1/eboot.bin && test -f $idata/homebrew/Del1/sce_sys/param.json"
+check "delete: the download folder itself is still there" test -d "$idl"
+check "delete: ShadowMountPlus was never asked to delete or uninstall anything" bash -c "! grep -qi 'delete\|uninstall\|eject' $work/imock.log"
+
+# what is kept: no positive check, no deletion
+mkpack pack6.zip "pkg,PPSA66001-base.pkg,PPSA66001,base,01.000.000" "pkg,PPSA66002-base.pkg,PPSA66002,base,01.000.000" \
+    "pkg,PPSA66002-patch.pkg,PPSA66002,patch,01.001.000" "pkg,PPSA66006-base.pkg,PPSA66006,base,01.000.000" \
+    "game,Keep1,PPSA66003,01.000.000" "game,Keep2,PPSA66004,01.000.000" "game,Keep3,PPSA66005,01.000.000"
+ifetch pack6.zip pack6 > /dev/null
+wait_item Keep3 15 || true
+ictl fail=PPSA66001
+ireq PPSA66001-base.pkg > /dev/null
+check "keep: an install that fails in the queue keeps its package" wait_field PPSA66001-base.pkg state failed 25
+check "keep: ... which is there and not marked deleted" bash -c "test -s $(ipath PPSA66001-base.pkg) && [[ \$(ifield PPSA66001-base.pkg deleted_after_install) == False ]]"
+ictl fail=
+ireq PPSA66002-base.pkg > /dev/null
+check "keep: (a base, to have something to patch)" wait_field PPSA66002-base.pkg cleanup deleted 25
+ictl patch_version=09.009.009
+ireq PPSA66002-patch.pkg > /dev/null
+check "keep: a patch whose installed version differs from the package's is kept" wait_field PPSA66002-patch.pkg cleanup kept 25
+check "keep: ... with its reason, not confirmed" bash -c "[[ \$(ifield PPSA66002-patch.pkg confirmed) == False && -n \$(ifield PPSA66002-patch.pkg kept_reason) ]] && test -s $(ipath PPSA66002-patch.pkg)"
+ictl patch_version=
+ictl skip_register=PPSA66006
+ireq PPSA66006-base.pkg > /dev/null
+check "keep: a package ShadowMountPlus did not register is kept (not confirmed)" wait_field PPSA66006-base.pkg cleanup kept 25
+check "keep: ... and its file is there" test -s "$(ipath PPSA66006-base.pkg)"
+ictl skip_register=
+ictl drop_eboot=1
+ireq Keep1 > /dev/null
+check "keep: a copy without eboot.bin is kept" wait_field Keep1 cleanup kept 25
+check "keep: ... the downloaded folder is untouched" test -f "$(ipath Keep1)/eboot.bin"
+ictl drop_eboot=
+ictl inplace=1
+ireq Keep2 > /dev/null
+check "keep: a game that ShadowMountPlus uses from its source is kept" wait_field Keep2 cleanup kept 25
+check "keep: ... with that reason" bash -c "[[ \$(ifield Keep2 kept_reason) == *'uses these files'* ]] && test -f $(ipath Keep2)/eboot.bin"
+ictl inplace=
+ictl no_register=1
+ireq Keep3 > /dev/null
+check "keep: a folder ShadowMountPlus does not list is kept" wait_field Keep3 cleanup kept 25
+check "keep: ... files there" test -f "$(ipath Keep3)/eboot.bin"
+ictl no_register=
+
+# --- Auto-install (the title is closed: nothing asks the daemon, so it must carry on by itself)
+ipost settings -d auto_install=1 -d delete_after_install=0 > /dev/null
+curl -s -H 'Content-Type: application/json' --data '{"title_id":"PPSA77002","title_name":"Have","version":"01.000.000","base_version":"01.000.000","installed":true,"installed_pkg":true,"path":"/user/app/PPSA77002/app.pkg","source_type":"pkg","patch":{"installed":false,"version":"","size_bytes":0},"dlc":[]}' "$imockurl/control/game" > /dev/null
+: > "$work/imock.log"
+mkpack pack7.zip "pkg,PPSA77001-base.pkg,PPSA77001,base,01.000.000" "pkg,PPSA77001-dlc.pkg,PPSA77001,dlc,01.000.000,content_id=EP9999-PPSA77001_00-DLCCCCCCCCCCCCC" \
+    "pkg,PPSA77001-patch.pkg,PPSA77001,patch,01.001.000" "pkg,PPSA77002-base.pkg,PPSA77002,base,01.000.000" "game,AutoGame,PPSA77003,01.000.000"
+ifetch pack7.zip pack7 > /dev/null
+sleep 3 # (the title polls the list only while it is open; nothing asks here)
+for _ in $(seq 300); do
+    imock_state | python3 -I -c 'import json,sys; g=json.load(sys.stdin)["games"].get("PPSA77001",{}); sys.exit(0 if g.get("dlc") and g.get("patch",{}).get("installed") else 1)' && break
+    sleep 0.1
+done
+check "auto: the base, the patch and the DLC are all installed with nobody looking" bash -c "[[ \$(curl -s $imockurl/control/state | python3 -I -c 'import json,sys; g=json.load(sys.stdin)[\"games\"][\"PPSA77001\"]; print(g[\"installed\"], g[\"patch\"][\"installed\"], len(g[\"dlc\"]))') == 'True True 1' ]]"
+check "auto: ... in the order base, patch, DLC" bash -c "[[ \$(grep 'packages/queue' $work/imock.log | grep '\"add\"' | python3 -I -c 'import sys; print(\" \".join(l.split(\"PPSA77001-\")[1].split(\".pkg\")[0] for l in sys.stdin if \"PPSA77001-\" in l))') == 'base patch dlc' ]]"
+check "auto: a title that is installed already is not installed again" bash -c "! grep -q 'PPSA77002-base' $work/imock.log || ! grep 'packages/queue' $work/imock.log | grep -q 'PPSA77002-base'"
+check "auto: a game folder is not copied by itself" bash -c "! grep -q 'sources/install' $work/imock.log"
+check "auto: the items show installed, the files stay (the delete setting is off)" bash -c "[[ \$(ifield PPSA77001-base.pkg state) == installed && \$(ifield PPSA77001-dlc.pkg state) == installed ]] && test -s $(ipath PPSA77001-base.pkg)"
+check "auto: the one already installed is marked" bash -c "[[ \$(ifield PPSA77002-base.pkg already_installed) == True && \$(ifield PPSA77002-base.pkg state) == ready ]]"
+ipost settings -d auto_install=0 > /dev/null
+: > "$work/imock.log"
+mkpack pack8.zip "pkg,PPSA88001-base.pkg,PPSA88001,base,01.000.000"
+ifetch pack8.zip pack8 > /dev/null
+wait_item PPSA88001-base.pkg 15 || true
+sleep 3
+check "auto: with the setting off nothing is installed by itself" bash -c "! grep -q 'PPSA88001' <(grep 'packages/queue' $work/imock.log | grep '\"add\"') && [[ \$(ifield PPSA88001-base.pkg state) == ready ]]"
+ipost settings -d auto_install=1 > /dev/null
+sleep 3
+check "auto: turning it on later does not install what was downloaded before" bash -c "[[ \$(ifield PPSA88001-base.pkg state) == ready ]] && ! grep 'packages/queue' $work/imock.log | grep -q PPSA88001"
+ipost settings -d auto_install=0 > /dev/null
+
+# --- the daemon answers the title from what it knows, never waiting for ShadowMountPlus
+ictl delay_ms=1500
+t0=$(python3 -c 'import time; print(time.time())')
+iget installs > /dev/null; iget installs/destinations > /dev/null || true
+t1=$(python3 -c 'import time; print(time.time())')
+check "fast: the list is answered at once while ShadowMountPlus is slow" python3 -c "import sys; sys.exit(0 if $t1 - $t0 < 2.9 else 1)"
+t0=$(python3 -c 'import time; print(time.time())'); iget installs > /dev/null; t1=$(python3 -c 'import time; print(time.time())')
+check "fast: ... one request takes well under a second" python3 -c "import sys; sys.exit(0 if $t1 - $t0 < 0.5 else 1)"
+ictl delay_ms=0
+v0=$(grep -c 'api/v1/version' "$work/imock.log" || true)
+for _ in $(seq 20); do iget installs > /dev/null; done
+v1=$(grep -c 'api/v1/version' "$work/imock.log" || true)
+check "caps: what ShadowMountPlus can do is cached (20 requests, $((v1 - v0)) version calls)" test $((v1 - v0)) -le 2
+
+# --- without ShadowMountPlus's pkg_install: a PKG goes through shsrv, a folder or image can't be installed
+mkdir -p "$idl/fbdir"
+id=$(ipost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/5000000" -d name=fb.pkg --data-urlencode "folder=$idl" -d subdir=fbdir | jq_ 'd["id"]')
+for _ in $(seq 100); do [[ $(ijob "$id" state) == done ]] && break; sleep 0.1; done
+ictl caps=web_ui,storage_space
+ipost installs/rescan -X POST > /dev/null
+for _ in $(seq 100); do [[ $(iget installs | jq_ 'd["smp"]["pkg_install"]') == False ]] && break; sleep 0.1; done
+check "fallback: without pkg_install ShadowMountPlus is reported as unavailable for installing" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; s=json.load(sys.stdin)[\"smp\"]; print(s[\"pkg_install\"], s[\"install_game_source\"])') == 'False False' ]]"
+check "fallback: the PKG is still found, by its extension" wait_item fb.pkg 15
+check "fallback: ... and goes through shsrv" bash -c "[[ \$(ifield fb.pkg via) == shsrv && \$(ifield fb.pkg can_install) == True ]]"
+ipost settings -d delete_after_install=1 > /dev/null
+: > "$work/imock.log"
+ireq fb.pkg > /dev/null
+check "fallback: the PKG is installed through shsrv" wait_field fb.pkg state installed 40
+check "fallback: the installer read every byte right" bash -c "grep -q '^fb.pkg ok 5000000$' $work/installs.txt"
+check "fallback: nothing went to ShadowMountPlus's queue" bash -c "! grep -q 'packages/queue' $work/imock.log"
+check "fallback: nothing proves it installed, so the file is kept and it says so" bash -c "[[ \$(ifield fb.pkg cleanup) == kept && \$(ifield fb.pkg confirmed) == False && \$(ifield fb.pkg kept_reason) == 'The installation could not be confirmed.' ]] && test -s $(ipath fb.pkg)"
+r=$(ipost installs/add -w ' %{http_code}' --data-urlencode "path=$idl/pack2/GameDir")
+check "fallback: a game folder says it needs ShadowMountPlus" bash -c "[[ '$r' == *'Installing game folders and images needs ShadowMountPlus'* && '$r' == *4* ]]"
+r=$(ipost installs/add -w ' %{http_code}' --data-urlencode "path=$idl/pack2/disk.exfat")
+check "fallback: and so does an image" bash -c "[[ '$r' == *'Installing game folders and images needs ShadowMountPlus'* ]]"
+ictl caps=
+ictl version_status=500
+ipost installs/rescan -X POST > /dev/null
+for _ in $(seq 100); do [[ $(iget installs | jq_ 'd["smp"]["available"]') == False ]] && break; sleep 0.1; done
+check "fallback: with ShadowMountPlus down the PKG is still offered" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d[\"smp\"][\"available\"], d[\"queue\"], d[\"current\"])') == 'False None None' ]]"
+ictl version_status=200
+ictl "caps=$(python3 -I -c 'print(",".join(["web_ui","storage_space","list_images","list_games","game_info","game_data_sizes","pkg_install","pkg_browser_stream","game_icon","install_game_source","storage_job_status","storage_job_cancel","add_manual_source","rescan"]))')"
+
+ipost quit -X POST > /dev/null
+sleep 1
+check "installs: the second copy stopped" bash -c "! curl -s -m 2 $ibase/api/status > /dev/null"
 
 # An older version still listening on its old port is stopped through its page before the new server loads the
 # queue. It is from before the lock file, so it gets a data folder of its own (and with it, no shared lock).
