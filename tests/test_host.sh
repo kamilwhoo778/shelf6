@@ -1066,7 +1066,7 @@ pids+=($!)
 for _ in $(seq 50); do curl -s -o /dev/null "$imockurl/control/state" && break; sleep 0.1; done
 echo "/user 1000000000000" > "$work/inst-free"
 ienv=("${app_env[@]}" TORBOX_PORT=$iport TORBOX_APP_DIR=$work/app-inst TORBOX_DOWNLOADS=$idl DEBRID_SMP_PORT=$imock
-    DEBRID_TEST_FREE_FILE=$work/inst-free DEBRID_TEST_DATA=$idata DEBRID_TEST_MNT=$imnt DEBRID_TEST_VERIFY_MS=3000 DEBRID_TEST_DESTS_TTL_MS=200
+    DEBRID_TEST_FREE_FILE=$work/inst-free DEBRID_TEST_DATA=$idata DEBRID_TEST_MNT=$imnt DEBRID_TEST_VERIFY_MS=3000 DEBRID_TEST_DESTS_TTL_MS=200 DEBRID_TEST_USER=$work/inst/user DEBRID_TEST_APP_DB=$work/inst/app.db
     DEBRID_HOMEBREW_DIR=$work/inst/brew)
 env "${ienv[@]}" "$bin" >> "$work/app-inst.log" 2>&1 &
 ipid=$!
@@ -1465,6 +1465,80 @@ r=$(ipost installs/add -w ' %{http_code}' --data-urlencode "path=$idl/pack2/Game
 check "fallback: a game folder says it needs ShadowMountPlus" bash -c "[[ '$r' == *'Installing game folders and images needs ShadowMountPlus'* && '$r' == *4* ]]"
 r=$(ipost installs/add -w ' %{http_code}' --data-urlencode "path=$idl/pack2/disk.exfat")
 check "fallback: and so does an image" bash -c "[[ '$r' == *'Installing game folders and images needs ShadowMountPlus'* ]]"
+
+# --- Without ShadowMountPlus: what is installed is read from the console's own records (app.db and the install folders)
+mkrec() { python3 -I "$here/tests/make_console_records.py" "$@"; }
+iu=$work/inst/user
+mkdir -p "$work/inst/extra/PPSA84002"
+mkrec install "$iu" PPSA84001 base 01.000
+mkrec install "$iu" PPSA84001 patch 01.005
+mkrec install "$iu" PPSA84001 dlc 01.000
+mkrec pkg "$work/inst/extra/PPSA84002/app.pkg" PPSA84002 base 02.000
+mkrec install "$iu" PPSA84003 base 01.000
+mkrec db "$work/inst/app.db" "PPSA84001=$iu/appmeta/PPSA84001/sce_sys" "PPSA84002=$work/inst/extra/PPSA84002/sce_sys" "PPSA84005=$iu/appmeta/PPSA84005/sce_sys"
+check "records: an installed base is found, with its version (app.db row and app.pkg)" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84001 -d kind=base | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d[\"state\"], d[\"version\"], d[\"source\"])') == 'installed 01.000 app.db and app.pkg' ]]"
+check "records: the package is found where app.db says, outside the usual folders" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84002 -d kind=base | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d[\"state\"], d[\"version\"])') == 'installed 02.000' ]]"
+check "records: a base with no row in app.db is found from its files" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84003 -d kind=base | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d[\"state\"], d[\"source\"])') == 'installed app.pkg' ]]"
+check "records: no row and no files is not installed" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84004 -d kind=base | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"state\"])') == not_installed ]]"
+check "records: a row without an installed package (a registered game folder) is not proof, unknown" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84005 -d kind=base | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"state\"])') == unknown ]]"
+check "records: without a readable app.db and without files it is unknown, never 'not installed'" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84004 -d kind=base -d db=$work/inst/no-such.db | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"state\"])') == unknown ]]"
+check "records: without app.db the files alone still show an installed base" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84001 -d kind=base -d db=$work/inst/no-such.db | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d[\"state\"], d[\"version\"], d[\"source\"])') == 'installed 01.000 app.pkg' ]]"
+echo "this is not a database" > "$work/inst/bad.db"
+check "records: an app.db that is not a database is unknown, the files still answer" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84004 -d kind=base -d db=$work/inst/bad.db | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"state\"])') == unknown ]]"
+check "records: an installed patch and its version (patch.pkg)" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84001 -d kind=patch | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d[\"state\"], d[\"version\"])') == 'installed 01.005' ]]"
+check "records: no patch is not installed" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84003 -d kind=patch | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"state\"])') == not_installed ]]"
+check "records: an installed DLC (the folder named after its content id)" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84001 -d kind=dlc -d content_id=UP0000-PPSA84001_00-DLCAAAAAAAAAAAAA | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"state\"])') == installed ]]"
+check "records: another DLC of the title is not installed" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84001 -d kind=dlc -d content_id=UP0000-PPSA84001_00-DLCBBBBBBBBBBBBB | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"state\"])') == not_installed ]]"
+check "records: a DLC without a content id is unknown" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84001 -d kind=dlc | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"state\"])') == unknown ]]"
+check "records: a package of another edition (content id) does not give its version" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=PPSA84001 -d kind=base -d content_id=EP0000-PPSA84001_00-OTHEREDITION0000 | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d[\"state\"], repr(d[\"version\"]))') == \"installed ''\" ]]"
+check "records: a title id that is not one is unknown and looks at nothing" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=state -d title=ppsa84001 -d kind=base | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"state\"])') == unknown ]]"
+check "records: nothing was written to app.db" bash -c "[[ \$(python3 -I -c 'import sqlite3; print(sqlite3.connect(\"file:$work/inst/app.db?mode=ro\", uri=True).execute(\"select count(*) from tbl_contentinfo\").fetchone()[0])') == 3 ]]"
+
+# a package's own header tells what it is, with no help from ShadowMountPlus
+mkpack pack9.zip "realpkg,b9.pkg,PPSA85001,base,01.000" "realpkg,d9.pkg,PPSA85001,dlc,01.000" \
+    "realpkg,m9.pkg,PPSA85002,patch,01.002" "realpkg,q9.pkg,PPSA85003,patch,01.002" "realpkg,n9.pkg,PPSA85004,base,01.000" \
+    "realpkg,h9.pkg,PPSA85005,base,01.000" "realpkg,x9.pkg,PPSA85006,patch,01.002"
+mkrec install "$iu" PPSA85002 base 01.000
+mkrec install "$iu" PPSA85003 base 01.000
+mkrec install "$iu" PPSA85005 base 01.000
+ifetch pack9.zip pack9 > /dev/null
+wait_item x9.pkg 15 || true
+check "records: a .pkg is classified from its header (title, kind, version), not by ShadowMountPlus" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; i=[x for x in json.load(sys.stdin)[\"items\"] if x[\"path\"].endswith(\"/b9.pkg\")][0]; print(i[\"title_id\"], i[\"kind\"], i[\"version\"], i[\"classified_by\"], i[\"content_id\"])') == 'PPSA85001 base 01.000 package header UP0000-PPSA85001_00-FIXTURE000000000' ]]"
+check "records: patch and DLC are told apart" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; d={x[\"name\"]:x[\"kind\"] for x in json.load(sys.stdin)[\"items\"]}; print(d[\"m9.pkg\"], d[\"d9.pkg\"])') == 'patch dlc' ]]"
+check "already installed without ShadowMountPlus: a title that is installed is marked" wait_field h9.pkg already_installed True 15
+r=$(ireq h9.pkg)
+check "already installed without ShadowMountPlus: adding it asks for a confirmation" bash -c "[[ \$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1].rsplit(\" \",1)[0]); print(d[\"code\"], d[\"needs_confirmation\"])' '$r') == 'already_installed True' ]]"
+check "already installed without ShadowMountPlus: a patch whose base is missing is warned about" wait_field x9.pkg base_missing True 15
+r=$(ireq x9.pkg)
+check "already installed without ShadowMountPlus: ... and refused: The base game is not installed." bash -c "[[ \$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1].rsplit(\" \",1)[0]); print(d[\"code\"], d[\"error\"])' '$r') == 'base_missing The base game is not installed.' ]]"
+
+# installed through shsrv: confirmed from the records, then (with the setting on) removed; otherwise kept
+ipost settings -d delete_after_install=1 > /dev/null
+b9=$(ipath b9.pkg); d9=$(ipath d9.pkg); m9=$(ipath m9.pkg); q9=$(ipath q9.pkg); n9=$(ipath n9.pkg)
+ireq b9.pkg > /dev/null
+sleep 2
+mkrec install "$iu" PPSA85001 base 01.000
+check "shsrv confirmation: a base that shows in the records with its version is confirmed and removed" wait_field b9.pkg cleanup deleted 30
+check "shsrv confirmation: ... confirmed, its package gone, the others are still there" bash -c "[[ \$(ifield b9.pkg confirmed) == True && \$(ifield b9.pkg deleted_after_install) == True ]] && test ! -e $b9 && test -s $d9 && test -s $m9"
+ipost installs/rescan -X POST > /dev/null; sleep 1.5
+ireq d9.pkg > /dev/null
+sleep 2
+mkrec install "$iu" PPSA85001 dlc 01.000
+check "shsrv confirmation: a DLC with its folder is confirmed and removed" wait_field d9.pkg cleanup deleted 30
+check "shsrv confirmation: ... file gone" test ! -e "$d9"
+ipost installs/rescan -X POST > /dev/null; sleep 1
+ireq q9.pkg > /dev/null
+sleep 2
+mkrec install "$iu" PPSA85003 patch 01.002
+check "shsrv confirmation: a patch whose version equals the package's is confirmed and removed" wait_field q9.pkg cleanup deleted 30
+ireq m9.pkg > /dev/null
+sleep 2
+mkrec install "$iu" PPSA85002 patch 01.001
+check "shsrv confirmation: a patch with another version installed is kept" wait_field m9.pkg cleanup kept 40
+check "shsrv confirmation: ... with that reason, not confirmed, file there" bash -c "[[ \$(ifield m9.pkg kept_reason) == 'A different version is installed.' && \$(ifield m9.pkg confirmed) == False ]] && test -s $m9"
+ireq n9.pkg > /dev/null
+check "shsrv confirmation: a package that never shows in the records is kept after the wait" wait_field n9.pkg cleanup kept 40
+check "shsrv confirmation: ... with the reason, file there" bash -c "[[ \$(ifield n9.pkg kept_reason) == 'The installation could not be confirmed.' ]] && test -s $n9"
 ictl caps=
 ictl version_status=500
 ipost installs/rescan -X POST > /dev/null

@@ -107,7 +107,7 @@ build_host() {
         cc -O2 -g "${warn[@]}" "${pm_define[@]}" -I"$here/src" "${cflags[@]}" -c "$src" -o "$obj"
         objs+=("$obj")
     done
-    c++ "${objs[@]}" "$out/host/rar.o" "$out/unrar-host/libunrar.a" "${ldflags[@]}" -larchive -lcrypto -lz -o "$out/host/debrid-manager"
+    c++ "${objs[@]}" "$out/host/rar.o" "$out/unrar-host/libunrar.a" "${ldflags[@]}" -larchive -lsqlite3 -lcrypto -lz -o "$out/host/debrid-manager"
     echo "host: $out/host/debrid-manager"
 }
 
@@ -137,7 +137,7 @@ build_payload() {
         objs+=("$obj")
     done
     PATH=$ppath PS5_PAYLOAD_SDK=$sdk "$sdk/bin/prospero-clang++" "${objs[@]}" "$out/obj-ps5/rar.o" \
-        "$out/unrar-ps5/libunrar.a" -L"$hb/lib" -larchive -lcurl -lpsl -lssl -lcrypto -llzma -lzstd -lbz2 -lz \
+        "$out/unrar-ps5/libunrar.a" -L"$hb/lib" -larchive -lsqlite3 -lcurl -lpsl -lssl -lcrypto -llzma -lzstd -lbz2 -lz \
         -liconv -lpthread \
         -Wl,--no-as-needed -lSceNetCtl -lSceUserService -lSceSystemService -Wl,--as-needed \
         -o "$out/debrid-manager.elf"

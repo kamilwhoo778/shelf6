@@ -9,10 +9,15 @@ SPEC is comma separated:
     game,DIR,TITLE_ID,VERSION                       a game folder: eboot.bin, sce_sys/param.json, icon0/pic0/pic1.png, data.bin
     image,FILE                                      a disk image (100000 bytes)
     raw,FILE,SIZE                                   a file whose byte i is i % 251 (what tests/fake_shsrv.py checks)
+    realpkg,FILE,TITLE_ID,KIND,VERSION[,content_id=..] a package with a real header and param.sfo (tests/make_console_records.py)
 """
 import json
+import os
 import sys
 import zipfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import make_console_records
 
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8cfc0f01f0005000201a5f64ad60000000049454e44ae426082")
 
@@ -37,6 +42,10 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_STORED) as z:
             z.writestr(d + "/sce_sys/pic0.png", PNG + b"pic0")
             z.writestr(d + "/sce_sys/pic1.png", PNG + b"pic1")
             z.writestr(d + "/data.bin", bytes(i % 251 for i in range(300000)))
+        elif kind == "realpkg":
+            f, tid, k, ver, *opts = a
+            data, _ = make_console_records.real_pkg(tid, k, ver, dict(o.split("=", 1) for o in opts).get("content_id"))
+            z.writestr(f, data)
         elif kind == "image":
             z.writestr(a[0], bytes(i % 251 for i in range(100000)))
         elif kind == "raw":

@@ -200,7 +200,8 @@ An **install item** (`items[]`):
 ```
 
 - `source_type` is `pkg`, `folder` or `image`; `kind` is `base`, `patch`, `dlc` or `unknown`; `classified_by` is
-  `shadowmountplus` or `extension`. `size` is the installed size SMP reports (a folder: measured by the service).
+  `shadowmountplus`, `package header` (read by the service) or `file name`.
+  `size` is the installed size SMP reports (a folder: measured by the service).
 - `state`: `ready`, `starting`, `queued`, `installing`, `installed`, `failed`. `error` is a plain sentence once it
   is `failed` (the files are kept, and **Retry** is `installs/add` again). `note` is a short remark (for instance
   `Cancelled.`). A cancelled install goes back to `ready`.
@@ -288,27 +289,55 @@ With `delete_after_install` on, the item's own files are removed only after a po
   with the copy as its path. (An image has no title to ask for, so it is never removed; a PS4 folder with only
   `param.sfo` is not checked either.)
 - Kept, with `kept_reason`: a game SMP runs from the downloaded files (an in-place `manual/add` source), a different
-  version, a failed install, an install that SMP does not show, and everything installed through shsrv.
+  version, a failed install, an install that SMP does not show, and what the console's records do not confirm
+  after an install through shsrv.
 
 What is removed is that one `.pkg`, folder or image, plus the job's archives when every item of the job is installed
 and removed. The one remover (`remove_download`) uses `lstat`, never follows a link, does not cross devices, and refuses
 a path that is not inside the job's output, an output that is not inside the download folder, the download folder
 itself, and anything another queued or running install still uses.
 
-### Without ShadowMountPlus's `pkg_install`
+### Without ShadowMountPlus: what is installed, from the console's own records
 
-A `.pkg` goes through the existing shsrv path (`pkg_install` to port 2323; the PS5's installer reads the local file
-from `/stream/<token>/<name>`), the same as Stream Install but from the disk. Game folders and images answer "Installing
-game folders and images needs ShadowMountPlus".
+`src/installed.c` reads what the console itself records, read-only, so a PKG installed through shsrv can be confirmed and
+"already installed" works without SMP. It was written from the facts of those records, not from SMP's code (GPL-3.0).
+`installed_state(title_id, kind, content_id, &version)` answers installed, not installed or unknown, and names the source
+that answered:
 
-That path never learns whether the install worked: the monitor only sees that the console read the whole package. Nothing
-reliable on the console confirms it either (ShadowMountPlus itself asks `sceAppInstUtil` and `app.db`, and notes
-that the patch install history can be empty for an installed patch; the installed state lives in `/user/app`, `/user/patch`
-and `/user/addcont`, none of which says a version or a DLC id; and `sceAppInstUtil` install calls are refused to this
-payload). So the files are kept: `cleanup` is `kept` with "The installation could not be confirmed.".
+| kind | source | what it says |
+|---|---|---|
+| base | `/system_data/priv/mms/app.db` (SQLite, opened `SQLITE_OPEN_READONLY` with a 1.5 s busy timeout, only `SELECT metaDataPath FROM tbl_contentinfo WHERE titleId = ?`) tells where the title's package is (`<metaDataPath minus /sce_sys>/app.pkg`); also `/user/app/<TITLE_ID>/app.pkg` and the extended drives' `user/app` and `ps5/user/app` | the installed `app.pkg` is read like any package: its `APP_VER` and (when the caller has one) its content id. A row without an `app.pkg` (a registered game folder) is "unknown", never a proof |
+| patch | `/user/patch/<TITLE_ID>/patch.pkg` (and the extended drives) | the installed patch package is read: its `APP_VER` is the installed patch version |
+| DLC | `/user/addcont/<TITLE_ID>/<label>/` (and the extended drives), the label being the end of the DLC's content id (`PREFIX-TITLEID_00-LABEL`) | present and not empty is installed; no version |
 
-Host tests read `DEBRID_SMP_PORT`, `DEBRID_TEST_DATA`/`DEBRID_TEST_MNT` (stand-ins for `/data` and `/mnt`),
-`DEBRID_TEST_VERIFY_MS` and `DEBRID_TEST_DESTS_TTL_MS` (never on the console).
+Without a readable `app.db` the base is found from its files alone. A source that is not there (no `/user/patch` or
+`/user/addcont` folder at all, an unreadable database and no `app.pkg`, a title id that is not `AAAA00000`, a DLC without a
+content id) answers *unknown*; only a readable source that has nothing answers *not installed*. Unknown always means
+"keep the files".
+
+A package's own header is read the same way (`pkg_read_meta`: content id, `TITLE_ID`, `TITLE`, `CATEGORY`, `APP_VER` from its
+`param.sfo`), so without SMP a `.pkg` is classified with its title, kind (base, patch, DLC) and version, not only by its
+name. With SMP the service keeps using SMP's `games/info`; the records are used only when SMP's answer is missing.
+
+A `.pkg` goes through the existing shsrv path (`pkg_install` to port 2323; the PS5's installer reads the local file from
+`/stream/<token>/<name>`), the same as Stream Install but from the disk. Game folders and images answer "Installing game
+folders and images needs ShadowMountPlus".
+
+The install itself never says how it went: the monitor only sees that the console read the whole package. So after that
+the records are looked at for up to four times the usual wait (2 minutes, every second): the same version installed (a
+patch's `patch.pkg` version, a base's `app.pkg` version, a DLC's folder) is confirmed, and with `delete_after_install` the
+package is removed. Another version, a package that never shows up, a package whose header could not be read and any
+unknown keep the files, with `kept_reason` ("A different version is installed." or "The installation could not be
+confirmed.").
+
+Firmware caveats (not seen on a console yet): the database's name and columns are those ShadowMountPlus reads on the
+firmwares it supports; if they differ, the lookup fails and the files answer (or it is unknown). The `addcont` layout
+(`<TITLE_ID>/<label>/`) is taken from how the system names its content folders; if a firmware lays it out differently the
+answer is "not installed", which keeps the files. A base's `app.pkg` can appear while the install is still finishing, so a
+confirmation can come a little early; the package was already read completely by then.
+
+Host tests read `DEBRID_SMP_PORT`, `DEBRID_TEST_DATA`/`DEBRID_TEST_MNT`/`DEBRID_TEST_USER` (stand-ins for `/data`, `/mnt`
+and `/user`), `DEBRID_TEST_APP_DB`, `DEBRID_TEST_VERIFY_MS` and `DEBRID_TEST_DESTS_TTL_MS` (never on the console).
 
 ## Security notes
 
@@ -326,7 +355,7 @@ The PS5 toolchains are used in place, not copied into this repository. By defaul
 
 - `deps/ps5-sdk-full`: payload SDK with libcurl 8 and OpenSSL 3 (for the server payload). Another PS5 payload SDK
   that has libcurl works too: set `PS5_PAYLOAD_SDK` to its folder.
-- python3, clang/gcc with C++, and for the host build libcurl (`HOST_CURL`) and libarchive (`HOST_ARCHIVE`).
+- python3, clang/gcc with C++, and for the host build libcurl (`HOST_CURL`) and libarchive (`HOST_ARCHIVE`) and SQLite 3 (`libsqlite3`, with its header; the payload SDK has it).
 - **Premiumize's sign-in needs this app's Premiumize OAuth client ID**: `PREMIUMIZE_CLIENT_ID` in the environment,
   or else `PREMIUMIZE_CLIENT_ID` in the project `.env` (with `../PS5VR/.env` as a legacy fallback). Only the public client ID is parsed and compiled in; the file is never sourced. Never commit `.env`; any client
   secret in that file is ignored and is not included in the payload. Without it the build warns and Premiumize cannot be signed in to;
@@ -378,6 +407,7 @@ src/platform.c   PS5 payload / PC differences (paths, notifications, the console
 src/update.c     update check (and the title package's release data)
 src/titleupdate.c  installs a new title (PPSA97630.zip) by renaming folders while the title is closed
 src/smp.c        installing finished downloads through ShadowMountPlus: classification, queue, drives, guards, clean-up
+src/installed.c  what is installed (app.db, /user/app, /user/patch, /user/addcont) and what a .pkg is, read-only
 web/             the page: plain HTML, CSS and JavaScript, no external resources; qrcodegen.js draws the QR code
 src/extract.c    unpacks downloaded archives (zip: the SDK's libarchive, or src/aeszip.c for AES; rar: src/rar.cpp with UnRAR)
 third_party/unrar  UnRAR source from RARLAB, unmodified; its licence is third_party/unrar/license.txt

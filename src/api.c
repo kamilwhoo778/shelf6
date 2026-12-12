@@ -599,7 +599,23 @@ static void route_installs_selftest(http_req *r) {
     sbuf b;
     sb_init(&b);
     if (!strcmp(what, "call")) sb_printf(&b, "{\"http\":%d}", smp_selftest_call(endpoint, 0));
-    else {
+    else if (!strcmp(what, "state")) { // what the console's own records say (installed.c); db= points at another app.db
+        char title[16], kind[8], cid[64], db[1024], ver[40], src[160];
+        form_get(r->query, "title", title, sizeof title);
+        form_get(r->query, "kind", kind, sizeof kind);
+        form_get(r->query, "content_id", cid, sizeof cid);
+        static char orig_db[1024] = "-";
+        if (!strcmp(orig_db, "-")) snprintf(orig_db, sizeof orig_db, "%s", getenv("DEBRID_TEST_APP_DB") ? getenv("DEBRID_TEST_APP_DB") : "");
+        int other_db = form_get(r->query, "db", db, sizeof db) != NULL;
+        if (other_db) setenv("DEBRID_TEST_APP_DB", db, 1); // only for this question
+        int st = installed_state(title, kind, cid, ver, sizeof ver, src, sizeof src);
+        if (other_db) setenv("DEBRID_TEST_APP_DB", orig_db, 1);
+        sb_printf(&b, "{\"state\":\"%s\",\"version\":", st == INST_YES ? "installed" : st == INST_NO ? "not_installed" : "unknown");
+        sb_json_str(&b, ver);
+        sb_puts(&b, ",\"source\":");
+        sb_json_str(&b, src);
+        sb_puts(&b, "}");
+    } else {
         int rc = smp_selftest_remove(folder, root, path, why, sizeof why);
         sb_printf(&b, "{\"removed\":%s,\"why\":", rc == 0 ? "true" : "false");
         sb_json_str(&b, why);

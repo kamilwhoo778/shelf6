@@ -623,6 +623,14 @@ static void scan_fs(const char *path, int depth, found_t *f, int *nf, int max) {
         snprintf(x->title_name, sizeof x->title_name, "%.*s", (int)(strlen(x->name) - 4), x->name);
         snprintf(x->kind, sizeof x->kind, "unknown");
         x->size = st.st_size;
+        pkg_meta m; // the package's own header says what it is
+        if (!pkg_read_meta(path, &m)) {
+            snprintf(x->title_id, sizeof x->title_id, "%s", m.title_id);
+            if (m.title_name[0]) snprintf(x->title_name, sizeof x->title_name, "%s", m.title_name);
+            snprintf(x->content_id, sizeof x->content_id, "%s", m.content_id);
+            snprintf(x->version, sizeof x->version, "%s", m.app_ver);
+            snprintf(x->kind, sizeof x->kind, "%s", m.kind == PKG_BASE ? "base" : m.kind == PKG_PATCH ? "patch" : m.kind == PKG_DLC ? "dlc" : "unknown");
+        }
         return;
     }
     if (!S_ISDIR(st.st_mode)) return;
@@ -673,6 +681,18 @@ static int relation(const item *it, const char *info, char *ver, size_t vlen) {
         if (!(jbool(info, "installed") || jbool(info, "installed_pkg"))) return 0;
         jstr(info, "base_version", ver, vlen);
         if (!ver[0]) jstr(info, "version", ver, vlen);
+    }
+    int c = ver_cmp(it->version, ver);
+    return c == 2 || c == 0 ? 1 : c < 0 ? 2 : 0;
+}
+
+// The same as relation(), from the console's own records (installed.c) instead of SMP's answer. ver gets the version.
+static int rel_from_records(const item *it, char *ver, size_t vlen) {
+    char src[120];
+    ver[0] = 0;
+    if (installed_state(it->title_id, it->kind, it->content_id, ver, vlen, src, sizeof src) != INST_YES) {
+        ver[0] = 0;
+        return 0;
     }
     int c = ver_cmp(it->version, ver);
     return c == 2 || c == 0 ? 1 : c < 0 ? 2 : 0;
@@ -773,7 +793,34 @@ static void classify_root(int ri) {
     g_revision++;
     pthread_mutex_unlock(&g_lock);
     free(f);
-    if (mode != 1) return;
+    if (mode != 1) { // without SMP: what is installed, from the console's own records
+        pthread_mutex_lock(&g_lock);
+        int cnt = g_nitems;
+        item *copy = malloc((size_t)(cnt ? cnt : 1) * sizeof *copy);
+        if (copy) memcpy(copy, g_items, (size_t)cnt * sizeof *copy);
+        pthread_mutex_unlock(&g_lock);
+        for (int i = 0; copy && i < cnt; i++) {
+            item *it = &copy[i];
+            if (strcmp(it->root, rt.path) || !it->title_id[0] || strcmp(it->source_type, "pkg")) continue;
+            char ver[24], src[120], bver[8];
+            int rel = rel_from_records(it, ver, sizeof ver);
+            int base = !strcmp(it->kind, "patch") || !strcmp(it->kind, "dlc")
+                           ? installed_state(it->title_id, "base", NULL, bver, sizeof bver, src, sizeof src) != INST_NO
+                           : rel != 0;
+            pthread_mutex_lock(&g_lock);
+            item *live = find_item_locked(it->path);
+            if (live) {
+                live->rel = rel;
+                live->installed = !strcmp(live->kind, "patch") || !strcmp(live->kind, "dlc") ? live->installed : rel != 0;
+                live->base_installed = base;
+                snprintf(live->installed_version, sizeof live->installed_version, "%s", ver);
+                g_revision++;
+            }
+            pthread_mutex_unlock(&g_lock);
+        }
+        free(copy);
+        return;
+    }
     // Which of them are installed already, and at what version: one games/info for each title.
     struct {
         char id[16];
@@ -798,7 +845,12 @@ static void classify_root(int ri) {
             ngi++;
         }
         char ver[24] = "";
-        int rel = gi[k].ok ? relation(it, gi[k].r.body.data, ver, sizeof ver) : (it->installed || it->base_installed ? 1 : 0);
+        int rel;
+        if (gi[k].ok) rel = relation(it, gi[k].r.body.data, ver, sizeof ver);
+        else { // SMP did not answer: the console's own records say
+            rel = rel_from_records(it, ver, sizeof ver);
+            if (!rel && (it->installed || it->base_installed)) rel = 1;
+        }
         pthread_mutex_lock(&g_lock);
         item *live = find_item_locked(it->path);
         if (live) {
@@ -906,16 +958,34 @@ static int is_file(const char *path, long long *size) {
 
 // Is this item installed, as SMP and the disk show it now? why gets the reason when it is installed but not
 // confirmed enough to delete its files, or when it cannot be told.
+// A package, from the console's own records (installed.c): installed with this version is a strict yes; installed with
+// another or an unreadable version is a plain yes; nothing yet, or records that cannot say, is "not yet".
+static int verify_from_records(const item *it, char *why, size_t wlen) {
+    char ver[24] = "", src[120] = "";
+    int st = installed_state(it->title_id, it->kind, it->content_id, ver, sizeof ver, src, sizeof src);
+    if (st != INST_YES) {
+        snprintf(why, wlen, "The installation could not be confirmed.");
+        return V_NOT_YET;
+    }
+    if (!strcmp(it->kind, "dlc")) return V_STRICT; // its folder is there (the system names it after the content id)
+    int c = ver_cmp(it->version, ver);
+    if (c == 0) return V_STRICT;
+    snprintf(why, wlen, c == 2 ? "The installed version could not be read." : "A different version is installed.");
+    return V_INSTALLED;
+}
+
 static int verify_item(const item *it, char *why, size_t wlen) {
     why[0] = 0;
     if (!it->title_id[0]) {
         snprintf(why, wlen, "The installation could not be confirmed.");
         return V_UNKNOWN;
     }
+    if (it->token[0]) return verify_from_records(it, why, wlen); // installed through shsrv: only the records can say
     smp_resp r;
     int ok = game_info(it->title_id, &r);
-    if (!ok) {
+    if (!ok) { // SMP gave no answer: the console's records are the cross-check
         resp_free(&r);
+        if (!strcmp(it->source_type, "pkg")) return verify_from_records(it, why, wlen);
         return V_NOT_YET;
     }
     const char *info = r.body.data;
@@ -1019,7 +1089,7 @@ static void item_json(sbuf *b, const item *it, const caps_t *caps) {
     sb_json_str(b, it->version);
     sb_printf(b, ",\"size\":%lld,\"has_icon\":%s,\"icon_revision\":", it->size, it->has_icon && it->via_smp ? "true" : "false");
     sb_json_str(b, it->icon_rev);
-    sb_printf(b, ",\"classified_by\":\"%s\",\"state\":\"%s\",\"error\":", it->via_smp ? "shadowmountplus" : "file name",
+    sb_printf(b, ",\"classified_by\":\"%s\",\"state\":\"%s\",\"error\":", it->via_smp ? "shadowmountplus" : it->title_id[0] ? "package header" : "file name",
               state_names[it->state]);
     sb_json_str(b, it->error);
     sb_puts(b, ",\"note\":");
@@ -1821,28 +1891,23 @@ static void apply_smp(const curjob *others, int nothers) {
 
 // Installs started through shsrv: the stream tells how far the console has pulled the package.
 static void apply_streams(void) {
-    int del = 0;
-    dl_install_settings_get(NULL, &del, NULL, 0);
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < g_nitems; i++) {
         item *it = &g_items[i];
-        if (!it->token[0] || it->state != IS_INSTALLING) continue;
+        if (!it->token[0] || it->state != IS_INSTALLING || it->verifying) continue;
         int ins = 0;
         long long done = 0, total = 0;
         char err[200] = "";
         if (stream_state(it->token, &ins, &done, &total, err, sizeof err)) {
             finish_stopped_locked(it, "The install was removed.", 0);
         } else if (ins == 3) {
-            // The console took the whole package, but it says nothing of how the install went: nothing here can confirm it
-            // (see docs/TECHNICAL.md), so its files stay.
-            it->state = IS_INSTALLED;
-            it->confirmed = 0;
+            // The console took the whole package; the install itself says nothing of how it went. What it left in its
+            // own records (installed.c) is looked at for a while: process_verifications decides.
+            it->ok_evidence = 1;
+            it->verifying = 1;
+            it->verify_deadline_ms = now_ms() + verify_ms() * 4;
+            it->next_check_ms = 0;
             it->done = it->total;
-            if (del) {
-                it->cleanup = CL_KEPT;
-                snprintf(it->kept_reason, sizeof it->kept_reason, "The installation could not be confirmed.");
-            }
-            roots_dirty_locked(it->root);
         } else if (ins == 4 || ins == 5) {
             finish_stopped_locked(it, err[0] ? err : "The console stopped the install.", ins == 5 && it->cancel_requested);
         } else it->done = done, it->total = total;
