@@ -19,6 +19,7 @@
 #include "filament.hpp"
 #include "folder_picker.hpp"
 #include "icons.hpp"
+#include "sounds.hpp"
 #include "signin_card.hpp"
 #include "text_viewer.hpp"
 #include "theme.hpp"
@@ -665,30 +666,30 @@ void SettingsSection::activate(const Row &row, hui::ui::Feedback &fb) {
 		break;
 	case Id::DlAutoRemove:
 		store_.set_auto_remove(!store_.value().auto_remove);
-		fb.play(Cue::toggle);
+		toggle_cue(fb, store_.value().auto_remove);   // the store shows the new value at once
 		break;
 	case Id::DlUnpack:
 		store_.set_unpack(!store_.value().unpack);
-		fb.play(Cue::toggle);
+		toggle_cue(fb, store_.value().unpack);   // the store shows the new value at once
 		break;
 	case Id::DlDeleteArchives:
 		store_.set_delete_archives(!store_.value().delete_archives);
-		fb.play(Cue::toggle);
+		toggle_cue(fb, store_.value().delete_archives);   // the store shows the new value at once
 		break;
 	case Id::DlAutoInstall:
 		store_.set_auto_install(!store_.value().auto_install);
-		fb.play(Cue::toggle);
+		toggle_cue(fb, store_.value().auto_install);   // the store shows the new value at once
 		break;
 	case Id::DlDeleteAfterInstall:
 		store_.set_delete_after_install(!store_.value().delete_after_install);
-		fb.play(Cue::toggle);
+		toggle_cue(fb, store_.value().delete_after_install);   // the store shows the new value at once
 		break;
 	case Id::DlConnections:
 	case Id::DlParallel:
 	case Id::DlDateOrder: step(row, 1, true, fb); break;
 	case Id::DisReduce:
 		context_.navigation.reduce_motion = !context_.reduced_motion;
-		fb.play(Cue::toggle);
+		toggle_cue(fb, !context_.reduced_motion);
 		break;
 	case Id::SvcCheck:
 		if (row.enabled) {
@@ -831,8 +832,7 @@ void SettingsSection::update(const SectionFrame &f) {
 	{
 		std::string chosen;
 		if (picker_.take_chosen(chosen) && !chosen.empty()) {
-			store_.set_folder(chosen);
-			f.feedback.play(Cue::saved);
+			store_.set_folder(chosen);   // the toast that says it was saved (or not) sounds for it
 		}
 	}
 	card_.update(f.dt, card_view_);

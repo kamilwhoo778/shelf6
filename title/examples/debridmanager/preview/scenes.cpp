@@ -155,6 +155,12 @@ SceneSetup library(const SceneEnv &env, SectionId section, bool signed_in, std::
 }
 
 SceneSetup library_torbox(const SceneEnv &env) { return library(env, SectionId::TorBox, true); }
+// debrid-manager: Polish P6. The frame-time readout, top right: a steady 60 fps with a slow frame now and then (debridmanager.cpp feeds it)
+SceneSetup frametime_overlay(const SceneEnv &env) {
+	SceneSetup setup = library(env, SectionId::TorBox, true);
+	setup.frame_readout = true;
+	return setup;
+}
 SceneSetup library_signed_out(const SceneEnv &env) { return library(env, SectionId::TorBox, false); }
 SceneSetup library_premiumize(const SceneEnv &env) { return library(env, SectionId::Premiumize, true); }
 SceneSetup library_realdebrid(const SceneEnv &env) { return library(env, SectionId::RealDebrid, true); }
@@ -400,6 +406,7 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("atmosphere-focus-right", "The same screen with the focus moved to the right column: the light has followed", "cross,down,right", library_torbox) \
 	DM_SCENE_AT("transition-section-mid", "R1 was pressed: the TorBox library fading out and sliding up while Real-Debrid rises in (7 frames into the move)", "r1", 157, library_torbox) \
 	DM_SCENE_AT("transition-panel-mid", "The details panel half open: scaling up from 96% and fading in over the dimmed grid", "cross,down,down,right,cross", 178, library_torbox) \
+	DM_SCENE_AT("frametime-overlay", "L3 + R3 held for a second: the frame-time readout top right (average, worst, a missed 16.7 ms flag) over the library", "", 300, frametime_overlay) \
 	DM_SCENE("library-details", "TorBox details panel of the long-named entry: Download all, As one ZIP and its files", "cross,down,down,right,cross", library_torbox) \
 	DM_SCENE("library-search", "Search with the on-screen keyboard: pkg typed, matches filtered live", "cross,triangle,up,left,cross,down,left,left,cross,left,left,left,cross", library_torbox) \
 	DM_SCENE("library-signed-out", "TorBox signed out: the sign-in card that opens Settings > Accounts", "cross", library_signed_out) \

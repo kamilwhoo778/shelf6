@@ -40,6 +40,7 @@ struct SceneSetup {
 	std::shared_ptr<dm::DataSource> source;
 	dm::SectionId section = dm::SectionId::TorBox;
 	bool reduced_motion = false;
+	bool frame_readout = false;   // Polish P6: the frame-time readout is shown
 };
 
 struct Scene {

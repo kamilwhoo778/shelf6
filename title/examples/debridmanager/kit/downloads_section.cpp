@@ -15,6 +15,7 @@
 #include "folder_picker.hpp"
 #include "../core/download_settings.hpp"
 #include "icons.hpp"
+#include "sounds.hpp"
 #include "theme.hpp"
 #include "ui_util.hpp"
 #include "ui/components/keyboard.hpp"
@@ -936,7 +937,7 @@ void DownloadsSection::input_password(const SectionFrame &f) {
 	if (pad.is_pressed(Action::confirm)) {
 		if (pass_chip_ == 0) {
 			pass_show_ = !pass_show_;
-			f.feedback.play(Cue::toggle);
+			toggle_cue(f.feedback, pass_show_);
 		} else {
 			close_password();
 			f.feedback.play(Cue::back);

@@ -6,6 +6,7 @@
 #include "depth.hpp"
 #include "filament.hpp"
 #include "icons.hpp"
+#include "sounds.hpp"
 #include "theme.hpp"
 
 #include <algorithm>
@@ -319,7 +320,7 @@ void App::update_menu(const InputFrame &input, hui::ui::Feedback &fb) {
 			// debrid-manager: Task 8. update() keeps it in the preferences, which are saved when they settle
 			context_.settings.reduced_motion = !context_.settings.reduced_motion;
 			context_.settings_changed = true;
-			fb.play(Cue::toggle);
+			toggle_cue(fb, context_.settings.reduced_motion);
 			break;
 		case MenuItem::Close:
 			close_requested_ = true;
@@ -445,8 +446,27 @@ void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb)
 	}
 }
 
+void App::show_frame_readout(bool on) {
+	frame_readout_ = on;
+	frame_stats_.clear();
+}
+
+void App::note_frame(float ms) {
+	if (!frame_readout_)
+		return;
+	frame_stats_.push(ms);
+	const std::string line = frame_stats_.take_log_line();
+	if (!line.empty())
+		std::fprintf(stderr, "[Debrid Manager] %s\n", line.c_str());
+}
+
 void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback) {
 	dt = std::min(dt, 0.05f);
+	// debrid-manager: Polish P6. L3 and R3 held together for one second show or hide the frame-time readout
+	if (frame_hold_.step(input.is_held(hui::Action::l3) && input.is_held(hui::Action::r3), dt)) {
+		show_frame_readout(!frame_readout_);
+		toggle_cue(feedback, frame_readout_);
+	}
 	source_->tick(dt);
 	snapshot_ = source_->snapshot();
 	results_.pump(); // debrid-manager: the answers of the sections' requests reach their handlers
@@ -463,7 +483,6 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 	// for what was already so when the title started)
 	for (const Event &event : monitor_.observe(*snapshot_)) {
 		toasts_.push(event.text, event.kind, event.lifetime);
-		feedback.play(event.kind == ToastKind::Error || event.kind == ToastKind::Warning ? Cue::error : Cue::notify);
 		// debrid-manager: Task 10b. A download finished: look at what it holds for a few seconds, and say "Ready to install" once
 		if (event.outcome == Outcome::Finished && event.key.compare(0, 4, "job:") == 0)
 			ready_.expect(std::atoi(event.key.c_str() + 4), snapshot_->at_ms);
@@ -476,7 +495,6 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 		for (const std::string &text : ready_.observe(installs_.value(), installs_.at_ms()))
 			if (current() != SectionId::Install) {
 				toasts_.push(text, ToastKind::Info, 6.0f);
-				feedback.play(Cue::notify);
 			}
 	}
 	images_.update(dt);
@@ -494,7 +512,6 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 		if (!said.empty() && current() != SectionId::Settings) {
 			const bool bad = title_updater_.state().phase == TitleUpdatePhase::Failed;
 			toasts_.push(said, bad ? ToastKind::Error : ToastKind::Info, 7.0f);
-			feedback.play(bad ? Cue::error : Cue::notify);
 		}
 	}
 
@@ -504,7 +521,6 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 		last_warning_ = warning;
 		if (!warning.empty()) {
 			toasts_.push(warning, ToastKind::Warning, 9.0f);
-			feedback.play(Cue::notify);
 		}
 	}
 
@@ -550,6 +566,16 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 	} else {
 		update_shell(input, dt, feedback);
 	}
+
+	// debrid-manager: Polish P5. Every toast that appeared this frame sounds by its kind, wherever it was pushed from (the shell, a
+	// section's answer from the service, the title's updater): a failure is the error cue, a success the saved chime. Both are
+	// said once, here; the screens that push a toast do not play a cue for it.
+	for (const Toast &toast : toasts_.items())
+		if (toast.id > last_toast_id_) {
+			last_toast_id_ = toast.id;
+			const hui::audio::CueEvent cue = toast_cue(toast.kind);
+			feedback.play(cue.cue, cue.pitch, cue.pan, cue.gain);
+		}
 
 	update_effects(dt);
 	swap_.update(dt);
@@ -611,6 +637,34 @@ void App::draw(hui::app::Frame &frame) const {
 		draw_menu(frame.overlay, frame.glass_texture);
 		draw_toasts(frame.overlay, frame.glass_texture);
 	}
+	if (frame_readout_)
+		draw_frame_readout(frame.overlay);
+}
+
+// debrid-manager: Polish P6. The frame-time readout, top right over everything: average and worst frame over the last two seconds
+// and whether one of them missed 16.7 ms. The titles' own colours and fonts: amber when a frame was missed.
+void App::draw_frame_readout(DrawList &list) const {
+	const Tokens &k = tokens();
+	const hui::ui::Fonts &fonts = context_.fonts;
+	const FrameStats::Reading r = frame_stats_.reading();
+	const Rect box{kRight - 340.0f, 22.0f, 340.0f, 184.0f};
+	list.shadow(box, 18.0f, 30.0f, Color{0.0f, 0.0f, 0.0f, 0.35f});
+	list.rounded_rect(box, 18.0f, k.card);
+	const float left = box.x + 24.0f, right = box.x + box.w - 24.0f;
+	hui::ui::text(list, fonts.semibold, "Frame time", left, box.y + 40.0f, 22.0f, k.muted, Align::left);
+	const auto ms = [](float v) {
+		char b[24];
+		std::snprintf(b, sizeof b, "%.1f ms", static_cast<double>(v));
+		return std::string(b);
+	};
+	const Color worst = r.missed ? k.warn : k.text;
+	hui::ui::text(list, fonts.regular, "Average", left, box.y + 82.0f, 26.0f, k.muted, Align::left);
+	hui::ui::text(list, fonts.semibold, r.valid() ? ms(r.average_ms) : "...", right, box.y + 82.0f, 28.0f, k.text, Align::right);
+	hui::ui::text(list, fonts.regular, "Worst", left, box.y + 122.0f, 26.0f, k.muted, Align::left);
+	hui::ui::text(list, fonts.semibold, r.valid() ? ms(r.worst_ms) : "...", right, box.y + 122.0f, 28.0f, worst, Align::right);
+	const bool missed = r.valid() && r.missed;
+	hui::ui::text(list, fonts.regular, missed ? "A frame missed 16.7 ms" : "Every frame on time", left, box.y + 162.0f, 24.0f,
+	              missed ? k.warn : k.success, Align::left);
 }
 
 void App::draw_startup(DrawList &list, float alpha) const {

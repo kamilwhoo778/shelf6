@@ -8,6 +8,7 @@
 
 #include "app/concept.hpp"
 #include "../core/downloads_monitor.hpp"
+#include "../core/frame_stats.hpp"
 #include "../core/focus_depth.hpp"
 #include "../core/image_cache.hpp"
 #include "../core/installs.hpp"
@@ -62,6 +63,12 @@ public:
 
 	// The OPTIONS menu's "Close" was chosen: the program leaves
 	bool close_requested() const { return close_requested_; }
+	// debrid-manager: Polish P6. The frame-time readout: the platform reports each frame's real time (not the clamped step the
+	// screens animate with); L3 + R3 held for one second show or hide it (off at every start, never saved). The preview shows it
+	// directly with scripted frames.
+	void note_frame(float ms);
+	void show_frame_readout(bool on);
+	bool frame_readout() const { return frame_readout_; }
 	// Records the Vulkan work that must run ahead of the frame (the 3D mark, the atmosphere); call it from the offscreen callback
 	void record_offscreen(VkCommandBuffer cmd, std::uint32_t frame);
 
@@ -119,6 +126,7 @@ private:
 	void draw_strip(hui::gfx::DrawList &list, float alpha) const;
 	void draw_hints(hui::gfx::DrawList &list, float alpha) const;
 	void draw_toasts(hui::gfx::DrawList &list, std::uint32_t glass) const;
+	void draw_frame_readout(hui::gfx::DrawList &list) const;
 	void draw_menu(hui::gfx::DrawList &list, std::uint32_t glass) const;
 	void draw_section(hui::app::Frame &frame, int index, float alpha, float dy, bool live) const;
 	void draw_edge_fade(hui::gfx::DrawList &list, const EdgeFade &fade, float dy) const;
@@ -142,6 +150,7 @@ private:
 	ImageCache images_{results_, res_.textures};   // the Install section's pictures
 	InstallActivity install_activity_;   // running and waiting installs, from the same count as the Install section's header
 	inst::ReadyWatcher ready_;        // "Ready to install", once per finished download
+	uint64_t last_toast_id_ = 0;      // the newest toast whose sound was asked for
 	SectionContext section_context_;
 	std::vector<std::unique_ptr<Section>> sections_;
 	ToastQueue toasts_;
@@ -154,6 +163,9 @@ private:
 	Zone zone_ = Zone::Rail;
 	Menu menu_;
 	bool close_requested_ = false;
+	FrameStats frame_stats_;
+	HoldToggle frame_hold_;
+	bool frame_readout_ = false;
 	bool reduced_ = false;
 	bool started_ = false;
 

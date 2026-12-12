@@ -43,6 +43,7 @@ public:
 	std::vector<std::uint8_t> atmosphere_pixels;
 	hui::app::Frame frame;
 	hui::ui::Feedback feedback;
+	dm::CueGate cueGate;   // debrid-manager: Polish P5: one cue per frame, and no machine-gun (core/cue_gate.hpp)
 	double fpsSeconds{ 0.0 };
 	int fpsFrames{ 0 };
 
@@ -137,6 +138,9 @@ public:
 #endif
 		app = std::make_unique<dm::ui::App>(*context, resources, source, first);
 		app->enter();
+#if defined(DM_PREVIEW)
+		app->show_frame_readout(setup.frame_readout);
+#endif
 		kit.apply(choices);
 		feedback.play(hui::audio::Cue::welcome);
 		prepared = true;
@@ -160,6 +164,7 @@ public:
 				fpsFrames = 0;
 			}
 			telemetry.voices = kit.mixer.active_voices();
+			app->note_frame(frameTimer * 1000.0f);   // debrid-manager: Polish P6: the L3 + R3 readout
 		}
 		telemetry.draw_calls = kit.renderer.last_draw_calls();
 		telemetry.instances = kit.renderer.last_instances();
@@ -183,6 +188,12 @@ public:
 #endif
 		}
 		updateTelemetry();
+#if defined(DM_PREVIEW)
+		if (app->frame_readout()) {
+			// a steady 60 fps with one slow frame now and then, so the picture shows the readout and its flag
+			app->note_frame(ps5.framesDrawn % 97 == 5 ? 21.4f : 16.7f);
+		}
+#endif
 		app->update(input, dt, feedback);
 		// OPTIONS, Close: the app asks to leave. Nothing else does (CIRCLE goes back inside the app).
 		if (app->close_requested()) {
@@ -192,6 +203,7 @@ public:
 			context->settings_changed = false;
 			kit.apply(choices);
 		}
+		dm::ui::gate_cues(cueGate, feedback, dt);   // debrid-manager: Polish P5
 		kit.play(feedback, app->info().sounds, choices.haptics);
 		feedback.clear();
 		if (choices.light_bar) {
