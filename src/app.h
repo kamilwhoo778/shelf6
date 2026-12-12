@@ -20,7 +20,7 @@ void plat_notify(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 const char *plat_app_dir(void);        // where the key, the queue and the log live
 const char *plat_default_folder(void); // default download folder
 const char *plat_mode(void);           // "payload", "title" or "host"
-int plat_path_allowed(const char *path); // may the web UI browse/write this path?
+int plat_path_allowed(const char *path); // may the title browse and the service write this path?
 void plat_local_ip(char *out, size_t len);
 int plat_start_thread(void *(*fn)(void *), void *arg); // detached, THREAD_STACK
 int64_t plat_now_ms(void);
