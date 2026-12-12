@@ -1,5 +1,6 @@
 #include "app.hpp"
 
+#include "../core/daemon.hpp"
 #include "../core/version.hpp"
 #include "depth.hpp"
 #include "filament.hpp"
@@ -124,6 +125,13 @@ App::App(hui::app::Context &context, Resources resources, std::shared_ptr<DataSo
 	}
 	reduced_ = context_.settings.reduced_motion;
 	prefs_.reduce_motion = reduced_;
+	// debrid-manager: Task 9. A title update starts the next run with a newer version than the one What's new was last shown for:
+	// the release notes open once, and the new version is stored. A first run, or the same version, stores it quietly.
+	if (prefs_.last_seen_version != kAppVersion) {
+		whats_new_pending_ = whats_new_due(prefs_.last_seen_version, kAppVersion);
+		if (!whats_new_pending_)
+			prefs_.last_seen_version = kAppVersion;
+	}
 }
 
 App::~App() {
@@ -287,7 +295,18 @@ void App::update_startup(const InputFrame &input, float, hui::ui::Feedback &fb) 
 	}
 }
 
+void App::show_whats_new_once(hui::ui::Feedback &fb) {
+	whats_new_pending_ = false;
+	prefs_.last_seen_version = kAppVersion;   // stored now: the dialog is shown once
+	switch_section(static_cast<int>(SectionId::Settings), false, fb);
+	sections_[static_cast<size_t>(SectionId::Settings)]->open_whats_new();
+	zone_ = Zone::Content;
+	fb.play(Cue::modal_open);
+}
+
 void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb) {
+	if (whats_new_pending_ && !menu_.open)
+		show_whats_new_once(fb);
 	Section &section = *sections_[static_cast<size_t>(current_)];
 	InputFrame forward = input;
 
@@ -368,6 +387,12 @@ void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb)
 		navigation_.celebrate = false;
 		celebrate_ = 6.0f;
 	}
+	// debrid-manager: Task 9. "Close Debrid Manager to finish the update": the title leaves, as the OPTIONS menu's Close does
+	if (navigation_.close_title) {
+		navigation_.close_title = false;
+		close_requested_ = true;
+		fb.play(Cue::back);
+	}
 }
 
 void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback) {
@@ -389,6 +414,23 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 	for (const Event &event : monitor_.observe(*snapshot_)) {
 		toasts_.push(event.text, event.kind, event.lifetime);
 		feedback.play(event.kind == ToastKind::Error || event.kind == ToastKind::Warning ? Cue::error : Cue::notify);
+	}
+
+	// debrid-manager: Task 9. The title's own update runs whatever section is open: it asks once when the service answers, polls the
+	// job while one runs, and says in a toast when the update is ready for the title to close, or failed
+	if (snapshot_->connected() && !title_update_asked_) {
+		title_update_asked_ = true;
+		title_updater_.check(false);
+	}
+	title_updater_.update(dt);
+	{
+		const std::string said = title_updater_.take_announcement();
+		// In Settings the card says it already (a toast would cover the tab strip): the toast is for the other sections
+		if (!said.empty() && current() != SectionId::Settings) {
+			const bool bad = title_updater_.state().phase == TitleUpdatePhase::Failed;
+			toasts_.push(said, bad ? ToastKind::Error : ToastKind::Info, 7.0f);
+			feedback.play(bad ? Cue::error : Cue::notify);
+		}
 	}
 
 	// A replacement that failed leaves the older service running: say so once, in plain words

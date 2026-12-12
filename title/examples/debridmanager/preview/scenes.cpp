@@ -202,6 +202,19 @@ SceneSetup settings_service_page(const SceneEnv &env) {
 	});
 }
 
+// debrid-manager: Task 9. Settings > Service and updates with the title's own update in one state: the service answers GET and POST
+// title/update with the fixture. The pad focuses the title's card (three rows down from the tabs).
+SceneSetup title_update_scene(const SceneEnv &env, const char *fixture) {
+	return settings_scene(env, "status-accounts.json", SectionId::Settings, [&env, fixture](FixtureService &s) {
+		s.body("update", env.read_fixture("update-current.json"));
+		s.body("title/update", env.read_fixture(fixture));
+	});
+}
+SceneSetup settings_update_available(const SceneEnv &env) { return title_update_scene(env, "title-update-available.json"); }
+SceneSetup settings_update_progress(const SceneEnv &env) { return title_update_scene(env, "title-update-downloading.json"); }
+SceneSetup settings_update_ready(const SceneEnv &env) { return title_update_scene(env, "title-update-ready.json"); }
+SceneSetup settings_update_failed(const SceneEnv &env) { return title_update_scene(env, "title-update-failed.json"); }
+
 // The library of a signed-out TorBox: its sign-in card opens Settings > Accounts and starts the sign-in, whose card shows the
 // code the service handed out. With `done`, the service reports the account signed in on the first poll (two seconds in), and
 // its status then names the account.
@@ -382,6 +395,10 @@ SceneSetup downloads_empty(const SceneEnv &env) {
 	DM_SCENE("folder-picker", "The folder picker: drives, breadcrumbs, folders and the files already in this one (dimmed)", "cross,up,right,down,cross", settings_page) \
 	DM_SCENE("settings-display", "Settings > Display: Reduce motion", "cross,up,right,right,down", settings_page) \
 	DM_SCENE("settings-service", "Settings > Service and updates: the service's version, port and uptime, a newer release, and the title's own update", "cross,up,right,right,right,down,down,down", settings_service_page) \
+	DM_SCENE("settings-update-available", "Settings > Service and updates: Debrid Manager 2.1.0 is available, Update now focused", "cross,up,right,right,right,down,down,down", settings_update_available) \
+	DM_SCENE("settings-update-progress", "The title update downloading: the phase in words, 12.0 MB of 28.8 MB and the amber filament", "cross,up,right,right,right,down,down,down", settings_update_progress) \
+	DM_SCENE("settings-update-ready", "The update is ready: Close Debrid Manager to finish the update", "cross,up,right,right,right,down,down,down", settings_update_ready) \
+	DM_SCENE("settings-update-failed", "Update now was pressed and the service refused the download: the reason in words and Try again", "cross,up,right,right,right,down,down,down,cross,wait6", settings_update_failed) \
 	DM_SCENE("settings-about", "Settings > About: the version, What's new and Licences", "cross,up,right,right,right,right,down", settings_page) \
 	DM_SCENE("settings-whatsnew", "About > What's new: the release notes in a scrollable panel", "cross,up,right,right,right,right,down,cross", settings_page) \
 	DM_SCENE("settings-licences", "About > Licences: the staged notices in a scrollable panel", "cross,up,right,right,right,right,down,down,cross", settings_page) \

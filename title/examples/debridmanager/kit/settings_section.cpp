@@ -16,6 +16,7 @@
 #include "../core/text_doc.hpp"
 #include "../core/version.hpp"
 #include "depth.hpp"
+#include "filament.hpp"
 #include "folder_picker.hpp"
 #include "icons.hpp"
 #include "signin_card.hpp"
@@ -91,6 +92,11 @@ struct Row {
 	Account account;
 	int detail_lines = 1;
 	float height = 0.0f;
+	// debrid-manager: Task 9. The title's update card: a longer second line, its colour, and a filament under it while a step has
+	// a size (-1: none; 2: the step is running with no size, the filament sweeps)
+	bool update_card = false;
+	UpdateTone tone = UpdateTone::Normal;
+	float progress = -1.0f;
 
 	bool focusable() const { return kind != Kind::Header && kind != Kind::Info; }
 };
@@ -185,6 +191,16 @@ public:
 		close_layers();
 		pending_provider_ = provider;
 		pending_ = true;
+	}
+
+	// The title was updated since What's new was last shown: About, with the release notes open
+	void open_whats_new() override {
+		close_layers();
+		page_ = Page::About;
+		bar_ = false;
+		first_cell_ = true;
+		scroll_.position.snap(0.0f);
+		open_notes();
 	}
 
 	void update(const SectionFrame &f) override;
@@ -315,11 +331,13 @@ Row &SettingsSection::add(Row row) {
 		row.detail_lines = 0;
 		if (!row.detail.empty()) {
 			const std::vector<std::string> lines = regular.font->wrap(row.detail, 24.0f, kTextW);
-			row.detail_lines = static_cast<int>(std::min<size_t>(lines.size(), 2));
+			row.detail_lines = static_cast<int>(std::min<size_t>(lines.size(), row.update_card ? 3 : 2));
 		}
 		row.height = 84.0f + 32.0f * static_cast<float>(std::max(row.detail_lines, 1));
 		if (row.detail_lines == 0)
 			row.height = 92.0f;
+		if (row.update_card && row.progress != -1.0f)
+			row.height += 46.0f;   // the filament under the words
 		break;
 	}
 	}
@@ -447,14 +465,20 @@ void SettingsSection::build_rows(const Snapshot &snapshot) {
 		add_header("Debrid Manager title");
 		{
 			const TitleUpdateState t = context_.title_update.state();
-			std::string pill = "Not available";
-			if (t.can_install())
-				pill = "Install";
-			else if (t.phase == TitleUpdatePhase::Checking)
-				pill = "Checking...";
-			else if (t.can_check())
-				pill = "Check now";
-			action(Id::TitleUpdate, "Debrid Manager title", std::string("Version ") + kAppVersion + ". " + t.text, pill, t.can_check() || t.can_install());
+			Row r;
+			r.kind = Row::Kind::Action;
+			r.id = Id::TitleUpdate;
+			r.label = t.headline;
+			r.detail = t.text;
+			r.value = t.pill;
+			r.enabled = t.pill_enabled;
+			r.update_card = true;
+			r.tone = t.tone;
+			// a step that runs without a size still shows the filament, sweeping
+			r.progress = t.progress >= 0.0f ? t.progress
+			             : (t.busy() && t.phase != TitleUpdatePhase::Checking && t.phase != TitleUpdatePhase::WaitingForClose) ? 2.0f
+			                                                                                                                  : -1.0f;
+			add(std::move(r));
 		}
 		break;
 	}
@@ -674,11 +698,17 @@ void SettingsSection::activate(const Row &row, hui::ui::Feedback &fb) {
 		break;
 	case Id::TitleUpdate: {
 		const TitleUpdateState t = context_.title_update.state();
-		if (t.can_install()) {
+		if (t.close_prompt()) {
+			// the update installs once the title is closed, the same way the OPTIONS menu's Close leaves
+			context_.navigation.close_title = true;
+			fb.play(Cue::select);
+		} else if (!row.enabled) {
+			fb.play(Cue::error);
+		} else if (t.can_install()) {
 			context_.title_update.install();
 			fb.play(Cue::launch);
 		} else if (t.can_check()) {
-			context_.title_update.check();
+			context_.title_update.check(true);
 			fb.play(Cue::select);
 		} else {
 			fb.play(Cue::error);
@@ -718,7 +748,7 @@ void SettingsSection::update(const SectionFrame &f) {
 	const std::string said = update_.take_announcement();
 	if (!said.empty())
 		toast(said, ToastKind::Info);
-	context_.title_update.update(f.dt);
+	// (the title's own update is stepped by the shell, in every section: it keeps polling while another page is open)
 	{
 		const std::string err = store_.take_error();
 		if (!err.empty())
@@ -997,7 +1027,11 @@ void SettingsSection::build_hints() {
 		switch (row.id) {
 		case Id::SvcCheck: hints_.push_back({Button::cross, "Check for updates"}); break;
 		case Id::SvcInstall: hints_.push_back({Button::cross, "Install"}); break;
-		case Id::TitleUpdate: hints_.push_back({Button::cross, "Check"}); break;
+		case Id::TitleUpdate: {
+			const TitleUpdateState t = context_.title_update.state();
+			hints_.push_back({Button::cross, t.close_prompt() ? "Close Debrid Manager" : t.can_install() ? (t.phase == TitleUpdatePhase::Failed ? "Try again" : "Update now") : t.busy() ? "Updating" : "Check for updates"});
+			break;
+		}
 		default: hints_.push_back({Button::cross, "Read"}); break;
 		}
 		break;
@@ -1099,6 +1133,15 @@ void SettingsSection::draw_row(const SectionDraw &d, size_t index, const Rect &r
 
 	// the two lines of every other card
 	const float tcy = row.detail_lines > 0 ? r.y + 38.0f : r.cy();
+	Color detail_ink = k.muted;
+	if (row.update_card) {
+		switch (row.tone) {
+		case UpdateTone::Good: detail_ink = k.success; break;
+		case UpdateTone::Warning: detail_ink = k.accent; break;
+		case UpdateTone::Bad: detail_ink = k.danger; break;
+		default: break;
+		}
+	}
 	hui::ui::text(list, semibold, fitted(semibold, row.label, 30.0f, kTextW), left, baseline(tcy, 30.0f), 30.0f, scope.tint(off ? k.muted : k.text));
 	if (row.detail_lines > 0) {
 		const std::vector<std::string> lines = regular.font->wrap(row.detail, 24.0f, kTextW);
@@ -1107,12 +1150,23 @@ void SettingsSection::draw_row(const SectionDraw &d, size_t index, const Rect &r
 			std::string text = lines[static_cast<size_t>(l)];
 			if (l + 1 == row.detail_lines && lines.size() > static_cast<size_t>(row.detail_lines))
 				text = regular.font->fit(text + " ...", 24.0f, kTextW);
-			hui::ui::text(list, regular, text, left, y, 24.0f, scope.tint(k.muted));
+			hui::ui::text(list, regular, text, left, y, 24.0f, scope.tint(detail_ink));
 			y += 32.0f;
 		}
 	}
+	if (row.update_card && row.progress != -1.0f) {
+		FilamentSpec spec;
+		spec.look = row.progress > 1.5f ? dl::Look::Indeterminate : dl::Look::Active;
+		spec.fraction = std::clamp(row.progress, 0.0f, 1.0f);
+		spec.phase = d.time * 150.0f;   // the shimmer travels; d.time stands still under Reduce motion
+		spec.rate = 0.5f;
+		spec.time = d.time;
+		spec.reduced = context_.reduced_motion;
+		spec.dim = scope.dim();
+		draw_filament_bar(list, left, r.y + r.h - 34.0f, right - left, spec);
+	}
 
-	const float cy = r.cy();
+	const float cy = row.update_card && row.progress != -1.0f ? r.y + (r.h - 46.0f) / 2.0f : r.cy();
 	switch (row.kind) {
 	case Row::Kind::Toggle: {
 		const Rect t{right - 96.0f, cy - 26.0f, 96.0f, 52.0f};

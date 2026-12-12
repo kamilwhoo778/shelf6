@@ -49,6 +49,9 @@ struct Navigation {
 		accounts = true;
 		provider = p;
 	}
+	// debrid-manager: Task 9. "Close Debrid Manager to finish the update" was chosen: the shell closes the title the way the OPTIONS
+	// menu's Close does
+	bool close_title = false;
 	// debrid-manager: Task 8. An account was signed in: the light bar glows amber for a while (the shell reads it once and clears it)
 	bool celebrate = false;
 	// Settings > Display changed Reduce motion: the shell applies it and keeps it in the preferences
@@ -131,6 +134,8 @@ public:
 	// A signed-out provider asked for its account page: Settings > Accounts with `provider` chosen. Only the
 	// Settings section acts on it (debrid-manager: Task 6; the placeholder just records it until Task 8).
 	virtual void open_accounts(SectionId provider) {}
+	// debrid-manager: Task 9. The title was updated since What's new was last shown: the release notes open (Settings only)
+	virtual void open_whats_new() {}
 };
 
 // The six sections in rail order. Today each is a placeholder with an empty state; the real ones replace

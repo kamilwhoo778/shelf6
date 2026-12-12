@@ -13,6 +13,7 @@
 #include "../core/pngdecode.hpp"
 #include "../core/preferences.hpp"
 #include "../core/title_update.hpp"
+#include "../core/version.hpp"
 #include "../core/shell_model.hpp"
 #include "../core/source.hpp"
 #include "mark3d.hpp"
@@ -88,6 +89,7 @@ private:
 	void update_shell(const hui::InputFrame &input, float dt, hui::ui::Feedback &fb);
 	void update_menu(const hui::InputFrame &input, hui::ui::Feedback &fb);
 	void open_menu(hui::ui::Feedback &fb);
+	void show_whats_new_once(hui::ui::Feedback &fb);
 	void close_menu(hui::ui::Feedback &fb);
 	void switch_section(int index, bool keep_zone, hui::ui::Feedback &fb);
 	void update_effects(float dt);
@@ -117,7 +119,7 @@ private:
 	PreferencesParse loaded_;
 	Preferences prefs_;
 	PreferencesKeeper keeper_;
-	PlaceholderTitleUpdater title_updater_;   // Task 9 supplies the real one
+	ServiceTitleUpdater title_updater_{results_, kAppVersion};   // debrid-manager: Task 9. The title's own update, through the service
 	SectionContext section_context_;
 	std::vector<std::unique_ptr<Section>> sections_;
 	ToastQueue toasts_;
@@ -148,6 +150,8 @@ private:
 	float tab_pulse_ = 0.0f;
 	hui::ui::Pulse try_pulse_;
 	float celebrate_ = 0.0f;       // seconds the light bar stays amber after an account was signed in (Task 8)
+	bool title_update_asked_ = false;  // the quiet check of the title's own update was made
+	bool whats_new_pending_ = false;   // debrid-manager: Task 9. This run is the first of a newer title version: What's new opens once
 };
 
 } // namespace dm::ui
