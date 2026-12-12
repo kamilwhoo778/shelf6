@@ -560,6 +560,56 @@ static void route_job_action(http_req *r, const char *action) {
     else json_ok(r->fd);
 }
 
+// Installing what finished downloads hold, through ShadowMountPlus (smp.c).
+static void route_installs_add(http_req *r) {
+    char *path = malloc(1100), dest[1024] = "", confirm[8] = "", base[8] = "";
+    if (!path) return;
+    form_get(r->body, "path", path, 1100);
+    form_get(r->body, "destination", dest, sizeof dest);
+    form_get(r->body, "confirm", confirm, sizeof confirm);
+    form_get(r->body, "base_first", base, sizeof base);
+    sbuf b;
+    sb_init(&b);
+    int status = path[0] ? smp_add(path, dest, confirm[0] == '1', base[0] == '1', &b) : 400;
+    if (!path[0]) sb_puts(&b, "{\"ok\":false,\"error\":\"Choose what to install.\",\"code\":\"no_path\"}");
+    http_send_json(r->fd, status, &b);
+    sb_free(&b);
+    free(path);
+}
+
+static void route_installs_cancel(http_req *r) {
+    char path[1100] = "";
+    form_get(r->body, "path", path, sizeof path);
+    sbuf b;
+    sb_init(&b);
+    int status = smp_cancel(path, &b);
+    http_send_json(r->fd, status, &b);
+    sb_free(&b);
+}
+
+#ifndef __PROSPERO__
+// Host tests only: whether the ShadowMountPlus allow-list lets an endpoint through, and what the remover refuses.
+static void route_installs_selftest(http_req *r) {
+    char what[16], endpoint[100], folder[1024], root[1024], path[1024], why[300] = "";
+    form_get(r->query, "what", what, sizeof what);
+    form_get(r->query, "endpoint", endpoint, sizeof endpoint);
+    form_get(r->query, "folder", folder, sizeof folder);
+    form_get(r->query, "root", root, sizeof root);
+    form_get(r->query, "path", path, sizeof path);
+    sbuf b;
+    sb_init(&b);
+    if (!strcmp(what, "call")) sb_printf(&b, "{\"http\":%d}", smp_selftest_call(endpoint, 0));
+    else {
+        int rc = smp_selftest_remove(folder, root, path, why, sizeof why);
+        sb_printf(&b, "{\"removed\":%s,\"why\":", rc == 0 ? "true" : "false");
+        sb_json_str(&b, why);
+        sb_puts(&b, "}");
+    }
+    http_send_json(r->fd, 200, &b);
+    sb_free(&b);
+}
+#endif
+
 static void send_settings(int fd) {
     sbuf b;
     sb_init(&b);
@@ -575,11 +625,16 @@ static int form_int(const char *body, const char *name) {
 }
 
 static void route_settings(http_req *r) {
-    char folder[1024] = "";
+    char folder[1024] = "", dest[1024] = "";
     if (form_get(r->body, "folder", folder, sizeof folder) && !plat_path_allowed(folder)) {
         json_err(r->fd, 403, "folder not allowed (use /data/... or a USB drive /mnt/usbN/...)");
         return;
     }
+    if (form_get(r->body, "install_destination", dest, sizeof dest) && !plat_path_allowed(dest)) {
+        json_err(r->fd, 403, "install destination not allowed (use /data/homebrew or a USB drive's homebrew folder)");
+        return;
+    }
+    dl_install_settings(form_int(r->body, "auto_install"), form_int(r->body, "delete_after_install"), dest);
     dl_settings(folder, form_int(r->body, "unpack"), form_int(r->body, "delete"), form_int(r->body, "parallel"),
                 form_int(r->body, "connections"), form_int(r->body, "auto_remove_completed"), form_int(r->body, "date_order"));
     send_settings(r->fd);
@@ -739,6 +794,29 @@ void api_handle(http_req *r) {
     else if (post && !strcmp(p, "stream/remove")) route_stream_remove(r);
     else if (get && !strcmp(p, "streams")) route_streams(r);
     else if (post && !strncmp(p, "jobs/", 5)) route_job_action(r, p + 5);
+    else if (get && !strcmp(p, "installs")) {
+        sbuf b;
+        sb_init(&b);
+        smp_installs_json(&b);
+        http_send_json(r->fd, 200, &b);
+        sb_free(&b);
+    } else if (get && !strcmp(p, "installs/destinations")) {
+        sbuf b;
+        sb_init(&b);
+        smp_destinations_json(&b);
+        http_send_json(r->fd, 200, &b);
+        sb_free(&b);
+    } else if (get && !strcmp(p, "installs/icon")) smp_icon(r);
+    else if (get && !strcmp(p, "installs/art")) smp_art(r);
+    else if (post && !strcmp(p, "installs/add")) route_installs_add(r);
+    else if (post && !strcmp(p, "installs/cancel")) route_installs_cancel(r);
+    else if (post && !strcmp(p, "installs/rescan")) {
+        smp_rescan();
+        json_ok(r->fd);
+    }
+#ifndef __PROSPERO__
+    else if (get && !strcmp(p, "installs/selftest")) route_installs_selftest(r);
+#endif
     else if (post && !strcmp(p, "quit")) {
         json_ok(r->fd);
         plat_log("quit requested from the web UI");

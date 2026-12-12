@@ -1,0 +1,2284 @@
+// Installing finished downloads through ShadowMountPlus (SMP), the homebrew on the console that has a JSON API on
+// loopback port 10101 (docs/api.md in its repository).
+//
+// What this file does:
+//   1 detects SMP (version and its capabilities, cached 30 s) and sends it requests: one function builds every
+//     request, from a fixed table of the endpoints this service may use. Nothing that deletes or uninstalls is in it.
+//   2 finds what can be installed in the files of finished downloads (a job's output, see dl_outputs): PKGs, game
+//     folders and images, through SMP's `packages` listing; without SMP, .pkg files by their extension
+//   3 installs them: a PKG through SMP's package queue, a game folder or image through `sources/install` into the
+//     homebrew folder of the chosen drive, and, without SMP, a PKG through shsrv's pkg_install (stream.c)
+//   4 refuses what is not safe (no room, already installed, a patch without its game, files still being written)
+//   5 when the setting is on, installs finished PKGs by itself, and removes an installed item's downloaded files,
+//     but only after it has confirmed the installation, and never on doubt
+// Everything that talks to SMP or the disk runs on one worker thread; the HTTP routes answer from what the worker
+// keeps up to date. Locks: g_lock guards the tables here and is never held across an SMP request, a disk walk or a
+// call into dl.c (which has a lock of its own).
+#include "app.h"
+
+#include <curl/curl.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#define SMP_PORT 10101
+#define SMP_BODY_MAX 4096 // the most a request body may hold (SMP's own limit)
+#define SMP_JSON_CAP (4u << 20)
+#define ICON_CAP (4u << 20)
+#define ART_CAP (16u << 20)
+#define CAPS_TTL_MS 30000 // how long what SMP can do is remembered
+#define CAPS_RETRY_MS 5000 // ... when it did not answer
+#define MAX_ITEMS 256
+#define MAX_ROOTS 256
+#define MAX_PER_ROOT 64
+#define MAX_ACTIONS 64
+#define MAX_DESTS 16
+#define VERIFY_MS verify_ms() // how long to wait for SMP to show an installation (30 s)
+#define GIB (1024ll * 1024 * 1024)
+
+// ---------- small helpers ----------
+
+static int64_t verify_ms(void) {
+#ifndef __PROSPERO__
+    const char *e = getenv("DEBRID_TEST_VERIFY_MS"); // host tests do not wait the 30 s
+    if (e && atoi(e) > 0) return atoi(e);
+#endif
+    return 30000;
+}
+
+static int64_t now_ms(void) { return plat_now_ms(); }
+
+static int64_t dests_ttl_ms(void) { // how long the list of drives is trusted
+#ifndef __PROSPERO__
+    const char *e = getenv("DEBRID_TEST_DESTS_TTL_MS");
+    if (e && atoi(e) > 0) return atoi(e);
+#endif
+    return 10000;
+}
+
+static void size_text(long long b, char *out, size_t len) {
+    if (b >= GIB) snprintf(out, len, "%.1f GB", (double)b / (double)GIB);
+    else snprintf(out, len, "%.0f MB", (double)b / (1024.0 * 1024.0));
+}
+
+static int ends_with(const char *s, const char *suffix) {
+    size_t n = strlen(s), m = strlen(suffix);
+    return n >= m && !strcasecmp(s + n - m, suffix);
+}
+
+static void jstr(const char *obj, const char *key, char *out, size_t len) {
+    out[0] = 0;
+    json_string(json_find(obj, key), out, len);
+}
+static long long jint(const char *obj, const char *key, long long def) { return json_int(json_find(obj, key), def); }
+static int jbool(const char *obj, const char *key) { return json_bool(json_find(obj, key)) == 1; }
+
+// Compares two versions such as "01.000.000" and "1.0": -1, 0, 1, or 2 when one of them is not made of numbers.
+static int ver_cmp(const char *a, const char *b) {
+    if (!a || !b || !strpbrk(a, "0123456789") || !strpbrk(b, "0123456789")) return 2;
+    for (;;) {
+        while (*a && (*a < '0' || *a > '9')) a++;
+        while (*b && (*b < '0' || *b > '9')) b++;
+        if (!*a && !*b) return 0;
+        long long x = 0, y = 0;
+        if (*a) x = strtoll(a, (char **)&a, 10);
+        if (*b) y = strtoll(b, (char **)&b, 10);
+        if (x != y) return x < y ? -1 : 1;
+    }
+}
+
+// Is p the same as root or below it (in whole path parts)?
+static int inside(const char *root, const char *p) {
+    size_t n = strlen(root);
+    if (!n || strncmp(root, p, n)) return 0;
+    return p[n] == 0 || p[n] == '/' || (n == 1 && root[0] == '/');
+}
+
+static const char *base_name(const char *path) {
+    const char *s = strrchr(path, '/');
+    return s ? s + 1 : path;
+}
+
+static void dir_name(const char *path, char *out, size_t len) {
+    snprintf(out, len, "%s", path);
+    char *s = strrchr(out, '/');
+    if (s && s != out) *s = 0;
+    else if (s) s[1] = 0;
+}
+
+static void strip_slash(char *s) {
+    for (size_t n = strlen(s); n > 1 && s[n - 1] == '/';) s[--n] = 0;
+}
+
+// ---------- the SMP client ----------
+
+// The only endpoints this service may call. A path that is not here is a programming error: it is refused and logged.
+// The first ten are the ones the spec names; storage, files/mkdir and games/info are read or create-a-folder calls the
+// install needs (drives and their space, the homebrew folder, the check that an install shows). None of them can
+// delete or uninstall anything.
+static const struct {
+    const char *name;
+    int get; // 1: GET with a query, 0: POST with a JSON body
+} k_endpoints[] = {
+    {"version", 0},           {"packages", 0},      {"packages/icon", 1},          {"packages/install", 0},
+    {"packages/queue", 0},    {"sources/install", 0}, {"games/storage/status", 0}, {"games/storage/cancel", 0},
+    {"scan", 0},              {"manual/add", 0},    {"storage", 0},                {"files/mkdir", 0},
+    {"games/info", 0},
+};
+
+static int endpoint_allowed(const char *name, int get) {
+    for (size_t i = 0; i < sizeof k_endpoints / sizeof *k_endpoints; i++)
+        if (!strcmp(k_endpoints[i].name, name) && k_endpoints[i].get == get) return 1;
+    return 0;
+}
+
+typedef struct {
+    int http;     // 0 when SMP did not answer
+    int ok;       // 2xx and no error status in the body
+    char reason[40], error[240];
+    sbuf body;
+} smp_resp;
+
+static void resp_free(smp_resp *r) { sb_free(&r->body); }
+
+typedef struct {
+    sbuf *out;
+    size_t cap;
+    int over;
+} sink;
+
+static size_t to_sink(char *p, size_t sz, size_t n, void *ud) {
+    sink *s = ud;
+    size_t len = sz * n;
+    if (s->out->len + len > s->cap) {
+        s->over = 1;
+        return 0;
+    }
+    return sb_add(s->out, p, len) ? 0 : len;
+}
+
+static int smp_port(void) {
+    int port = SMP_PORT;
+#ifndef __PROSPERO__
+    const char *e = getenv("DEBRID_SMP_PORT"); // host tests run a stand-in
+    if (e && atoi(e) > 0 && atoi(e) < 65536) port = atoi(e);
+#endif
+    return port;
+}
+
+// One request on its own connection: 1 s to connect, 10 s in all. get: GET endpoint?query, else POST endpoint json.
+static void smp_call(const char *endpoint, int get, const char *arg, size_t cap, smp_resp *r) {
+    memset(r, 0, sizeof *r);
+    sb_init(&r->body);
+    if (!endpoint_allowed(endpoint, get)) {
+        plat_log("smp: refused to call %s (not an endpoint this service may use)", endpoint);
+        snprintf(r->error, sizeof r->error, "not allowed");
+        return;
+    }
+    if (!get && arg && strlen(arg) > SMP_BODY_MAX) {
+        plat_log("smp: refused a %zu byte request to %s (the limit is %d)", strlen(arg), endpoint, SMP_BODY_MAX);
+        snprintf(r->error, sizeof r->error, "request too large");
+        return;
+    }
+    char url[4400];
+    snprintf(url, sizeof url, "http://127.0.0.1:%d/api/v1/%s%s%s", smp_port(), endpoint, get ? "?" : "", get && arg ? arg : "");
+    CURL *c = curl_easy_init();
+    if (!c) {
+        snprintf(r->error, sizeof r->error, "could not start a request");
+        return;
+    }
+    sink s = {&r->body, cap, 0};
+    struct curl_slist *h = NULL;
+    if (!get) h = curl_slist_append(h, "Content-Type: application/json");
+    h = curl_slist_append(h, "Connection: close");
+    curl_easy_setopt(c, CURLOPT_URL, url);
+    curl_easy_setopt(c, CURLOPT_NOPROXY, "*");
+    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(c, CURLOPT_FORBID_REUSE, 1L);
+    curl_easy_setopt(c, CURLOPT_HTTPHEADER, h);
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 1000L);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT, 10L);
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, to_sink);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, &s);
+    if (!get) {
+        curl_easy_setopt(c, CURLOPT_POST, 1L);
+        curl_easy_setopt(c, CURLOPT_POSTFIELDS, arg ? arg : "{}");
+    }
+    CURLcode rc = curl_easy_perform(c);
+    long code = 0;
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+    curl_slist_free_all(h);
+    curl_easy_cleanup(c);
+    if (rc != CURLE_OK) {
+        snprintf(r->error, sizeof r->error, s.over ? "ShadowMountPlus sent too much" : "ShadowMountPlus did not answer");
+        return;
+    }
+    r->http = (int)code;
+    r->ok = code >= 200 && code < 300;
+    if (!get && r->body.data) { // a JSON answer says how it went too: status is zero, or an error number
+        long long status = jint(r->body.data, "status", 0);
+        if (status != 0) r->ok = 0;
+        jstr(r->body.data, "error_reason", r->reason, sizeof r->reason);
+        jstr(r->body.data, "error", r->error, sizeof r->error);
+    }
+}
+
+static void smp_post(const char *endpoint, const char *json, smp_resp *r) { smp_call(endpoint, 0, json, SMP_JSON_CAP, r); }
+
+// What SMP's refusal says, in plain words.
+static void say_refusal(const smp_resp *r, char *out, size_t len) {
+    const char *why = r->reason;
+    if (!r->http) snprintf(out, len, "ShadowMountPlus did not answer.");
+    else if (!strcmp(why, "pkg_already_installed")) snprintf(out, len, "This is already installed.");
+    else if (!strcmp(why, "pkg_queued")) snprintf(out, len, "This is already in the install queue.");
+    else if (!strcmp(why, "pkg_queue_full")) snprintf(out, len, "The install queue is full. Try again when some installs have finished.");
+    else if (!strcmp(why, "pkg_base_missing")) snprintf(out, len, "The base game is not installed.");
+    else if (!strcmp(why, "pkg_invalid")) snprintf(out, len, "ShadowMountPlus cannot read this package.");
+    else if (!strcmp(why, "game_active") || !strcmp(why, "runtime_prepared") || !strcmp(why, "runtime_busy"))
+        snprintf(out, len, "A game is running. Close it and try again.");
+    else if (!strcmp(why, "rest_mode")) snprintf(out, len, "The console is in rest mode.");
+    else if (r->http == 409 || !strcmp(why, "storage_busy") || !strcmp(why, "install_pending"))
+        snprintf(out, len, "Another install or file job is running. Try again when it has finished.");
+    else if (r->error[0]) snprintf(out, len, "ShadowMountPlus said: %s", r->error);
+    else snprintf(out, len, "ShadowMountPlus refused it (HTTP %d).", r->http);
+}
+
+
+// ---------- tables ----------
+
+enum { IS_READY, IS_STARTING, IS_QUEUED, IS_INSTALLING, IS_INSTALLED, IS_FAILED };
+static const char *const state_names[] = {"ready", "starting", "queued", "installing", "installed", "failed"};
+enum { CL_OFF, CL_PENDING, CL_DELETED, CL_KEPT }; // what happens to the downloaded files after the install
+static const char *const cleanup_names[] = {"off", "pending", "deleted", "kept"};
+
+typedef struct {
+    char path[1024];           // the .pkg, game folder or image
+    char root[1800], folder[1024]; // the job output it is in, and the download folder around that
+    int job_id, root_is_file;
+    int listed;                // the latest listing showed it
+    char name[256], source_type[8]; // "pkg", "folder" or "image"
+    char title_id[16], title_name[160], content_id[48], kind[8], version[24], icon_rev[64];
+    long long size;            // what it takes to install: the package's size, or the measured size of a folder
+    int installed, base_installed, base_queued, has_icon, replaceable;
+    int via_smp;               // classified through SMP (its title, kind and version are known)
+    int rel;                   // 0 not installed, 1 the same version is installed, 2 a newer one is
+    char installed_version[24];
+    int state;
+    char error[300], note[120];
+    char dest[1024];           // a folder or image: the homebrew folder it goes to
+    char token[33];            // installing through shsrv: the stream's token
+    long long smp_job;         // the SMP storage job that does it
+    int cancel_requested, auto_tried, q_completed_seen, queued_in_smp, ok_evidence;
+    int64_t done, total;       // progress
+    int cleanup, confirmed;
+    char kept_reason[200];
+    int64_t verify_deadline_ms, next_check_ms;
+    int verifying;
+} item;
+
+typedef struct {
+    char path[1800], folder[1024], busy[64];
+    int root_is_file, ready, first_job, mode, dirty, seen;
+} root_t; // mode: how it was classified (1 through SMP, 2 by extension), 0 not yet
+
+typedef struct {
+    char path[1024], title_id[16], title_name[160], kind[8], version[24], icon_rev[64];
+    long long size;
+    int has_icon;
+} qentry;
+
+typedef struct {
+    int valid;
+    char state[16], operation[16], title_id[16], title_name[160], package_kind[12], source_type[12];
+    char source[1024], destination[1024], error[240];
+    long long job_id, total, processed, speed, elapsed_ms;
+    double percent;
+    int active, cancellable, result_status;
+} curjob;
+
+typedef struct {
+    char path[1024], root[600], label[64];
+    int exists, read_only;
+    long long free, total;
+} dest_t;
+
+enum { ACT_INSTALL, ACT_CANCEL, ACT_DESTS };
+typedef struct {
+    int type;
+    char path[1024], dest[1024];
+} action_t;
+
+typedef struct {
+    int64_t checked_ms;
+    int ok, pkg_install, install_source;
+    char version[32], error[200];
+} caps_t;
+
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;      // wakes the worker
+static pthread_cond_t g_fresh_cv = PTHREAD_COND_INITIALIZER; // the drives were listed
+static item *g_items;
+static int g_nitems;
+static root_t g_roots[MAX_ROOTS];
+static int g_nroots;
+static caps_t g_caps;
+static struct {
+    int valid, running, completed, total, n;
+    qentry e[32];
+} g_queue;
+static curjob g_cur;
+static dest_t g_dests[MAX_DESTS];
+static int g_ndests, g_dests_ok, g_dests_want;
+static int64_t g_dests_ms;
+static action_t g_actions[MAX_ACTIONS];
+static int g_nactions;
+static int64_t g_polled_ms, g_asked_ms;
+static int g_started, g_fails; // the worker runs; consecutive polls SMP did not answer
+static unsigned g_revision;
+
+static int caps_usable(const caps_t *c) { return c->ok && c->pkg_install; }
+
+static void caps_copy(caps_t *c) {
+    pthread_mutex_lock(&g_lock);
+    *c = g_caps;
+    pthread_mutex_unlock(&g_lock);
+}
+
+// Asks SMP what it is and what it can do, unless that is known from the last 30 seconds.
+static void caps_refresh(int force) {
+    pthread_mutex_lock(&g_lock);
+    int64_t age = now_ms() - g_caps.checked_ms;
+    int fresh = g_caps.checked_ms && age < (g_caps.ok ? CAPS_TTL_MS : CAPS_RETRY_MS);
+    pthread_mutex_unlock(&g_lock);
+    if (fresh && !force) return;
+    smp_resp r;
+    smp_post("version", "{}", &r);
+    caps_t c;
+    memset(&c, 0, sizeof c);
+    c.checked_ms = now_ms();
+    if (r.ok && r.body.data) {
+        c.ok = 1;
+        jstr(r.body.data, "shadowmount_version", c.version, sizeof c.version);
+        for (const char *e = json_array_first(json_find(r.body.data, "capabilities")); e; e = json_array_next(e)) {
+            char cap[48];
+            if (json_string(e, cap, sizeof cap)) continue;
+            if (!strcmp(cap, "pkg_install")) c.pkg_install = 1;
+            else if (!strcmp(cap, "install_game_source")) c.install_source = 1;
+        }
+    } else if (r.http) snprintf(c.error, sizeof c.error, "ShadowMountPlus answered, but not with its version");
+    else snprintf(c.error, sizeof c.error, "ShadowMountPlus is not running");
+    resp_free(&r);
+    pthread_mutex_lock(&g_lock);
+    if (c.ok != g_caps.ok || c.pkg_install != g_caps.pkg_install || c.install_source != g_caps.install_source) g_revision++;
+    g_caps = c;
+    pthread_mutex_unlock(&g_lock);
+}
+
+// ---------- the drives ----------
+
+#ifdef __PROSPERO__
+#define DATA_ROOT "/data"
+#define MNT_ROOT "/mnt"
+#else
+static const char *data_root(void) { return getenv("DEBRID_TEST_DATA") ? getenv("DEBRID_TEST_DATA") : "/data"; }
+static const char *mnt_root(void) { return getenv("DEBRID_TEST_MNT") ? getenv("DEBRID_TEST_MNT") : "/mnt"; }
+#define DATA_ROOT data_root()
+#define MNT_ROOT mnt_root()
+#endif
+
+// Is mp the mount point of a drive a game can be installed to: the internal /data, /mnt/usb0..7, /mnt/ext0..1?
+static int drive_mount(const char *mp) {
+    if (!strcmp(mp, DATA_ROOT)) return 1;
+    size_t n = strlen(MNT_ROOT);
+    if (strncmp(mp, MNT_ROOT, n) || mp[n] != '/') return 0;
+    const char *d = mp + n + 1;
+    int max = !strncmp(d, "usb", 3) ? 7 : !strncmp(d, "ext", 3) ? 1 : -1;
+    return max >= 0 && d[3] >= '0' && d[3] <= '0' + max && d[4] == 0;
+}
+
+static void drive_label(const char *root, char *out, size_t len) {
+    if (!strcmp(root, DATA_ROOT)) snprintf(out, len, "Internal storage");
+    else if (strstr(root, "/usb")) snprintf(out, len, "USB drive %d", atoi(strstr(root, "/usb") + 4) + 1);
+    else if (strstr(root, "/ext0")) snprintf(out, len, "Extended storage");
+    else if (strstr(root, "/ext1")) snprintf(out, len, "M.2 storage");
+    else snprintf(out, len, "%s", root);
+}
+
+static int dest_cmp(const void *a, const void *b) { return strcmp(((const dest_t *)a)->root, ((const dest_t *)b)->root); }
+
+// Lists the drives (worker): each drive's homebrew folder is where a game folder or image is installed to.
+static void dests_refresh(void) {
+    smp_resp r;
+    smp_post("storage", "{}", &r);
+    dest_t d[MAX_DESTS];
+    int n = 0, ok = r.ok && r.body.data;
+    if (ok) {
+        const char *body = r.body.data;
+        for (const char *e = json_array_first(json_find(body, "destinations")); e && n < MAX_DESTS; e = json_array_next(e)) {
+            char path[1024], root[600];
+            jstr(e, "path", path, sizeof path);
+            dir_name(path, root, sizeof root);
+            if (strcmp(base_name(path), "homebrew") || !drive_mount(root) || jbool(e, "remote")) continue;
+            memset(&d[n], 0, sizeof d[n]);
+            snprintf(d[n].path, sizeof d[n].path, "%s", path);
+            snprintf(d[n].root, sizeof d[n].root, "%s", root);
+            d[n].exists = 1;
+            d[n].free = jint(e, "available_bytes", jint(e, "free_bytes", -1));
+            d[n].total = jint(e, "total_bytes", -1);
+            d[n].read_only = jbool(e, "read_only");
+            n++;
+        }
+        // A drive whose homebrew folder is not made yet is in the mounts: it gets the folder when something is installed.
+        for (const char *e = json_array_first(json_find(body, "mounts")); e && n < MAX_DESTS; e = json_array_next(e)) {
+            char mp[600];
+            jstr(e, "mount_point", mp, sizeof mp);
+            if (!drive_mount(mp) || jbool(e, "read_only")) continue;
+            int have = 0;
+            for (int i = 0; i < n; i++) have |= !strcmp(d[i].root, mp);
+            if (have) continue;
+            memset(&d[n], 0, sizeof d[n]);
+            snprintf(d[n].root, sizeof d[n].root, "%s", mp);
+            snprintf(d[n].path, sizeof d[n].path, "%s/homebrew", mp);
+            d[n].free = jint(e, "available_bytes", jint(e, "free_bytes", -1));
+            d[n].total = jint(e, "total_bytes", -1);
+            n++;
+        }
+        int internal = 0;
+        for (int i = 0; i < n; i++) internal |= !strcmp(d[i].root, DATA_ROOT);
+        if (!internal && n < MAX_DESTS) { // the internal storage is always there, with or without its folder
+            memset(&d[n], 0, sizeof d[n]);
+            snprintf(d[n].root, sizeof d[n].root, "%s", DATA_ROOT);
+            snprintf(d[n].path, sizeof d[n].path, "%s/homebrew", DATA_ROOT);
+            d[n].free = d[n].total = -1;
+            n++;
+        }
+        qsort(d, (size_t)n, sizeof d[0], dest_cmp);
+        for (int i = 0; i < n; i++) drive_label(d[i].root, d[i].label, sizeof d[i].label);
+    }
+    resp_free(&r);
+    pthread_mutex_lock(&g_lock);
+    g_dests_ok = ok;
+    g_dests_ms = now_ms();
+    g_dests_want = 0;
+    if (ok) {
+        memcpy(g_dests, d, sizeof d[0] * (size_t)n);
+        g_ndests = n;
+    } else g_ndests = 0;
+    g_revision++;
+    pthread_cond_broadcast(&g_fresh_cv);
+    pthread_mutex_unlock(&g_lock);
+}
+
+// ---------- finding what can be installed ----------
+
+typedef struct {
+    char path[1024], source_type[8], name[256], title_id[16], title_name[160], content_id[48], kind[8], version[24],
+        icon_rev[64];
+    long long size;
+    int installed, base_installed, base_queued, has_icon, replaceable;
+} found_t;
+
+// Adds up the files below path (links are not followed): the size a game folder takes. -1 when it is too big to walk.
+static long long tree_size(const char *path, int depth, long *budget) {
+    struct stat st;
+    if (lstat(path, &st)) return 0;
+    if (S_ISREG(st.st_mode)) return st.st_size;
+    if (!S_ISDIR(st.st_mode) || depth > 40) return 0;
+    DIR *d = opendir(path);
+    if (!d) return 0;
+    long long total = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (--*budget < 0) {
+            closedir(d);
+            return -1;
+        }
+        char child[2100];
+        snprintf(child, sizeof child, "%s/%s", path, e->d_name);
+        long long n = tree_size(child, depth + 1, budget);
+        if (n < 0) {
+            closedir(d);
+            return -1;
+        }
+        total += n;
+    }
+    closedir(d);
+    return total;
+}
+
+static long long measure(const char *path) {
+    long budget = 2000000;
+    return tree_size(path, 0, &budget);
+}
+
+// One folder through SMP's `packages` listing, all its pages. want: only the entry with exactly this path. Folders
+// that are not games go to dirs (to be looked into). 0 when listed, -1 when SMP could not (its refusal is in r).
+static int smp_list(const char *dir, const char *want, found_t *f, int *nf, int max, char (*dirs)[1024], int *nd,
+                    int maxd, smp_resp *last) {
+    long offset = 0;
+    for (int page = 0; page < 60; page++) {
+        sbuf req;
+        sb_init(&req);
+        sb_puts(&req, "{\"path\":");
+        sb_json_str(&req, dir);
+        sb_printf(&req, ",\"offset\":%ld}", offset);
+        smp_resp r;
+        smp_post("packages", req.data, &r);
+        sb_free(&req);
+        if (!r.ok || !r.body.data) {
+            *last = r;
+            return -1;
+        }
+        const char *body = r.body.data;
+        for (const char *e = json_array_first(json_find(body, "entries")); e; e = json_array_next(e)) {
+            char path[1100];
+            jstr(e, "path", path, sizeof path);
+            if (!path[0] || strlen(path) >= 1024 || (want && strcmp(path, want))) continue;
+            int is_dir = jbool(e, "directory");
+            if (jbool(e, "installable")) {
+                if (*nf >= max) continue;
+                found_t *x = &f[(*nf)++];
+                memset(x, 0, sizeof *x);
+                snprintf(x->path, sizeof x->path, "%s", path);
+                jstr(e, "source_type", x->source_type, sizeof x->source_type);
+                if (strcmp(x->source_type, "folder") && strcmp(x->source_type, "image"))
+                    snprintf(x->source_type, sizeof x->source_type, "pkg");
+                jstr(e, "name", x->name, sizeof x->name);
+                if (!x->name[0]) snprintf(x->name, sizeof x->name, "%s", base_name(path));
+                jstr(e, "title_id", x->title_id, sizeof x->title_id);
+                jstr(e, "title_name", x->title_name, sizeof x->title_name);
+                jstr(e, "content_id", x->content_id, sizeof x->content_id);
+                jstr(e, "kind", x->kind, sizeof x->kind);
+                if (strcmp(x->kind, "base") && strcmp(x->kind, "patch") && strcmp(x->kind, "dlc"))
+                    snprintf(x->kind, sizeof x->kind, "unknown");
+                jstr(e, "version", x->version, sizeof x->version);
+                jstr(e, "icon_revision", x->icon_rev, sizeof x->icon_rev);
+                x->size = jint(e, "size_bytes", 0);
+                x->installed = jbool(e, "installed");
+                x->base_installed = jbool(e, "base_installed");
+                x->base_queued = jbool(e, "base_queued");
+                x->has_icon = jbool(e, "has_icon");
+                x->replaceable = jbool(e, "replaceable");
+            } else if (is_dir && dirs && *nd < maxd && !jbool(e, "backport")) {
+                snprintf(dirs[(*nd)++], 1024, "%s", path);
+            }
+        }
+        int more = jbool(body, "truncated");
+        long limit = (long)jint(body, "limit", 256);
+        resp_free(&r);
+        if (!more) return 0;
+        offset += limit > 0 ? limit : 256;
+    }
+    return 0;
+}
+
+// Through SMP: the root itself if it is a package, game folder or image (it is in the listing of its parent), else
+// what is below it. Returns the count, or -1 when SMP could not list it.
+static int classify_smp(const root_t *rt, found_t *f, int max, smp_resp *last) {
+    int nf = 0, nd = 0;
+    char parent[1800];
+    dir_name(rt->path, parent, sizeof parent);
+    if (smp_list(parent, rt->path, f, &nf, max, NULL, &nd, 0, last)) return -1;
+    if (nf || rt->root_is_file) return nf;
+    char (*dirs)[1024] = malloc(128 * 1024);
+    int *depth = calloc(128, sizeof *depth);
+    int rc = 0;
+    if (dirs && depth) {
+        snprintf(dirs[0], 1024, "%s", rt->path);
+        nd = 1;
+        for (int i = 0; i < nd && i < 120 && !rc; i++) {
+            int before = nd;
+            rc = smp_list(dirs[i], NULL, f, &nf, max, dirs, &nd, 120, last);
+            for (int k = before; k < nd; k++) depth[k] = depth[i] + 1;
+            while (nd > before && depth[nd - 1] > 5) nd--; // not deeper than five folders
+        }
+    } else rc = -1;
+    free(dirs);
+    free(depth);
+    return rc ? -1 : nf;
+}
+
+// Without SMP: the .pkg files below the root, by their extension. Nothing else is known about them.
+static void scan_fs(const char *path, int depth, found_t *f, int *nf, int max) {
+    struct stat st;
+    if (lstat(path, &st) || depth > 5 || *nf >= max) return;
+    if (S_ISREG(st.st_mode)) {
+        if (!ends_with(path, ".pkg") || st.st_size <= 0) return;
+        found_t *x = &f[(*nf)++];
+        memset(x, 0, sizeof *x);
+        snprintf(x->path, sizeof x->path, "%s", path);
+        snprintf(x->source_type, sizeof x->source_type, "pkg");
+        snprintf(x->name, sizeof x->name, "%s", base_name(path));
+        snprintf(x->title_name, sizeof x->title_name, "%.*s", (int)(strlen(x->name) - 4), x->name);
+        snprintf(x->kind, sizeof x->kind, "unknown");
+        x->size = st.st_size;
+        return;
+    }
+    if (!S_ISDIR(st.st_mode)) return;
+    DIR *d = opendir(path);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) && *nf < max) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char child[2100];
+        snprintf(child, sizeof child, "%s/%s", path, e->d_name);
+        if (strlen(child) < 1024) scan_fs(child, depth + 1, f, nf, max);
+    }
+    closedir(d);
+}
+
+// games/info for a title: 1 when SMP answered (body in r), 0 when not.
+static int game_info(const char *title_id, smp_resp *r) {
+    sbuf req;
+    sb_init(&req);
+    sb_puts(&req, "{\"title_id\":");
+    sb_json_str(&req, title_id);
+    sb_puts(&req, "}");
+    smp_post("games/info", req.data, r);
+    sb_free(&req);
+    return r->ok && r->body.data;
+}
+
+// What an item's own installation looks like in a games/info answer: 0 not installed, 1 the same version is
+// installed (or one whose version cannot be told), 2 a newer one is. ver gets the installed version.
+static int relation(const item *it, const char *info, char *ver, size_t vlen) {
+    ver[0] = 0;
+    if (!strcmp(it->kind, "patch")) {
+        const char *patch = json_find(info, "patch");
+        if (!patch || !jbool(patch, "installed")) return 0;
+        jstr(patch, "version", ver, vlen);
+    } else if (!strcmp(it->kind, "dlc")) {
+        int found = 0;
+        for (const char *e = json_array_first(json_find(info, "dlc")); e && it->content_id[0]; e = json_array_next(e)) {
+            char cid[64];
+            jstr(e, "content_id", cid, sizeof cid);
+            if (!strcmp(cid, it->content_id)) {
+                found = 1;
+                jstr(e, "version", ver, vlen);
+            }
+        }
+        if (!found) return 0;
+    } else {
+        if (!(jbool(info, "installed") || jbool(info, "installed_pkg"))) return 0;
+        jstr(info, "base_version", ver, vlen);
+        if (!ver[0]) jstr(info, "version", ver, vlen);
+    }
+    int c = ver_cmp(it->version, ver);
+    return c == 2 || c == 0 ? 1 : c < 0 ? 2 : 0;
+}
+
+static item *find_item_locked(const char *path) {
+    for (int i = 0; i < g_nitems; i++)
+        if (!strcmp(g_items[i].path, path)) return &g_items[i];
+    return NULL;
+}
+
+static int item_busy(const item *it) {
+    return it->state == IS_STARTING || it->state == IS_QUEUED || it->state == IS_INSTALLING;
+}
+
+static void drop_item_locked(int i) {
+    memmove(&g_items[i], &g_items[i + 1], (size_t)(g_nitems - i - 1) * sizeof g_items[0]);
+    g_nitems--;
+}
+
+// Lists a root again and brings the table up to date; what an install has recorded about an item is kept.
+static void classify_root(int ri) {
+    root_t rt;
+    pthread_mutex_lock(&g_lock);
+    rt = g_roots[ri];
+    pthread_mutex_unlock(&g_lock);
+    caps_t caps;
+    caps_copy(&caps);
+    found_t *f = calloc(MAX_PER_ROOT, sizeof *f);
+    if (!f) return;
+    int auto_on = 0;
+    dl_install_settings_get(&auto_on, NULL, NULL, 0);
+    int nf = 0, mode = 2;
+    if (caps_usable(&caps)) {
+        smp_resp last;
+        memset(&last, 0, sizeof last);
+        sb_init(&last.body);
+        nf = classify_smp(&rt, f, MAX_PER_ROOT, &last);
+        if (nf >= 0) mode = 1;
+        else {
+            plat_log("installs: SMP could not list %s (%s): going by file names", rt.path, last.error[0] ? last.error : "no reason");
+            nf = 0;
+            if (!last.http) { // it did not answer: look again soon
+                pthread_mutex_lock(&g_lock);
+                g_caps.checked_ms = 0;
+                pthread_mutex_unlock(&g_lock);
+            }
+        }
+        resp_free(&last);
+    }
+    if (mode == 2) scan_fs(rt.path, 0, f, &nf, MAX_PER_ROOT);
+    for (int i = 0; i < nf; i++) // a game folder lists no size: it is measured
+        if (!strcmp(f[i].source_type, "folder") && f[i].size <= 0) {
+            long long n = measure(f[i].path);
+            f[i].size = n > 0 ? n : 0;
+        }
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < g_nitems; i++)
+        if (!strcmp(g_items[i].root, rt.path)) g_items[i].listed = 0;
+    for (int i = 0; i < nf; i++) {
+        item *it = find_item_locked(f[i].path);
+        if (!it) {
+            if (g_nitems >= MAX_ITEMS) continue;
+            it = &g_items[g_nitems++];
+            memset(it, 0, sizeof *it);
+            snprintf(it->path, sizeof it->path, "%s", f[i].path);
+            it->auto_tried = !auto_on; // only what turns up while the setting is on is installed by itself
+        }
+        snprintf(it->root, sizeof it->root, "%s", rt.path);
+        snprintf(it->folder, sizeof it->folder, "%s", rt.folder);
+        it->job_id = rt.first_job;
+        it->root_is_file = rt.root_is_file;
+        it->listed = 1;
+        it->via_smp = mode == 1;
+        snprintf(it->name, sizeof it->name, "%s", f[i].name);
+        snprintf(it->source_type, sizeof it->source_type, "%s", f[i].source_type);
+        snprintf(it->title_id, sizeof it->title_id, "%s", f[i].title_id);
+        snprintf(it->title_name, sizeof it->title_name, "%s", f[i].title_name);
+        snprintf(it->content_id, sizeof it->content_id, "%s", f[i].content_id);
+        snprintf(it->kind, sizeof it->kind, "%s", f[i].kind);
+        snprintf(it->version, sizeof it->version, "%s", f[i].version);
+        snprintf(it->icon_rev, sizeof it->icon_rev, "%s", f[i].icon_rev);
+        it->size = f[i].size;
+        it->installed = f[i].installed;
+        it->base_installed = f[i].base_installed;
+        it->base_queued = f[i].base_queued;
+        it->has_icon = f[i].has_icon;
+        it->replaceable = f[i].replaceable;
+    }
+    // What is no longer there goes, unless an install is using it or it records a clean-up that removed it.
+    for (int i = g_nitems - 1; i >= 0; i--) {
+        item *it = &g_items[i];
+        if (strcmp(it->root, rt.path) || it->listed || item_busy(it) || it->cleanup == CL_DELETED) continue;
+        drop_item_locked(i);
+    }
+    g_roots[ri].mode = mode;
+    g_roots[ri].dirty = 0;
+    g_revision++;
+    pthread_mutex_unlock(&g_lock);
+    free(f);
+    if (mode != 1) return;
+    // Which of them are installed already, and at what version: one games/info for each title.
+    struct {
+        char id[16];
+        smp_resp r;
+        int ok;
+    } gi[24];
+    int ngi = 0;
+    pthread_mutex_lock(&g_lock);
+    int n = g_nitems;
+    item *snap = malloc((size_t)(n ? n : 1) * sizeof *snap);
+    if (snap) memcpy(snap, g_items, (size_t)n * sizeof *snap);
+    pthread_mutex_unlock(&g_lock);
+    for (int i = 0; snap && i < n; i++) {
+        item *it = &snap[i];
+        if (strcmp(it->root, rt.path) || !it->title_id[0] || !(it->installed || it->base_installed || strcmp(it->kind, "base"))) continue;
+        int k;
+        for (k = 0; k < ngi && strcmp(gi[k].id, it->title_id); k++) {}
+        if (k == ngi) {
+            if (ngi == 24) continue;
+            snprintf(gi[k].id, sizeof gi[k].id, "%s", it->title_id);
+            gi[k].ok = game_info(it->title_id, &gi[k].r);
+            ngi++;
+        }
+        char ver[24] = "";
+        int rel = gi[k].ok ? relation(it, gi[k].r.body.data, ver, sizeof ver) : (it->installed || it->base_installed ? 1 : 0);
+        pthread_mutex_lock(&g_lock);
+        item *live = find_item_locked(it->path);
+        if (live) {
+            live->rel = rel;
+            snprintf(live->installed_version, sizeof live->installed_version, "%s", ver);
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    for (int k = 0; k < ngi; k++) resp_free(&gi[k].r);
+    free(snap);
+}
+
+// ---------- removing downloaded files ----------
+
+// Removes what is below path: links are removed, never followed, and nothing on another device is entered.
+static void rm_inner(const char *path, dev_t dev, int depth) {
+    struct stat st;
+    if (lstat(path, &st)) return;
+    if (!S_ISDIR(st.st_mode) || depth > 60) {
+        unlink(path);
+        return;
+    }
+    if (st.st_dev != dev) return;
+    DIR *d = opendir(path);
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d))) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            char child[2100];
+            snprintf(child, sizeof child, "%s/%s", path, e->d_name);
+            rm_inner(child, dev, depth + 1);
+        }
+        closedir(d);
+    }
+    rmdir(path);
+}
+
+// The one place that deletes downloaded files. path (a file, or a folder with everything in it) must be inside root,
+// the output of a finished job, and root must be inside folder, the download folder: all by their real paths, so a
+// link or a ".." cannot lead out. The download folder itself, a link, and anything that is not there are refused.
+// 0 when it is gone; otherwise why not (in plain words).
+static int remove_download(const char *folder, const char *root, const char *path, char *why, size_t wlen) {
+    char rf[PATH_MAX], rr[PATH_MAX], rp[PATH_MAX];
+    struct stat st;
+    if (!folder[0] || !root[0] || !path[0] || !realpath(folder, rf) || !realpath(root, rr)) {
+        snprintf(why, wlen, "The download folder could not be checked.");
+        return -1;
+    }
+    if (lstat(path, &st)) {
+        snprintf(why, wlen, "The files are no longer there.");
+        return -1;
+    }
+    if (S_ISLNK(st.st_mode) || !(S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) || !realpath(path, rp)) {
+        snprintf(why, wlen, "The files are a link, not the files themselves.");
+        return -1;
+    }
+    if (!strcmp(rf, "/") || !strcmp(rr, rf) || !inside(rf, rr)) {
+        snprintf(why, wlen, "The files are not inside the download folder.");
+        return -1;
+    }
+    if (!inside(rr, rp)) {
+        snprintf(why, wlen, "The files are not inside this download.");
+        return -1;
+    }
+    plat_log("installs: removing %s (download %s)", rp, rr);
+    rm_inner(rp, st.st_dev, 0);
+    if (!lstat(rp, &st)) {
+        snprintf(why, wlen, "The files could not be removed.");
+        return -1;
+    }
+    return 0;
+}
+
+// ---------- checking an installation ----------
+
+enum { V_NOT_YET, V_UNKNOWN, V_INSTALLED, V_STRICT };
+
+static int read_param(const char *dir, char *id, size_t idlen, char *ver, size_t verlen) {
+    char path[1200];
+    snprintf(path, sizeof path, "%s/sce_sys/param.json", dir);
+    struct stat st;
+    if (lstat(path, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 64 * 1024) return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    char *text = calloc(1, (size_t)st.st_size + 1);
+    size_t n = text ? fread(text, 1, (size_t)st.st_size, f) : 0;
+    fclose(f);
+    if (!text || n != (size_t)st.st_size) {
+        free(text);
+        return -1;
+    }
+    id[0] = ver[0] = 0;
+    json_string(json_find(text, "titleId"), id, idlen);
+    json_string(json_find(text, "contentVersion"), ver, verlen);
+    free(text);
+    return id[0] ? 0 : -1;
+}
+
+static int is_file(const char *path, long long *size) {
+    struct stat st;
+    if (lstat(path, &st) || !S_ISREG(st.st_mode)) return 0;
+    if (size) *size = st.st_size;
+    return 1;
+}
+
+// Is this item installed, as SMP and the disk show it now? why gets the reason when it is installed but not
+// confirmed enough to delete its files, or when it cannot be told.
+static int verify_item(const item *it, char *why, size_t wlen) {
+    why[0] = 0;
+    if (!it->title_id[0]) {
+        snprintf(why, wlen, "The installation could not be confirmed.");
+        return V_UNKNOWN;
+    }
+    smp_resp r;
+    int ok = game_info(it->title_id, &r);
+    if (!ok) {
+        resp_free(&r);
+        return V_NOT_YET;
+    }
+    const char *info = r.body.data;
+    char ipath[1100];
+    jstr(info, "path", ipath, sizeof ipath);
+    strip_slash(ipath);
+    int rc = V_NOT_YET;
+    if (ipath[0] && inside(it->path, ipath)) { // SMP runs the game from the downloaded files: they are in use
+        snprintf(why, wlen, "ShadowMountPlus uses these files as the game's source.");
+        rc = V_INSTALLED;
+    } else if (!strcmp(it->source_type, "pkg")) {
+        char ver[24] = "";
+        if (!strcmp(it->kind, "patch")) {
+            const char *patch = json_find(info, "patch");
+            if (patch && jbool(patch, "installed")) {
+                jstr(patch, "version", ver, sizeof ver);
+                if (ver[0] && ver_cmp(ver, it->version) == 0) rc = V_STRICT;
+                else {
+                    snprintf(why, wlen, ver[0] ? "A different patch version is installed." : "The installed patch version could not be read.");
+                    rc = V_INSTALLED;
+                }
+            }
+        } else if (!strcmp(it->kind, "dlc")) {
+            for (const char *e = json_array_first(json_find(info, "dlc")); e && it->content_id[0]; e = json_array_next(e)) {
+                char cid[64];
+                jstr(e, "content_id", cid, sizeof cid);
+                if (!strcmp(cid, it->content_id)) rc = V_STRICT;
+            }
+        } else if (jbool(info, "installed") || jbool(info, "installed_pkg")) {
+            jstr(info, "base_version", ver, sizeof ver);
+            if (ver[0] && it->version[0] && ver_cmp(ver, it->version) != 0) {
+                snprintf(why, wlen, "A different version of the game is installed.");
+                rc = V_INSTALLED;
+            } else rc = V_STRICT;
+        }
+    } else { // a folder or image copied by SMP to dest, which registers the copy
+        char target[1200];
+        snprintf(target, sizeof target, "%s/%s", it->dest, base_name(it->path));
+        if (!strcmp(it->source_type, "image")) {
+            long long have = 0, want = 0;
+            if (is_file(target, &have) && is_file(it->path, &want) && have == want) rc = V_INSTALLED;
+        } else {
+            char sid[16], sver[24], did[16], dver[24];
+            char eboot[1200];
+            snprintf(eboot, sizeof eboot, "%s/eboot.bin", target);
+            if (!is_file(eboot, NULL)) {
+                snprintf(why, wlen, "The copy has no eboot.bin.");
+                rc = V_INSTALLED;
+            } else if (read_param(it->path, sid, sizeof sid, sver, sizeof sver) ||
+                       read_param(target, did, sizeof did, dver, sizeof dver)) {
+                snprintf(why, wlen, "The copy's sce_sys/param.json could not be read.");
+                rc = V_INSTALLED;
+            } else if (strcmp(sid, did) || ver_cmp(sver, dver) != 0 || (it->title_id[0] && strcmp(it->title_id, did))) {
+                snprintf(why, wlen, "The copy is not the same game and version.");
+                rc = V_INSTALLED;
+            } else rc = V_STRICT;
+        }
+        if (rc != V_NOT_YET && ipath[0] && strcmp(ipath, target)) {
+            snprintf(why, wlen, "ShadowMountPlus does not list the game from the copy.");
+            rc = V_INSTALLED;
+        } else if (rc != V_NOT_YET && !ipath[0]) rc = V_NOT_YET; // not registered yet
+        if (rc == V_INSTALLED && !why[0])
+            snprintf(why, wlen, "The installation could not be confirmed.");
+    }
+    resp_free(&r);
+    return rc;
+}
+
+// ---------- what the title is told ----------
+
+// For a patch or DLC: 0 its base is installed or on its way, 1 it is not but a finished download has it (*base is
+// that item), 2 it is not and none has it. Called with g_lock held.
+static int base_status_locked(const item *it, int *base) {
+    *base = -1;
+    if (strcmp(it->kind, "patch") && strcmp(it->kind, "dlc")) return 0;
+    if (it->base_installed || it->base_queued || !it->title_id[0]) return 0;
+    for (int i = 0; i < g_nitems; i++) {
+        const item *o = &g_items[i];
+        if (o == it || strcmp(o->title_id, it->title_id) || strcmp(o->kind, "base")) continue;
+        if (item_busy(o) || o->state == IS_INSTALLED) return 0;
+        if (o->rel == 0 && *base < 0) *base = i;
+    }
+    return *base >= 0 ? 1 : 2;
+}
+
+static void item_json(sbuf *b, const item *it, const caps_t *caps) {
+    int base = -1, bs = base_status_locked(it, &base);
+    int is_pkg = !strcmp(it->source_type, "pkg");
+    int can = (it->state == IS_READY || it->state == IS_FAILED) && (is_pkg || caps->install_source);
+    sb_puts(b, "{\"path\":");
+    sb_json_str(b, it->path);
+    sb_puts(b, ",\"name\":");
+    sb_json_str(b, it->name);
+    sb_printf(b, ",\"job_id\":%d,\"source_type\":\"%s\",\"title_id\":", it->job_id, it->source_type);
+    sb_json_str(b, it->title_id);
+    sb_puts(b, ",\"title_name\":");
+    sb_json_str(b, it->title_name[0] ? it->title_name : it->name);
+    sb_puts(b, ",\"content_id\":");
+    sb_json_str(b, it->content_id);
+    sb_printf(b, ",\"kind\":\"%s\",\"version\":", it->kind);
+    sb_json_str(b, it->version);
+    sb_printf(b, ",\"size\":%lld,\"has_icon\":%s,\"icon_revision\":", it->size, it->has_icon && it->via_smp ? "true" : "false");
+    sb_json_str(b, it->icon_rev);
+    sb_printf(b, ",\"classified_by\":\"%s\",\"state\":\"%s\",\"error\":", it->via_smp ? "shadowmountplus" : "file name",
+              state_names[it->state]);
+    sb_json_str(b, it->error);
+    sb_puts(b, ",\"note\":");
+    sb_json_str(b, it->note);
+    sb_printf(b, ",\"progress\":{\"done\":%lld,\"total\":%lld}", (long long)it->done, (long long)it->total);
+    sb_puts(b, ",\"destination\":");
+    sb_json_str(b, it->dest);
+    sb_printf(b, ",\"installed\":%s,\"already_installed\":%s,\"newer_installed\":%s,\"installed_version\":",
+              it->installed || it->base_installed ? "true" : "false", it->rel ? "true" : "false", it->rel == 2 ? "true" : "false");
+    sb_json_str(b, it->installed_version);
+    sb_printf(b, ",\"base_missing\":%s,\"base_path\":", bs ? "true" : "false");
+    sb_json_str(b, bs == 1 ? g_items[base].path : "");
+    sb_puts(b, ",\"warning\":");
+    sb_json_str(b, bs ? "The base game is not installed" : "");
+    sb_printf(b, ",\"can_install\":%s,\"via\":\"%s\"", can ? "true" : "false",
+              is_pkg && !caps_usable(caps) ? "shsrv" : "shadowmountplus");
+    sb_printf(b, ",\"cleanup\":\"%s\",\"deleted_after_install\":%s,\"confirmed\":%s,\"kept_reason\":", cleanup_names[it->cleanup],
+              it->cleanup == CL_DELETED ? "true" : "false", it->confirmed ? "true" : "false");
+    sb_json_str(b, it->kept_reason);
+    sb_puts(b, "}");
+}
+
+static void smp_message(const caps_t *c, char *out, size_t len) {
+    if (!c->ok) snprintf(out, len, "ShadowMountPlus is not running. Packages can still be installed, but game folders and images need it.");
+    else if (!c->pkg_install) snprintf(out, len, "This ShadowMountPlus is too old to install packages. Update ShadowMountPlus.");
+    else if (!c->install_source) snprintf(out, len, "This ShadowMountPlus cannot install game folders and images. Update ShadowMountPlus.");
+    else out[0] = 0;
+}
+
+void smp_installs_json(sbuf *out) {
+    int autoi = 0, del = 0;
+    char dest[1024];
+    dl_install_settings_get(&autoi, &del, dest, sizeof dest);
+    pthread_mutex_lock(&g_lock);
+    g_asked_ms = now_ms(); // the title is looking: keep the queue and the current job fresh
+    caps_t c = g_caps;
+    char msg[300];
+    smp_message(&c, msg, sizeof msg);
+    sb_printf(out, "{\"ok\":true,\"revision\":%u,\"smp\":{\"available\":%s,\"version\":", g_revision, c.ok ? "true" : "false");
+    sb_json_str(out, c.version);
+    sb_printf(out, ",\"pkg_install\":%s,\"install_game_source\":%s,\"error\":", c.pkg_install ? "true" : "false", c.install_source ? "true" : "false");
+    sb_json_str(out, c.error);
+    sb_puts(out, ",\"message\":");
+    sb_json_str(out, msg);
+    sb_printf(out, "},\"settings\":{\"auto_install\":%s,\"delete_after_install\":%s,\"install_destination\":", autoi ? "true" : "false",
+              del ? "true" : "false");
+    sb_json_str(out, dest);
+    sb_puts(out, "},\"items\":[");
+    int first = 1, installing = 0;
+    for (int i = 0; i < g_nitems; i++) {
+        if (!first) sb_puts(out, ",");
+        first = 0;
+        item_json(out, &g_items[i], &c);
+        installing += item_busy(&g_items[i]);
+    }
+    sb_printf(out, "],\"installing\":%d,\"queue\":", installing);
+    if (!g_queue.valid || !caps_usable(&c)) sb_puts(out, "null");
+    else {
+        sb_printf(out, "{\"running\":%s,\"completed\":%d,\"total\":%d,\"entries\":[", g_queue.running ? "true" : "false", g_queue.completed, g_queue.total);
+        for (int i = 0; i < g_queue.n; i++) {
+            const qentry *q = &g_queue.e[i];
+            sb_puts(out, i ? ",{\"path\":" : "{\"path\":");
+            sb_json_str(out, q->path);
+            sb_puts(out, ",\"title_id\":");
+            sb_json_str(out, q->title_id);
+            sb_puts(out, ",\"title_name\":");
+            sb_json_str(out, q->title_name);
+            sb_printf(out, ",\"kind\":\"%s\",\"version\":", q->kind);
+            sb_json_str(out, q->version);
+            sb_printf(out, ",\"size\":%lld,\"has_icon\":%s,\"icon_revision\":", q->size, q->has_icon ? "true" : "false");
+            sb_json_str(out, q->icon_rev);
+            sb_puts(out, "}");
+        }
+        sb_puts(out, "]}");
+    }
+    sb_puts(out, ",\"current\":");
+    if (!g_cur.valid || !caps_usable(&c) || !g_cur.state[0] || !strcmp(g_cur.state, "idle")) sb_puts(out, "null");
+    else {
+        const curjob *j = &g_cur;
+        sb_printf(out, "{\"job_id\":%lld,\"state\":\"%s\",\"operation\":\"%s\",\"active\":%s,\"cancellable\":%s,\"title_id\":", j->job_id,
+                  j->state, j->operation, j->active ? "true" : "false", j->cancellable ? "true" : "false");
+        sb_json_str(out, j->title_id);
+        sb_puts(out, ",\"title_name\":");
+        sb_json_str(out, j->title_name);
+        sb_printf(out, ",\"package_kind\":\"%s\",\"source_type\":\"%s\",\"source\":", j->package_kind, j->source_type);
+        sb_json_str(out, j->source);
+        sb_puts(out, ",\"destination\":");
+        sb_json_str(out, j->destination);
+        sb_printf(out, ",\"total_bytes\":%lld,\"processed_bytes\":%lld,\"progress_percent\":%.1f,\"speed\":%lld,\"elapsed_ms\":%lld,"
+                       "\"result_status\":%d,\"error\":",
+                  j->total, j->processed, j->percent, j->speed, j->elapsed_ms, j->result_status);
+        sb_json_str(out, j->error);
+        sb_puts(out, "}");
+    }
+    sb_puts(out, "}");
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void now_plus(struct timespec *ts, int ms) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    long long ns = (long long)tv.tv_usec * 1000 + (long long)(ms % 1000) * 1000000;
+    ts->tv_sec = tv.tv_sec + ms / 1000 + (time_t)(ns / 1000000000);
+    ts->tv_nsec = (long)(ns % 1000000000);
+}
+
+// The drives and where a game folder or image would go. The worker keeps them up to date; the first call after a
+// pause waits a moment for a fresh list.
+void smp_destinations_json(sbuf *out) {
+    char selected[1024];
+    dl_install_settings_get(NULL, NULL, selected, sizeof selected);
+    pthread_mutex_lock(&g_lock);
+    g_asked_ms = now_ms();
+    if (g_started && (!g_dests_ok || now_ms() - g_dests_ms > dests_ttl_ms())) {
+        g_dests_want = 1;
+        pthread_cond_signal(&g_cv);
+        int64_t before = g_dests_ms;
+        struct timespec ts;
+        now_plus(&ts, 2500);
+        while (g_dests_ms == before && pthread_cond_timedwait(&g_fresh_cv, &g_lock, &ts) == 0) {}
+    }
+    int has = 0;
+    for (int i = 0; i < g_ndests; i++) has |= !strcmp(g_dests[i].path, selected);
+    sb_printf(out, "{\"ok\":true,\"available\":%s,\"selected\":", g_caps.ok && g_dests_ok ? "true" : "false");
+    sb_json_str(out, has || !g_ndests ? selected : g_dests[0].path);
+    sb_puts(out, ",\"destinations\":[");
+    for (int i = 0; i < g_ndests; i++) {
+        const dest_t *d = &g_dests[i];
+        sb_puts(out, i ? ",{\"id\":" : "{\"id\":");
+        sb_json_str(out, d->root);
+        sb_puts(out, ",\"label\":");
+        sb_json_str(out, d->label);
+        sb_puts(out, ",\"path\":");
+        sb_json_str(out, d->path);
+        sb_printf(out, ",\"exists\":%s,\"free\":%lld,\"total\":%lld,\"read_only\":%s}", d->exists ? "true" : "false", d->free, d->total,
+                  d->read_only ? "true" : "false");
+    }
+    sb_puts(out, "]}");
+    pthread_mutex_unlock(&g_lock);
+}
+
+// ---------- accepting an install ----------
+
+typedef struct {
+    int http;
+    char code[24], error[300], base_path[1024];
+    int needs_confirmation, offer_base;
+} refusal;
+
+static void refuse(refusal *r, int http, const char *code, const char *fmt, ...) __attribute__((format(printf, 4, 5)));
+static void refuse(refusal *r, int http, const char *code, const char *fmt, ...) {
+    r->http = http;
+    snprintf(r->code, sizeof r->code, "%s", code);
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(r->error, sizeof r->error, fmt, ap);
+    va_end(ap);
+}
+
+// Is path (a real path) in the output of a finished job? *root gets that output. Refuses what is not in one, and
+// what is in one that still has work going on (downloading, unpacking, moving).
+static int locate(const char *path, char *real, size_t rl, char *root, size_t rootl, refusal *r) {
+    char rp[PATH_MAX];
+    if (!path[0] || path[0] != '/' || !realpath(path, rp)) {
+        int gone = 0;
+        pthread_mutex_lock(&g_lock);
+        item *it = path[0] ? find_item_locked(path) : NULL;
+        gone = it && it->cleanup == CL_DELETED;
+        pthread_mutex_unlock(&g_lock);
+        if (gone) refuse(r, 409, "removed", "This was installed and its files were removed.");
+        else refuse(r, 404, "missing", "That file is no longer there.");
+        return -1;
+    }
+    snprintf(real, rl, "%s", rp);
+    int n = 0;
+    dl_output *o = dl_outputs(&n);
+    int found = -1, busy = -1;
+    for (int i = 0; o && i < n; i++) {
+        char rr[PATH_MAX];
+        if (!realpath(o[i].root, rr) || !inside(rr, rp)) continue;
+        if (found < 0) found = i;
+        for (int k = 0; k < n; k++)
+            if (!strcmp(o[k].root, o[i].root) && !o[k].ready && busy < 0) busy = k;
+        if (busy >= 0) break;
+    }
+    int rc = 0;
+    if (found < 0) {
+        refuse(r, 403, "not_a_download", "That is not part of a finished download.");
+        rc = -1;
+    } else if (busy >= 0) {
+        refuse(r, 409, "busy", "This download is not ready to install. %s", o[busy].busy);
+        rc = -1;
+    } else snprintf(root, rootl, "%s", o[found].root);
+    free(o);
+    return rc;
+}
+
+static void push_action_locked(int type, const char *path, const char *dest) {
+    if (g_nactions == MAX_ACTIONS) return;
+    action_t *a = &g_actions[g_nactions++];
+    a->type = type;
+    snprintf(a->path, sizeof a->path, "%s", path ? path : "");
+    snprintf(a->dest, sizeof a->dest, "%s", dest ? dest : "");
+    pthread_cond_signal(&g_cv);
+}
+
+static void space_check_text(char *out, size_t len, const char *where, long long need, long long have) {
+    char n[24], h[24];
+    size_text(need, n, sizeof n);
+    size_text(have, h, sizeof h);
+    if (where) snprintf(out, len, "There is not enough room on %s. This needs about %s and %s is free.", where, n, h);
+    else snprintf(out, len, "There is not enough room on the console to install this. It needs about %s and %s is free.", n, h);
+}
+
+// 1 GiB and 5 % on top of what the install takes.
+static long long with_margin(long long size) { return size + size / 20 + GIB; }
+
+// The drive a game folder or image goes to: dest (or the saved choice) must be one of the listed drives.
+static int pick_dest(const char *want, dest_t *out, refusal *r) {
+    char saved[1024];
+    dl_install_settings_get(NULL, NULL, saved, sizeof saved);
+    const char *w = want && want[0] ? want : saved;
+    pthread_mutex_lock(&g_lock);
+    int found = 0;
+    for (int i = 0; i < g_ndests && !found; i++)
+        if (!strcmp(g_dests[i].path, w) && !g_dests[i].read_only) *out = g_dests[i], found = 1;
+    int known = g_dests_ok;
+    pthread_mutex_unlock(&g_lock);
+    if (found) return 0;
+    refuse(r, 400, known ? "destination" : "no_drives", known ? "Choose one of the listed drives." : "The drives could not be listed. Try again in a moment.");
+    return -1;
+}
+
+// Checks everything that can be checked before the work starts, and hands the work to the worker. 0 when accepted.
+// An accepted install shows as "starting" at once. out gets nothing: the caller says what happened.
+static int add_checked(const char *path, const char *dest_arg, int confirm, int base_first, int auto_run, refusal *r) {
+    caps_t caps;
+    caps_copy(&caps);
+    char real[PATH_MAX], root[1800];
+    if (locate(path, real, sizeof real, root, sizeof root, r)) return -1;
+    pthread_mutex_lock(&g_lock);
+    item *it = find_item_locked(path);
+    if (!it || strcmp(it->root, root)) {
+        pthread_mutex_unlock(&g_lock);
+        struct stat st;
+        char eboot[PATH_MAX + 16];
+        snprintf(eboot, sizeof eboot, "%s/eboot.bin", real);
+        int game = (!lstat(real, &st) && S_ISDIR(st.st_mode) && !lstat(eboot, &st)) || ends_with(real, ".exfat") || ends_with(real, ".ffpkg");
+        if (game && !(caps.ok && caps.install_source)) refuse(r, 409, "needs_smp", "Installing game folders and images needs ShadowMountPlus");
+        else refuse(r, 404, "not_installable", "This is not something that can be installed.");
+        return -1;
+    }
+    int rc = -1;
+    int is_pkg = !strcmp(it->source_type, "pkg");
+    if (item_busy(it)) refuse(r, 409, "in_progress", "This is already being installed.");
+    else if (it->cleanup == CL_DELETED) refuse(r, 409, "removed", "This was installed and its files were removed.");
+    else if (!is_pkg && !caps.ok) refuse(r, 409, "needs_smp", "Installing game folders and images needs ShadowMountPlus");
+    else if (!is_pkg && !caps.install_source) refuse(r, 409, "needs_smp", "Installing game folders and images needs ShadowMountPlus. The version that runs cannot do it: update it.");
+    else if (!confirm && (it->rel || it->state == IS_INSTALLED)) {
+        r->needs_confirmation = 1;
+        if (it->rel == 2)
+            refuse(r, 409, "older", "A newer version%s%s is already installed. Installing this older one needs your confirmation.",
+                   it->installed_version[0] ? " " : "", it->installed_version);
+        else refuse(r, 409, "already_installed", "Already installed.");
+    } else {
+        int base = -1, bs = base_status_locked(it, &base);
+        if (bs == 2) refuse(r, 409, "base_missing", "The base game is not installed.");
+        else if (bs == 1 && !base_first) {
+            refuse(r, 409, "base_missing", "The base game is not installed.");
+            r->offer_base = 1;
+            snprintf(r->base_path, sizeof r->base_path, "%s", g_items[base].path);
+        } else rc = 0;
+        if (rc == 0 && bs == 1) snprintf(r->base_path, sizeof r->base_path, "%s", g_items[base].path);
+    }
+    long long size = it->size;
+    char dest_path[1024] = "";
+    pthread_mutex_unlock(&g_lock);
+    if (rc) return -1;
+    rc = -1;
+    // Room: a package takes its size on the console's own storage (it stays on its drive until it is deleted); a folder
+    // or image takes its size on the chosen drive.
+    if (is_pkg) {
+        long long have = plat_free_space("/user");
+        if (have >= 0 && have < with_margin(size)) {
+            char text[300];
+            space_check_text(text, sizeof text, NULL, with_margin(size), have);
+            refuse(r, 507, "space", "%s", text);
+            return -1;
+        }
+    } else {
+        dest_t d;
+        memset(&d, 0, sizeof d);
+        if (pick_dest(dest_arg, &d, r)) return -1;
+        if (d.free >= 0 && d.free < with_margin(size)) {
+            char text[300];
+            space_check_text(text, sizeof text, d.label, with_margin(size), d.free);
+            refuse(r, 507, "space", "%s", text);
+            return -1;
+        }
+        snprintf(dest_path, sizeof dest_path, "%s", d.path);
+        dl_install_settings(-1, -1, d.path); // the last choice is the next one's default
+    }
+    // The base first when asked: it is accepted ahead of this one, and fails this one with it.
+    char base_path[1024];
+    snprintf(base_path, sizeof base_path, "%s", r->base_path);
+    memset(r, 0, sizeof *r);
+    if (base_path[0]) {
+        refusal br;
+        memset(&br, 0, sizeof br);
+        if (add_checked(base_path, NULL, 0, 0, auto_run, &br)) {
+            *r = br;
+            snprintf(r->error, sizeof r->error, "The base game could not be started first. %s", br.error);
+            return -1;
+        }
+    }
+    pthread_mutex_lock(&g_lock);
+    it = find_item_locked(path);
+    if (!it || item_busy(it)) {
+        pthread_mutex_unlock(&g_lock);
+        refuse(r, 409, "in_progress", "This is already being installed.");
+        return -1;
+    }
+    it->state = IS_STARTING;
+    it->error[0] = it->note[0] = 0;
+    it->kept_reason[0] = 0;
+    it->cleanup = CL_OFF;
+    it->confirmed = 0;
+    it->cancel_requested = 0;
+    it->token[0] = 0;
+    it->smp_job = 0;
+    it->queued_in_smp = 0;
+    it->verifying = 0;
+    it->ok_evidence = 0;
+    it->done = it->total = 0;
+    snprintf(it->dest, sizeof it->dest, "%s", dest_path);
+    g_revision++;
+    push_action_locked(ACT_INSTALL, path, dest_path);
+    pthread_mutex_unlock(&g_lock);
+    return 0;
+}
+
+static void refusal_json(sbuf *out, const refusal *r) {
+    sb_puts(out, "{\"ok\":false,\"error\":");
+    sb_json_str(out, r->error);
+    sb_printf(out, ",\"code\":\"%s\",\"needs_confirmation\":%s,\"offer_base_first\":%s,\"base_path\":", r->code,
+              r->needs_confirmation ? "true" : "false", r->offer_base ? "true" : "false");
+    sb_json_str(out, r->base_path);
+    sb_puts(out, "}");
+}
+
+// POST /api/installs/add: returns the HTTP status; out gets the answer.
+int smp_add(const char *path, const char *dest, int confirm, int base_first, sbuf *out) {
+    refusal r;
+    memset(&r, 0, sizeof r);
+    if (add_checked(path, dest, confirm, base_first, 0, &r)) {
+        refusal_json(out, &r);
+        return r.http ? r.http : 409;
+    }
+    caps_t caps;
+    caps_copy(&caps);
+    sb_puts(out, "{\"ok\":true,\"state\":\"starting\",\"path\":");
+    sb_json_str(out, path);
+    sb_printf(out, ",\"via\":\"%s\"}", caps_usable(&caps) ? "shadowmountplus" : "shsrv");
+    return 200;
+}
+
+// ---------- keeping the queue and the current job up to date ----------
+
+static void parse_queue_locked(const char *body) {
+    g_queue.valid = 1;
+    g_queue.running = jbool(body, "queue_running");
+    g_queue.completed = (int)jint(body, "queue_completed", 0);
+    g_queue.total = (int)jint(body, "queue_total", 0);
+    g_queue.n = 0;
+    for (const char *e = json_array_first(json_find(body, "entries")); e && g_queue.n < 32; e = json_array_next(e)) {
+        qentry *q = &g_queue.e[g_queue.n++];
+        memset(q, 0, sizeof *q);
+        jstr(e, "path", q->path, sizeof q->path);
+        jstr(e, "title_id", q->title_id, sizeof q->title_id);
+        jstr(e, "title_name", q->title_name, sizeof q->title_name);
+        jstr(e, "kind", q->kind, sizeof q->kind);
+        if (!q->kind[0]) snprintf(q->kind, sizeof q->kind, "unknown");
+        jstr(e, "version", q->version, sizeof q->version);
+        jstr(e, "icon_revision", q->icon_rev, sizeof q->icon_rev);
+        q->size = jint(e, "size_bytes", 0);
+        q->has_icon = jbool(e, "has_icon");
+    }
+}
+
+static void parse_job(const char *body, curjob *j) {
+    memset(j, 0, sizeof *j);
+    j->valid = 1;
+    jstr(body, "state", j->state, sizeof j->state);
+    jstr(body, "operation", j->operation, sizeof j->operation);
+    jstr(body, "title_id", j->title_id, sizeof j->title_id);
+    jstr(body, "title_name", j->title_name, sizeof j->title_name);
+    jstr(body, "package_kind", j->package_kind, sizeof j->package_kind);
+    jstr(body, "source_type", j->source_type, sizeof j->source_type);
+    jstr(body, "source", j->source, sizeof j->source);
+    jstr(body, "destination", j->destination, sizeof j->destination);
+    jstr(body, "result_error", j->error, sizeof j->error);
+    j->job_id = jint(body, "job_id", 0);
+    j->total = jint(body, "total_bytes", 0);
+    j->processed = jint(body, "processed_bytes", 0);
+    j->speed = jint(body, "speed_bytes_per_second", 0);
+    j->elapsed_ms = jint(body, "elapsed_ms", 0);
+    const char *pp = json_find(body, "progress_percent");
+    j->percent = pp ? strtod(pp, NULL) : 0;
+    j->active = jbool(body, "active");
+    j->cancellable = jbool(body, "cancellable");
+    j->result_status = (int)jint(body, "result_status", 0);
+}
+
+static int fetch_queue(void) {
+    smp_resp r;
+    smp_post("packages/queue", "{\"action\":\"status\"}", &r);
+    int ok = r.ok && r.body.data;
+    if (ok) {
+        pthread_mutex_lock(&g_lock);
+        parse_queue_locked(r.body.data);
+        g_revision++;
+        pthread_mutex_unlock(&g_lock);
+    }
+    resp_free(&r);
+    return ok;
+}
+
+// The storage job with this id, or the current/last one (id 0). 1 when SMP answered.
+static int fetch_job(long long id, curjob *out) {
+    char req[64];
+    snprintf(req, sizeof req, id ? "{\"job_id\":%lld}" : "{}", id);
+    smp_resp r;
+    smp_post("games/storage/status", req, &r);
+    int ok = r.ok && r.body.data;
+    if (ok) parse_job(r.body.data, out);
+    resp_free(&r);
+    return ok;
+}
+
+// Starts the package queue. The job id goes to the items that are waiting in it.
+static void start_queue(void) {
+    smp_resp r;
+    smp_post("packages/queue", "{\"action\":\"start\"}", &r);
+    if (r.ok && r.body.data) {
+        long long job = jint(r.body.data, "job_id", 0);
+        pthread_mutex_lock(&g_lock);
+        for (int i = 0; i < g_nitems; i++)
+            if (g_items[i].queued_in_smp && !g_items[i].smp_job) g_items[i].smp_job = job, g_items[i].q_completed_seen = 0;
+        g_revision++;
+        pthread_mutex_unlock(&g_lock);
+    } else if (r.http && r.http != 409) plat_log("installs: SMP would not start the queue: %s", r.error);
+    resp_free(&r);
+}
+
+static void item_set_failed(const char *path, const char *msg) {
+    pthread_mutex_lock(&g_lock);
+    item *it = find_item_locked(path);
+    if (it) {
+        it->state = IS_FAILED;
+        snprintf(it->error, sizeof it->error, "%s", msg);
+        it->queued_in_smp = 0;
+        g_revision++;
+    }
+    pthread_mutex_unlock(&g_lock);
+    plat_log("installs: %s failed: %s", path, msg);
+}
+
+static void roots_dirty_locked(const char *root) {
+    for (int i = 0; i < g_nroots; i++)
+        if (!strcmp(g_roots[i].path, root)) g_roots[i].dirty = 1;
+}
+
+static void roots_dirty(const char *root) {
+    pthread_mutex_lock(&g_lock);
+    roots_dirty_locked(root);
+    pthread_mutex_unlock(&g_lock);
+}
+
+// The worker's part of an install that was accepted.
+static void run_install(const char *path) {
+    item *snap = malloc(sizeof *snap);
+    if (!snap) return;
+    pthread_mutex_lock(&g_lock);
+    item *live = find_item_locked(path);
+    int go = live && live->state == IS_STARTING;
+    if (go) *snap = *live;
+    pthread_mutex_unlock(&g_lock);
+    if (!go) {
+        free(snap);
+        return;
+    }
+    item *it = snap;
+    caps_refresh(0);
+    caps_t caps;
+    caps_copy(&caps);
+    char msg[320];
+    if (!strcmp(it->source_type, "pkg")) {
+        if (caps_usable(&caps)) {
+            long long have = plat_free_space("/user");
+            if (have >= 0 && have < with_margin(it->size)) {
+                space_check_text(msg, sizeof msg, NULL, with_margin(it->size), have);
+                item_set_failed(path, msg);
+                free(snap);
+                return;
+            }
+            sbuf req;
+            sb_init(&req);
+            sb_puts(&req, "{\"action\":\"add\",\"path\":");
+            sb_json_str(&req, path);
+            sb_puts(&req, "}");
+            smp_resp r;
+            smp_post("packages/queue", req.data, &r);
+            sb_free(&req);
+            int dup = !r.ok && !strcmp(r.reason, "pkg_queued"); // it is in the queue already: fine
+            if (!r.ok && !dup) {
+                say_refusal(&r, msg, sizeof msg);
+                item_set_failed(path, msg);
+            } else {
+                int running = 0;
+                pthread_mutex_lock(&g_lock);
+                if (r.ok && r.body.data) parse_queue_locked(r.body.data);
+                running = g_queue.running;
+                item *x = find_item_locked(path);
+                if (x && x->state == IS_STARTING) {
+                    x->state = IS_QUEUED;
+                    x->queued_in_smp = 1;
+                    x->q_completed_seen = g_queue.completed;
+                    if (running && g_cur.valid && g_cur.active) x->smp_job = g_cur.job_id;
+                }
+                g_revision++;
+                pthread_mutex_unlock(&g_lock);
+                if (!running) start_queue();
+            }
+            resp_free(&r);
+        } else { // no ShadowMountPlus: the console's own installer through shsrv, pulling the file from this server
+            char token[33] = "", err[300] = "";
+            if (stream_install_file(path, it->name, token, err, sizeof err)) item_set_failed(path, err);
+            else {
+                pthread_mutex_lock(&g_lock);
+                item *x = find_item_locked(path);
+                if (x) {
+                    x->state = IS_INSTALLING;
+                    snprintf(x->token, sizeof x->token, "%s", token);
+                    x->total = it->size;
+                    g_revision++;
+                }
+                pthread_mutex_unlock(&g_lock);
+            }
+        }
+        free(snap);
+        return;
+    }
+    // A game folder or image: copied to the homebrew folder of the chosen drive.
+    dests_refresh();
+    dest_t d;
+    memset(&d, 0, sizeof d);
+    int have = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < g_ndests; i++)
+        if (!strcmp(g_dests[i].path, it->dest) && !g_dests[i].read_only) d = g_dests[i], have = 1;
+    pthread_mutex_unlock(&g_lock);
+    if (!have) {
+        item_set_failed(path, "That drive is not available any more.");
+    } else if (d.free >= 0 && d.free < with_margin(it->size)) {
+        space_check_text(msg, sizeof msg, d.label, with_margin(it->size), d.free);
+        item_set_failed(path, msg);
+    } else {
+        int made = 1;
+        if (!d.exists) { // the drive's homebrew folder is made when something goes there first
+            sbuf req;
+            sb_init(&req);
+            sb_puts(&req, "{\"path\":");
+            sb_json_str(&req, d.root);
+            sb_puts(&req, ",\"name\":\"homebrew\"}");
+            smp_resp r;
+            smp_post("files/mkdir", req.data, &r);
+            sb_free(&req);
+            if (!r.ok) {
+                snprintf(msg, sizeof msg, "The homebrew folder could not be made on %s.", d.label);
+                item_set_failed(path, msg);
+                made = 0;
+            }
+            resp_free(&r);
+        }
+        if (made) {
+            sbuf req;
+            sb_init(&req);
+            sb_puts(&req, "{\"path\":");
+            sb_json_str(&req, path);
+            sb_puts(&req, ",\"destination_dir\":");
+            sb_json_str(&req, d.path);
+            sb_puts(&req, "}");
+            smp_resp r;
+            smp_post("sources/install", req.data, &r);
+            sb_free(&req);
+            if (r.ok && r.body.data) {
+                long long job = jint(r.body.data, "job_id", 0);
+                pthread_mutex_lock(&g_lock);
+                item *x = find_item_locked(path);
+                if (x && x->state == IS_STARTING) {
+                    x->state = IS_INSTALLING;
+                    x->smp_job = job;
+                    x->total = it->size;
+                    if (g_cur.valid && g_cur.job_id == job) g_cur.valid = 0; // an older job's status is not this one's
+                }
+                g_revision++;
+                pthread_mutex_unlock(&g_lock);
+            } else {
+                say_refusal(&r, msg, sizeof msg);
+                item_set_failed(path, msg);
+            }
+            resp_free(&r);
+        }
+    }
+    free(snap);
+}
+
+static void run_cancel(const char *path) {
+    pthread_mutex_lock(&g_lock);
+    item *it = path[0] ? find_item_locked(path) : NULL;
+    int which = 0; // 1 take it out of the queue, 2 cancel the running job, 3 stop its shsrv install
+    long long job = 0;
+    char token[33] = "";
+    if (it && it->state == IS_STARTING) {
+        it->state = IS_READY;
+        snprintf(it->note, sizeof it->note, "Cancelled.");
+    } else if (it) {
+        it->cancel_requested = 1;
+        if (it->token[0]) which = 3, snprintf(token, sizeof token, "%s", it->token);
+        else if (it->state == IS_QUEUED && !(g_queue.running && g_queue.n && !strcmp(g_queue.e[0].path, path))) which = 1;
+        else {
+            job = it->smp_job ? it->smp_job : g_cur.job_id;
+            which = 2;
+        }
+    } else if (!path[0]) { // everything: the running job and what waits
+        which = 2;
+        job = g_cur.active ? g_cur.job_id : 0;
+        for (int i = 0; i < g_nitems; i++)
+            if (item_busy(&g_items[i])) g_items[i].cancel_requested = 1;
+    }
+    g_revision++;
+    pthread_mutex_unlock(&g_lock);
+    if (which == 1) {
+        sbuf req;
+        sb_init(&req);
+        sb_puts(&req, "{\"action\":\"remove\",\"path\":");
+        sb_json_str(&req, path);
+        sb_puts(&req, "}");
+        smp_resp r;
+        smp_post("packages/queue", req.data, &r);
+        sb_free(&req);
+        resp_free(&r);
+    } else if (which == 2) {
+        if (!path[0]) {
+            smp_resp r;
+            smp_post("packages/queue", "{\"action\":\"clear\"}", &r);
+            resp_free(&r);
+        }
+        if (job) {
+            char req[64];
+            snprintf(req, sizeof req, "{\"job_id\":%lld}", job);
+            smp_resp r;
+            smp_post("games/storage/cancel", req, &r);
+            resp_free(&r);
+        }
+    } else if (which == 3) stream_remove(token, 1);
+}
+
+// POST /api/installs/cancel: path names one item; none cancels the install that runs and everything waiting.
+int smp_cancel(const char *path, sbuf *out) {
+    if (path[0]) {
+        pthread_mutex_lock(&g_lock);
+        int known = find_item_locked(path) != NULL;
+        pthread_mutex_unlock(&g_lock);
+        if (!known) {
+            sb_puts(out, "{\"ok\":false,\"error\":\"That is not something that is being installed.\"}");
+            return 404;
+        }
+    }
+    pthread_mutex_lock(&g_lock);
+    push_action_locked(ACT_CANCEL, path, NULL);
+    pthread_mutex_unlock(&g_lock);
+    sb_puts(out, "{\"ok\":true}");
+    return 200;
+}
+
+// POST /api/installs/rescan: list the finished downloads again (their installed state changes while the title waits).
+void smp_rescan(void) {
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < g_nroots; i++) g_roots[i].dirty = 1;
+    g_caps.checked_ms = 0;
+    pthread_cond_signal(&g_cv);
+    pthread_mutex_unlock(&g_lock);
+}
+
+// ---------- following the installs ----------
+
+static int queue_index_locked(const char *path) {
+    for (int i = 0; i < g_queue.n; i++)
+        if (!strcmp(g_queue.e[i].path, path)) return i;
+    return -1;
+}
+
+static void finish_stopped_locked(item *it, const char *what, int cancelled) {
+    it->queued_in_smp = 0;
+    it->verifying = 0;
+    if (cancelled || it->cancel_requested) {
+        it->state = IS_READY;
+        snprintf(it->note, sizeof it->note, "Cancelled.");
+        it->error[0] = 0;
+    } else {
+        it->state = IS_FAILED;
+        snprintf(it->error, sizeof it->error, "%s", what[0] ? what : "The installation did not finish.");
+    }
+}
+
+// Looks at what SMP says and moves the items along. Called with fresh queue and job caches.
+static void apply_smp(const curjob *others, int nothers) {
+    char remove_list[32][1024];
+    int nremove = 0, stopped = 0;
+    int64_t now = now_ms();
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < g_nitems; i++) {
+        item *it = &g_items[i];
+        if (it->token[0] || (it->state != IS_QUEUED && it->state != IS_INSTALLING) || it->verifying) continue;
+        if (!strcmp(it->source_type, "pkg") && it->queued_in_smp) {
+            int idx = queue_index_locked(it->path);
+            if (idx >= 0) {
+                it->q_completed_seen = g_queue.completed;
+                int head = idx == 0 && g_queue.running;
+                it->state = head ? IS_INSTALLING : IS_QUEUED;
+                if (!it->smp_job && g_queue.running && g_cur.valid && g_cur.active) it->smp_job = g_cur.job_id;
+                if (head && g_cur.valid && g_cur.active) it->done = g_cur.processed, it->total = g_cur.total;
+                // The batch stopped (an error, or a cancel): the entry it stopped at stays at the head of the queue.
+                if (!g_queue.running && idx == 0 && it->smp_job && g_cur.valid && g_cur.job_id == it->smp_job && !g_cur.active &&
+                    (!strcmp(g_cur.state, "failed") || !strcmp(g_cur.state, "cancelled"))) {
+                    int cancelled = !strcmp(g_cur.state, "cancelled");
+                    char what[300];
+                    snprintf(what, sizeof what, "%s", g_cur.error[0] ? g_cur.error : "ShadowMountPlus could not install it.");
+                    finish_stopped_locked(it, what, cancelled);
+                    if (nremove < 32) snprintf(remove_list[nremove++], 1024, "%s", it->path);
+                    stopped = 1;
+                }
+            } else if (it->cancel_requested) {
+                finish_stopped_locked(it, "", 1);
+            } else if (!it->smp_job && it->state == IS_QUEUED) {
+                finish_stopped_locked(it, "It is no longer in the install queue.", 0);
+            } else { // it left the queue: finished, which a check of the game confirms
+                it->ok_evidence = g_queue.completed > it->q_completed_seen ||
+                                  (g_cur.valid && g_cur.job_id == it->smp_job && !strcmp(g_cur.state, "completed") && !g_cur.result_status);
+                it->verifying = 1;
+                it->state = IS_INSTALLING;
+                it->verify_deadline_ms = now + VERIFY_MS;
+                it->next_check_ms = 0;
+            }
+        } else if (strcmp(it->source_type, "pkg") && it->state == IS_INSTALLING && it->smp_job) {
+            const curjob *j = g_cur.valid && g_cur.job_id == it->smp_job ? &g_cur : NULL;
+            for (int k = 0; !j && k < nothers; k++)
+                if (others[k].valid && others[k].job_id == it->smp_job) j = &others[k];
+            if (!j) {
+                if (it->cancel_requested) finish_stopped_locked(it, "", 1);
+                else finish_stopped_locked(it, "ShadowMountPlus no longer reports this install.", 0);
+            } else if (!strcmp(j->state, "completed") && !j->result_status) {
+                it->ok_evidence = 1;
+                it->verifying = 1;
+                it->verify_deadline_ms = now + VERIFY_MS;
+                it->next_check_ms = 0;
+            } else if (!strcmp(j->state, "failed") || !strcmp(j->state, "cancelled") || (!j->active && j->result_status)) {
+                finish_stopped_locked(it, j->error[0] ? j->error : "The copy did not finish.", !strcmp(j->state, "cancelled"));
+            } else it->done = j->processed, it->total = j->total;
+        }
+    }
+    if (stopped) { // what was waiting behind the one that stopped is taken out of the queue and can be started again
+        for (int i = 0; i < g_nitems; i++) {
+            item *it = &g_items[i];
+            if (it->queued_in_smp && it->state == IS_QUEUED && !it->token[0] && nremove < 32) {
+                snprintf(remove_list[nremove++], 1024, "%s", it->path);
+                it->queued_in_smp = 0;
+                it->state = IS_READY;
+                it->smp_job = 0;
+                snprintf(it->note, sizeof it->note, "Not started because an earlier install did not finish.");
+            }
+        }
+    }
+    g_revision++;
+    pthread_mutex_unlock(&g_lock);
+    for (int i = 0; i < nremove; i++) {
+        sbuf req;
+        sb_init(&req);
+        sb_puts(&req, "{\"action\":\"remove\",\"path\":");
+        sb_json_str(&req, remove_list[i]);
+        sb_puts(&req, "}");
+        smp_resp r;
+        smp_post("packages/queue", req.data, &r);
+        sb_free(&req);
+        resp_free(&r);
+    }
+}
+
+// Installs started through shsrv: the stream tells how far the console has pulled the package.
+static void apply_streams(void) {
+    int del = 0;
+    dl_install_settings_get(NULL, &del, NULL, 0);
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < g_nitems; i++) {
+        item *it = &g_items[i];
+        if (!it->token[0] || it->state != IS_INSTALLING) continue;
+        int ins = 0;
+        long long done = 0, total = 0;
+        char err[200] = "";
+        if (stream_state(it->token, &ins, &done, &total, err, sizeof err)) {
+            finish_stopped_locked(it, "The install was removed.", 0);
+        } else if (ins == 3) {
+            // The console took the whole package, but it says nothing of how the install went: nothing here can confirm it
+            // (see docs/TECHNICAL.md), so its files stay.
+            it->state = IS_INSTALLED;
+            it->confirmed = 0;
+            it->done = it->total;
+            if (del) {
+                it->cleanup = CL_KEPT;
+                snprintf(it->kept_reason, sizeof it->kept_reason, "The installation could not be confirmed.");
+            }
+            roots_dirty_locked(it->root);
+        } else if (ins == 4 || ins == 5) {
+            finish_stopped_locked(it, err[0] ? err : "The console stopped the install.", ins == 5 && it->cancel_requested);
+        } else it->done = done, it->total = total;
+    }
+    g_revision++;
+    pthread_mutex_unlock(&g_lock);
+}
+
+// Another install or a running one that uses the same files: they must stay.
+static int in_use_locked(const item *it) {
+    for (int i = 0; i < g_nitems; i++) {
+        const item *o = &g_items[i];
+        if (o == it || !(item_busy(o) || (o->verifying))) continue;
+        if (inside(it->path, o->path) || inside(o->path, it->path)) return 1;
+    }
+    for (int i = 0; i < g_queue.n; i++)
+        if (inside(it->path, g_queue.e[i].path) || inside(g_queue.e[i].path, it->path)) return 1;
+    if (g_cur.valid && g_cur.active && g_cur.source[0] && (inside(it->path, g_cur.source) || inside(g_cur.source, it->path))) return 1;
+    return 0;
+}
+
+// After a confirmed installation: removes the item's downloaded files (and the job's archives once everything from
+// them is installed and removed). Never on doubt: any refusal keeps the files and says why.
+static void clean_up(const char *path) {
+    item *snap = malloc(sizeof *snap);
+    if (!snap) return;
+    pthread_mutex_lock(&g_lock);
+    item *it = find_item_locked(path);
+    int busy = it ? in_use_locked(it) : 1;
+    if (it) *snap = *it;
+    pthread_mutex_unlock(&g_lock);
+    char why[240] = "";
+    int removed = 0;
+    if (!it) {
+        free(snap);
+        return;
+    }
+    if (busy) snprintf(why, sizeof why, "Another install still needs these files.");
+    else if (!fetch_queue()) snprintf(why, sizeof why, "ShadowMountPlus could not be asked about its queue.");
+    else {
+        pthread_mutex_lock(&g_lock); // the queue as it is now
+        busy = in_use_locked(snap);
+        pthread_mutex_unlock(&g_lock);
+        if (busy) snprintf(why, sizeof why, "Another install still needs these files.");
+        else removed = remove_download(snap->folder, snap->root, snap->path, why, sizeof why) == 0;
+    }
+    pthread_mutex_lock(&g_lock);
+    it = find_item_locked(path);
+    if (it) {
+        if (removed) {
+            it->cleanup = CL_DELETED;
+            it->kept_reason[0] = 0;
+        } else {
+            it->cleanup = CL_KEPT;
+            snprintf(it->kept_reason, sizeof it->kept_reason, "%s", why);
+        }
+        g_revision++;
+    }
+    // Everything the downloaded archives held is installed and removed: the archives themselves can go.
+    int all_gone = removed;
+    for (int i = 0; i < g_nitems; i++)
+        if (!strcmp(g_items[i].root, snap->root) && g_items[i].cleanup != CL_DELETED) all_gone = 0;
+    pthread_mutex_unlock(&g_lock);
+    if (all_gone) {
+        int n = 0;
+        dl_output *o = dl_outputs(&n);
+        for (int i = 0; o && i < n; i++) {
+            char w[200];
+            if (o[i].is_archive && !strcmp(o[i].root, snap->root) && o[i].ready) remove_download(o[i].folder, o[i].root, o[i].path, w, sizeof w);
+        }
+        free(o);
+    }
+    if (removed) roots_dirty(snap->root);
+    free(snap);
+}
+
+// Confirms the installations that finished and, with the setting on, cleans up after them.
+static void process_verifications(void) {
+    int64_t now = now_ms();
+    char paths[16][1024];
+    int n = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < g_nitems && n < 16; i++)
+        if (g_items[i].verifying && now >= g_items[i].next_check_ms) snprintf(paths[n++], 1024, "%s", g_items[i].path);
+    pthread_mutex_unlock(&g_lock);
+    item *snap = n ? malloc(sizeof *snap) : NULL;
+    for (int k = 0; snap && k < n; k++) {
+        pthread_mutex_lock(&g_lock);
+        item *it = find_item_locked(paths[k]);
+        int go = it && it->verifying;
+        if (go) *snap = *it;
+        pthread_mutex_unlock(&g_lock);
+        if (!go) continue;
+        char why[300];
+        int v = verify_item(snap, why, sizeof why);
+        int del = 0;
+        dl_install_settings_get(NULL, &del, NULL, 0);
+        now = now_ms();
+        int cleanup_now = 0;
+        pthread_mutex_lock(&g_lock);
+        it = find_item_locked(paths[k]);
+        if (!it || !it->verifying) {
+            pthread_mutex_unlock(&g_lock);
+            continue;
+        }
+        if (v == V_NOT_YET && now < it->verify_deadline_ms) {
+            it->next_check_ms = now + 1000;
+            pthread_mutex_unlock(&g_lock);
+            continue;
+        }
+        it->verifying = 0;
+        it->queued_in_smp = 0;
+        if ((v == V_NOT_YET || v == V_UNKNOWN) && !it->ok_evidence) {
+            it->state = IS_FAILED;
+            snprintf(it->error, sizeof it->error, "ShadowMountPlus does not show this as installed.");
+        } else {
+            it->state = IS_INSTALLED;
+            it->done = it->total;
+            it->confirmed = v == V_STRICT; // the exact title and version, seen by SMP
+            if (!del) it->cleanup = CL_OFF;
+            else if (v == V_STRICT && it->ok_evidence) it->cleanup = CL_PENDING, cleanup_now = 1;
+            else {
+                it->cleanup = CL_KEPT;
+                snprintf(it->kept_reason, sizeof it->kept_reason, "%s",
+                         v == V_STRICT ? "The queue did not report that it finished."
+                         : v == V_INSTALLED && why[0] ? why : "The installation could not be confirmed.");
+            }
+        }
+        g_revision++;
+        pthread_mutex_unlock(&g_lock);
+        roots_dirty(snap->root);
+        if (cleanup_now) clean_up(paths[k]);
+    }
+    free(snap);
+}
+
+// Looks at SMP and moves the installs along; also keeps what the title shows (queue, current job) fresh.
+static void track(void) {
+    int64_t now = now_ms();
+    pthread_mutex_lock(&g_lock);
+    int active = 0, folder_jobs = 0;
+    long long ids[4] = {0};
+    for (int i = 0; i < g_nitems; i++) {
+        item *it = &g_items[i];
+        active += item_busy(it) || it->verifying;
+        if (strcmp(it->source_type, "pkg") && it->state == IS_INSTALLING && it->smp_job && folder_jobs < 4) ids[folder_jobs++] = it->smp_job;
+    }
+    int asked = now - g_asked_ms < 15000;
+    int due = now - g_polled_ms >= (active ? 1000 : 3000);
+    caps_t caps = g_caps;
+    if (due && (active || asked)) g_polled_ms = now;
+    else due = 0;
+    pthread_mutex_unlock(&g_lock);
+    if (!due) return;
+    apply_streams();
+    if (!caps_usable(&caps)) {
+        pthread_mutex_lock(&g_lock);
+        g_queue.valid = 0;
+        g_cur.valid = 0;
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    curjob cur, others[4];
+    int ok = fetch_queue() && fetch_job(0, &cur);
+    if (!ok) {
+        pthread_mutex_lock(&g_lock);
+        if (++g_fails >= 10) { // it has stopped answering
+            for (int i = 0; i < g_nitems; i++)
+                if (item_busy(&g_items[i]) && !g_items[i].token[0]) {
+                    g_items[i].state = IS_FAILED;
+                    snprintf(g_items[i].error, sizeof g_items[i].error, "ShadowMountPlus stopped answering.");
+                    g_items[i].queued_in_smp = 0;
+                }
+            g_caps.checked_ms = 0;
+        }
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    int nothers = 0;
+    for (int k = 0; k < folder_jobs; k++) {
+        if (ids[k] == cur.job_id) continue;
+        if (fetch_job(ids[k], &others[nothers])) nothers++;
+    }
+    pthread_mutex_lock(&g_lock);
+    g_fails = 0;
+    g_cur = cur;
+    pthread_mutex_unlock(&g_lock);
+    apply_smp(others, nothers);
+}
+
+// A queue that waits with nothing running (the start was refused while another job ran): start it.
+static void restart_queue(void) {
+    pthread_mutex_lock(&g_lock);
+    int waiting = 0;
+    for (int i = 0; i < g_nitems; i++) waiting += g_items[i].queued_in_smp && g_items[i].state == IS_QUEUED && !g_items[i].smp_job;
+    int go = waiting && g_queue.valid && !g_queue.running && g_cur.valid && !g_cur.active && g_queue.n > 0;
+    pthread_mutex_unlock(&g_lock);
+    if (go) start_queue();
+}
+
+// ---------- the worker ----------
+
+// Which finished downloads there are, and listing the ones that are new or changed.
+static void update_roots(void) {
+    int n = 0, nn = 0;
+    dl_output *o = dl_outputs(&n);
+    root_t *nr = calloc(MAX_ROOTS, sizeof *nr);
+    int todo[MAX_ROOTS], ntodo = 0;
+    if (!nr) {
+        free(o);
+        return;
+    }
+    for (int i = 0; o && i < n; i++) {
+        root_t *r = NULL;
+        for (int k = 0; k < nn && !r; k++)
+            if (!strcmp(nr[k].path, o[i].root)) r = &nr[k];
+        if (!r) {
+            if (nn == MAX_ROOTS) continue;
+            r = &nr[nn++];
+            snprintf(r->path, sizeof r->path, "%s", o[i].root);
+            snprintf(r->folder, sizeof r->folder, "%s", o[i].folder);
+            r->root_is_file = o[i].root_is_file;
+            r->ready = 1;
+            r->first_job = o[i].id;
+        }
+        if (o[i].id < r->first_job) r->first_job = o[i].id;
+        if (!o[i].ready) {
+            r->ready = 0;
+            if (!r->busy[0]) snprintf(r->busy, sizeof r->busy, "%s", o[i].busy);
+        }
+    }
+    free(o);
+    caps_t caps;
+    caps_copy(&caps);
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < nn; i++)
+        for (int k = 0; k < g_nroots; k++)
+            if (!strcmp(nr[i].path, g_roots[k].path)) nr[i].mode = g_roots[k].mode, nr[i].dirty = g_roots[k].dirty;
+    memcpy(g_roots, nr, sizeof nr[0] * (size_t)nn);
+    g_nroots = nn;
+    // Items of downloads that went away or are being worked on again are dropped, unless an install uses them.
+    for (int i = g_nitems - 1; i >= 0; i--) {
+        item *it = &g_items[i];
+        int keep = 0;
+        for (int k = 0; k < nn; k++)
+            if (!strcmp(g_roots[k].path, it->root) && g_roots[k].ready) keep = 1;
+        if (!keep && !item_busy(it) && !it->verifying && it->cleanup != CL_DELETED) {
+            drop_item_locked(i);
+            g_revision++;
+        }
+    }
+    for (int i = 0; i < nn; i++) {
+        root_t *r = &g_roots[i];
+        if (r->ready && (!r->mode || r->dirty || (r->mode == 2 && caps_usable(&caps)) || (r->mode == 1 && !caps_usable(&caps)))) todo[ntodo++] = i;
+    }
+    pthread_mutex_unlock(&g_lock);
+    free(nr);
+    for (int i = 0; i < ntodo; i++) classify_root(todo[i]);
+}
+
+// With the setting on, PKGs that turned up in a finished download go into the install queue, bases first.
+static void auto_install_pass(void) {
+    int auto_on = 0;
+    dl_install_settings_get(&auto_on, NULL, NULL, 0);
+    caps_t caps;
+    caps_copy(&caps);
+    if (!auto_on || !caps_usable(&caps)) return;
+    char paths[32][1024];
+    int rank[32], n = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < g_nitems && n < 32; i++) {
+        item *it = &g_items[i];
+        int base;
+        if (it->auto_tried || it->state != IS_READY || strcmp(it->source_type, "pkg") || it->rel || base_status_locked(it, &base) == 2) continue;
+        it->auto_tried = 1;
+        snprintf(paths[n], 1024, "%s", it->path);
+        rank[n] = !strcmp(it->kind, "patch") ? 1 : !strcmp(it->kind, "dlc") ? 2 : 0;
+        n++;
+    }
+    pthread_mutex_unlock(&g_lock);
+    for (int a = 1; a < n; a++) // bases, then patches, then DLC
+        for (int b = a; b > 0 && rank[b] < rank[b - 1]; b--) {
+            char t[1024];
+            int tr = rank[b];
+            memcpy(t, paths[b], sizeof t), memcpy(paths[b], paths[b - 1], sizeof t), memcpy(paths[b - 1], t, sizeof t);
+            rank[b] = rank[b - 1], rank[b - 1] = tr;
+        }
+    for (int i = 0; i < n; i++) {
+        refusal r;
+        memset(&r, 0, sizeof r);
+        if (add_checked(paths[i], NULL, 0, 0, 1, &r) && strcmp(r.code, "in_progress")) item_set_failed(paths[i], r.error);
+        else plat_log("installs: %s added automatically", paths[i]);
+    }
+}
+
+static void *worker(void *arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&g_lock);
+        if (!g_nactions && !g_dests_want) {
+            struct timespec ts;
+            now_plus(&ts, 1000);
+            pthread_cond_timedwait(&g_cv, &g_lock, &ts);
+        }
+        pthread_mutex_unlock(&g_lock);
+        caps_refresh(0);
+        for (;;) {
+            action_t a;
+            pthread_mutex_lock(&g_lock);
+            if (!g_nactions) {
+                pthread_mutex_unlock(&g_lock);
+                break;
+            }
+            a = g_actions[0];
+            memmove(&g_actions[0], &g_actions[1], (size_t)(--g_nactions) * sizeof g_actions[0]);
+            pthread_mutex_unlock(&g_lock);
+            if (a.type == ACT_INSTALL) run_install(a.path);
+            else if (a.type == ACT_CANCEL) run_cancel(a.path);
+        }
+        update_roots();
+        auto_install_pass();
+        pthread_mutex_lock(&g_lock);
+        int want = g_dests_want;
+        pthread_mutex_unlock(&g_lock);
+        if (want) dests_refresh();
+        track();
+        process_verifications();
+        restart_queue();
+    }
+    return NULL;
+}
+
+void smp_init(void) {
+    pthread_mutex_lock(&g_lock);
+    if (!g_items) g_items = calloc(MAX_ITEMS, sizeof *g_items);
+    int start = g_items && !g_started;
+    if (start) g_started = 1;
+    pthread_mutex_unlock(&g_lock);
+    if (start && plat_start_thread(worker, NULL)) plat_log("installs: the worker did not start");
+}
+
+// ---------- art ----------
+
+static void send_json_error(int fd, int status, const char *msg) {
+    sbuf b;
+    sb_init(&b);
+    sb_puts(&b, "{\"ok\":false,\"error\":");
+    sb_json_str(&b, msg);
+    sb_puts(&b, "}");
+    http_send_json(fd, status, &b);
+    sb_free(&b);
+}
+
+static const char *image_type(const unsigned char *d, size_t n) {
+    if (n > 8 && !memcmp(d, "\x89PNG\r\n\x1a\n", 8)) return "image/png";
+    if (n > 3 && d[0] == 0xff && d[1] == 0xd8 && d[2] == 0xff) return "image/jpeg";
+    return NULL;
+}
+
+// GET /api/installs/icon?path=: the icon0 of a package or game folder, fetched from ShadowMountPlus.
+void smp_icon(http_req *r) {
+    char path[1100] = "", real[PATH_MAX], root[1800];
+    form_get(r->query, "path", path, sizeof path);
+    item *snap = malloc(sizeof *snap);
+    if (!snap) return;
+    pthread_mutex_lock(&g_lock);
+    item *it = find_item_locked(path);
+    int found = it != NULL;
+    if (found) *snap = *it;
+    pthread_mutex_unlock(&g_lock);
+    caps_t caps;
+    caps_copy(&caps);
+    refusal rf;
+    memset(&rf, 0, sizeof rf);
+    if (!found) send_json_error(r->fd, 404, "That is not something that can be installed.");
+    else if (locate(path, real, sizeof real, root, sizeof root, &rf)) send_json_error(r->fd, rf.http, rf.error);
+    else if (!caps.ok || !snap->has_icon || !snap->via_smp) send_json_error(r->fd, 404, "There is no icon for this.");
+    else {
+        char ep[1100], rev[200], q[3800];
+        url_encode(path, ep, sizeof ep);
+        url_encode(snap->icon_rev, rev, sizeof rev);
+        snprintf(q, sizeof q, "path=%s&v=%s%s", ep, rev, !strcmp(snap->source_type, "folder") ? "&source_type=folder" : "");
+        smp_resp resp;
+        smp_call("packages/icon", 1, q, ICON_CAP, &resp);
+        const char *type = resp.ok && resp.body.data ? image_type((const unsigned char *)resp.body.data, resp.body.len) : NULL;
+        if (type) http_send(r->fd, 200, type, resp.body.data, resp.body.len, NULL);
+        else send_json_error(r->fd, 404, "There is no icon for this.");
+        resp_free(&resp);
+    }
+    free(snap);
+}
+
+// GET /api/installs/art?path=&kind=pic0|pic1: the background picture of a game folder, read from its sce_sys folder.
+// Only .png is served; a .dds picture is not something the title can show.
+void smp_art(http_req *r) {
+    char path[1100] = "", kind[8] = "", real[PATH_MAX], root[1800];
+    form_get(r->query, "path", path, sizeof path);
+    form_get(r->query, "kind", kind, sizeof kind);
+    pthread_mutex_lock(&g_lock);
+    item *it = find_item_locked(path);
+    int is_folder = it && !strcmp(it->source_type, "folder");
+    pthread_mutex_unlock(&g_lock);
+    refusal rf;
+    memset(&rf, 0, sizeof rf);
+    if (strcmp(kind, "pic0") && strcmp(kind, "pic1")) { send_json_error(r->fd, 400, "kind must be pic0 or pic1"); return; }
+    if (!is_folder) { send_json_error(r->fd, 404, "That is not a game folder."); return; }
+    if (locate(path, real, sizeof real, root, sizeof root, &rf)) { send_json_error(r->fd, rf.http, rf.error); return; }
+    char file[PATH_MAX + 32], rfile[PATH_MAX];
+    snprintf(file, sizeof file, "%s/sce_sys/%s.png", real, kind);
+    if (!realpath(file, rfile) || !inside(real, rfile)) { send_json_error(r->fd, 404, "There is no picture."); return; }
+    int fd = open(rfile, O_RDONLY | O_NOFOLLOW);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > (off_t)ART_CAP) {
+        if (fd >= 0) close(fd);
+        { send_json_error(r->fd, 404, "There is no picture."); return; }
+    }
+    unsigned char *buf = malloc((size_t)st.st_size);
+    ssize_t got = buf ? read(fd, buf, (size_t)st.st_size) : -1;
+    close(fd);
+    if (got == st.st_size && image_type(buf, (size_t)got)) http_send(r->fd, 200, image_type(buf, (size_t)got), buf, (size_t)got, NULL);
+    else send_json_error(r->fd, 404, "There is no picture.");
+    free(buf);
+}
+
+#ifndef __PROSPERO__
+// Host tests: try to send a request to an endpoint (the allow-list must refuse the ones it does not list), and
+// try the remover on paths it must refuse. Never built for the console.
+int smp_selftest_call(const char *endpoint, int get) {
+    smp_resp r;
+    smp_call(endpoint, get, get ? "" : "{}", 4096, &r);
+    int http = r.http;
+    resp_free(&r);
+    return http;
+}
+
+int smp_selftest_remove(const char *folder, const char *root, const char *path, char *why, size_t wlen) {
+    return remove_download(folder, root, path, why, wlen);
+}
+#endif

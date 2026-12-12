@@ -83,6 +83,8 @@ static char g_folder[1024]; // where downloads go unless another folder is chose
 static int g_unpack = 1, g_delete = 1; // unpack zip and rar after downloading; then remove them
 static int g_auto_remove; // successful future completions only; off for existing installations
 static int g_date_order; // 0 day/month/year, 1 month/day/year
+static int g_auto_install, g_delete_after_install; // installing finished downloads (smp.c); both off by default
+static char g_install_dest[1024] = "/data/homebrew"; // the drive's homebrew folder chosen for folders and images
 static int g_posting; // the unpack-and-move thread is working
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
@@ -204,6 +206,8 @@ static void save_settings_locked(void) {
     if (!f) return;
     fprintf(f, "parallel=%d\nconnections=%d\nunpack=%d\ndelete=%d\nauto_remove_completed=%d\ndate_order=%d\nfolder=%s\n", g_parallel,
             g_connections, g_unpack, g_delete, g_auto_remove, g_date_order, g_folder);
+    fprintf(f, "auto_install=%d\ndelete_after_install=%d\ninstall_destination=%s\n", g_auto_install,
+            g_delete_after_install, g_install_dest);
     fclose(f);
 }
 
@@ -221,9 +225,15 @@ static void load_settings(void) {
         if (sscanf(line, "delete=%d", &v) == 1) g_delete = !!v;
         if (sscanf(line, "auto_remove_completed=%d", &v) == 1) g_auto_remove = !!v;
         if (sscanf(line, "date_order=%d", &v) == 1 && (v == 0 || v == 1)) g_date_order = v;
+        if (sscanf(line, "auto_install=%d", &v) == 1) g_auto_install = !!v;
+        if (sscanf(line, "delete_after_install=%d", &v) == 1) g_delete_after_install = !!v;
         if (!strncmp(line, "folder=", 7)) {
             line[strcspn(line, "\r\n")] = 0;
             if (plat_path_allowed(line + 7)) snprintf(g_folder, sizeof g_folder, "%s", line + 7);
+        }
+        if (!strncmp(line, "install_destination=", 20)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (plat_path_allowed(line + 20)) snprintf(g_install_dest, sizeof g_install_dest, "%s", line + 20);
         }
     }
     fclose(f);
@@ -2675,13 +2685,76 @@ void dl_settings(const char *folder, int unpack, int delete_after, int parallel,
     pthread_mutex_unlock(&g_lock);
 }
 
+// The installing settings (smp.c): -1 or NULL leaves one as it is.
+void dl_install_settings(int auto_install, int delete_after_install, const char *destination) {
+    pthread_mutex_lock(&g_lock);
+    if (auto_install >= 0) g_auto_install = !!auto_install;
+    if (delete_after_install >= 0) g_delete_after_install = !!delete_after_install;
+    if (destination && destination[0] && plat_path_allowed(destination)) {
+        snprintf(g_install_dest, sizeof g_install_dest, "%s", destination);
+        for (size_t n = strlen(g_install_dest); n > 1 && g_install_dest[n - 1] == '/';) g_install_dest[--n] = 0;
+    }
+    save_settings_locked();
+    pthread_mutex_unlock(&g_lock);
+}
+
+void dl_install_settings_get(int *auto_install, int *delete_after_install, char *destination, size_t len) {
+    pthread_mutex_lock(&g_lock);
+    if (auto_install) *auto_install = g_auto_install;
+    if (delete_after_install) *delete_after_install = g_delete_after_install;
+    if (destination && len) snprintf(destination, len, "%s", g_install_dest);
+    pthread_mutex_unlock(&g_lock);
+}
+
+// Where a job's files are, for finding what can be installed (smp.c). The output of a job in a sub-folder is that
+// sub-folder (the files of an unpacked archive land there, and other jobs of the same download share it); the output
+// of a job without one is its own file. Nothing else is ever claimed: an archive unpacked straight into the
+// download folder cannot be told apart from the other things there.
+dl_output *dl_outputs(int *count) {
+    pthread_mutex_lock(&g_lock);
+    dl_output *out = calloc(g_njobs ? (size_t)g_njobs : 1, sizeof *out);
+    int n = 0;
+    for (int i = 0; out && i < g_njobs; i++) {
+        job *j = g_jobs[i];
+        if (!j->name[0] || !j->path[0]) continue;
+        dl_output *o = &out[n++];
+        o->id = j->id;
+        snprintf(o->folder, sizeof o->folder, "%s", j->folder);
+        snprintf(o->path, sizeof o->path, "%s", j->path);
+        if (j->subdir[0]) dir_of(j, o->root, sizeof o->root);
+        else snprintf(o->root, sizeof o->root, "%s", j->path);
+        o->root_is_file = !j->subdir[0];
+        char key[600];
+        o->is_archive = arc_kind(j->name, key, sizeof key);
+        o->ready = j->state == J_DONE && j->complete && !j->waiting_parts && !j->owners;
+        const char *why = "";
+        switch (j->state) {
+        case J_QUEUED: case J_STARTING: case J_RUNNING: why = "It is still downloading."; break;
+        case J_UNPACKING: why = "It is still being unpacked."; break;
+        case J_MOVING: why = "It is still being moved."; break;
+        case J_PAUSED: why = "The download is paused."; break;
+        case J_FAILED: why = "The download did not finish."; break;
+        case J_CANCELLED: why = "The download was cancelled."; break;
+        default: if (!o->ready) why = "The download is not finished yet."; break;
+        }
+        if (!o->ready) snprintf(o->busy, sizeof o->busy, "%s", why);
+    }
+    pthread_mutex_unlock(&g_lock);
+    *count = n;
+    return out;
+}
+
 void dl_settings_json(sbuf *o) {
     pthread_mutex_lock(&g_lock);
     sb_puts(o, "{\"ok\":true,\"folder\":");
     sb_json_str(o, g_folder);
     long long left = space_left_locked(g_folder, NULL, 1);
-    sb_printf(o, ",\"free\":%lld,\"unpack\":%s,\"delete_archives\":%s,\"auto_remove_completed\":%s,\"parallel\":%d,\"connections\":%d,\"date_order\":%d}", left,
+    sb_printf(o, ",\"free\":%lld,\"unpack\":%s,\"delete_archives\":%s,\"auto_remove_completed\":%s,\"parallel\":%d,\"connections\":%d,\"date_order\":%d", left,
               g_unpack ? "true" : "false", g_delete ? "true" : "false", g_auto_remove ? "true" : "false", g_parallel, g_connections, g_date_order);
+    sb_printf(o, ",\"auto_install\":%s,\"delete_after_install\":%s,\"install_destination\":", g_auto_install ? "true" : "false",
+              g_delete_after_install ? "true" : "false");
+    sb_json_str(o, g_install_dest);
+    sb_puts(o, "}");
     pthread_mutex_unlock(&g_lock);
 }
 

@@ -140,6 +140,176 @@ service POSTs `{"reset_attempts":true}` to ShadowMountPlus (`127.0.0.1:10101/api
 title (`sceSystemServiceLaunchApp`, PS5 only). Host builds read `DEBRID_HOMEBREW_DIR` (never on the console), plus
 `DEBRID_SMP_PORT`, `DEBRID_TITLE_WAIT_MS` and `DEBRID_TEST_TITLE_FAIL_*` files that make a step fail, for the tests.
 
+## Installing finished downloads (ShadowMountPlus)
+
+When a download finishes (and is unpacked), the service looks at what it holds and lists what can be installed
+(`src/smp.c`): `.pkg` files (base, patch, DLC), game folders (`eboot.bin` and `sce_sys/param.json`) and images
+(`.exfat`, `.ffpkg`). With ShadowMountPlus (SMP) running it asks SMP what each is (title, kind, version, installed or
+not); without it the `.pkg` files are found by their extension only. Only the output of a *finished* job is ever
+listed or installed: a download that is still downloading, unpacking or moving is refused with the reason.
+
+**The SMP client.** One function builds every request and only the endpoints in a fixed table are sent: `version`,
+`packages`, `packages/icon` (GET), `packages/install`, `packages/queue`, `sources/install`, `games/storage/status`,
+`games/storage/cancel`, `scan`, `manual/add`, `storage`, `files/mkdir` and `games/info`. Anything else (every
+uninstall, delete, eject, move or copy endpoint, a path with `..`, a different case) is refused and logged, and never
+leaves the process. Requests go to `127.0.0.1:10101` (`DEBRID_SMP_PORT` on the host), one per connection, as JSON
+of at most 4096 bytes, with a 1 s connect and a 10 s total time limit. `version` and its capabilities (`pkg_install`,
+`install_game_source`) are cached 30 s (5 s after a failure). All SMP work runs on one worker thread, never on an HTTP
+thread: `GET /api/installs` answers from what the worker last saw, and the worker polls SMP every second while an
+install runs or the title asks (every 3 s), and only then.
+
+**Paths from the client.** `installs/add`, `installs/icon` and `installs/art` take a path only when its real path
+(`realpath`, so links and `..` are resolved first) is inside the output of a finished download job under the
+download folder. `403 not_a_download` otherwise, `409 busy` while the job is not finished, `404 missing`.
+
+### Routes
+
+All routes answer JSON. `POST` needs `X-Debrid-Manager` and a form body (`application/x-www-form-urlencoded`), like
+the other routes.
+
+`GET /api/installs` (cached state, never waits for SMP):
+
+```
+{"ok":true,"revision":12,
+ "smp":{"available":true,"version":"1.7","pkg_install":true,"install_game_source":true,"error":"","message":""},
+ "settings":{"auto_install":false,"delete_after_install":false,"install_destination":"/data/homebrew"},
+ "items":[ <item>, ... ],
+ "installing":1,
+ "queue":{"running":true,"completed":0,"total":2,"entries":[{"path":"...","title_id":"PPSA11111","title_name":"...",
+          "kind":"base","version":"01.000.000","size":100000,"has_icon":true,"icon_revision":"r7"}]},
+ "current":{"job_id":3,"state":"installing","operation":"pkg_install","active":true,"cancellable":true,
+            "title_id":"PPSA11111","title_name":"...","package_kind":"base","source_type":"pkg","source":"...",
+            "destination":"","total_bytes":100000,"processed_bytes":40000,"progress_percent":40,"speed":0,
+            "elapsed_ms":900,"result_status":0,"error":""}}
+```
+
+`queue` and `current` are `null` until the worker has asked SMP (the first request starts that; the title asks again a
+second later), when SMP is not there, and when it cannot install packages. `smp.available` is true when SMP answers; `pkg_install` and `install_game_source` say what this version can do, and
+`smp.message` is a sentence for the title when something is missing (empty when all is well).
+
+An **install item** (`items[]`):
+
+```
+{"path":"/data/debrid-manager/downloads/Game/Game.pkg","name":"Game.pkg","job_id":4,"source_type":"pkg",
+ "title_id":"PPSA11111","title_name":"Game","content_id":"","kind":"base","version":"01.000.000","size":100000,
+ "has_icon":true,"icon_revision":"r7","classified_by":"shadowmountplus",
+ "state":"ready","error":"","note":"","progress":{"done":0,"total":100000},"destination":"",
+ "installed":false,"already_installed":false,"newer_installed":false,"installed_version":"",
+ "base_missing":false,"base_path":"","warning":"","can_install":true,"via":"shadowmountplus",
+ "cleanup":"off","deleted_after_install":false,"confirmed":false,"kept_reason":""}
+```
+
+- `source_type` is `pkg`, `folder` or `image`; `kind` is `base`, `patch`, `dlc` or `unknown`; `classified_by` is
+  `shadowmountplus` or `extension`. `size` is the installed size SMP reports (a folder: measured by the service).
+- `state`: `ready`, `starting`, `queued`, `installing`, `installed`, `failed`. `error` is a plain sentence once it
+  is `failed` (the files are kept, and **Retry** is `installs/add` again). `note` is a short remark (for instance
+  `Cancelled.`). A cancelled install goes back to `ready`.
+- `already_installed` / `newer_installed` / `installed_version`: the same or a newer version is installed. The
+  title marks it; installing it again needs `confirm=1` (see the guards).
+- `base_missing`, `base_path`, `warning`: a patch or DLC whose base game is not installed; `base_path` is the base
+  package in a finished download, when there is one.
+- `via`: `shadowmountplus` or `shsrv` (a `.pkg` without SMP's `pkg_install`).
+- `cleanup`: `off` (the setting is off), `pending`, `deleted`, `kept`. `deleted_after_install` is true when the
+  item's own files were removed after a positive check; `kept_reason` says why they were kept, in plain words. 
+  `confirmed` is true only when SMP shows exactly this title and version as installed.
+
+`POST /api/installs/add` with `path=` (and `destination=`, `confirm=1`, `base_first=1` when they apply) answers
+`{"ok":true,"state":"starting","path":"...","via":"shadowmountplus"}` and does the work on the worker (a PKG goes to
+SMP's install queue and the queue is started when it is idle; a game folder or image goes to `sources/install` with
+the drive's `homebrew` folder, made first through `files/mkdir` when it is missing). It is refused, with the HTTP
+status and `{"ok":false,"error":"<sentence>","code":"...","needs_confirmation":false,"offer_base_first":false,
+"base_path":""}`, by these guards:
+
+| code | HTTP | message |
+|---|---|---|
+| `no_path` | 400 | Choose what to install. |
+| `not_a_download` | 403 | That is not part of a finished download. |
+| `busy` | 409 | This download is not ready to install. It is still downloading. (or "...still being unpacked.", "...still being moved.", "The download is paused.", "The download did not finish.") |
+| `missing` | 404 | That file is no longer there. |
+| `removed` | 409 | This was installed and its files were removed. |
+| `in_progress` | 409 | This is already being installed. |
+| `needs_smp` | 409 | Installing game folders and images needs ShadowMountPlus. (When it runs but is too old for this, it adds "The version that runs cannot do it: update it.") |
+| `already_installed` | 409 | Already installed. (`needs_confirmation`: send `confirm=1` to install it again) |
+| `older` | 409 | A newer version 01.010.000 is already installed. Installing this older one needs your confirmation. (`needs_confirmation`) |
+| `base_missing` | 409 | The base game is not installed. (`offer_base_first` and `base_path` when a finished download has the base: send `base_first=1` to add the base first, then this) |
+| `space` | 507 | There is not enough room on the console (or "on USB drive 1") to install this. It needs about 3.0 GB and 2.1 GB is free. |
+| `destination` | 400 | Choose one of the listed drives. |
+| `no_drives` | 400 | The drives could not be listed. Try again in a moment. |
+
+Room needed is the installed size plus 5 % plus 1 GiB, on the destination drive for a folder or image, and on the
+console's `/user` for a PKG. A refused request never reaches SMP; the worker checks again with fresh numbers.
+Auto-install skips what is installed already (same or newer) and what lacks its base.
+
+`POST /api/installs/cancel` with `path=` (or no path: everything) answers `{"ok":true}`; it removes the item from SMP's
+queue or cancels the running copy job (`games/storage/cancel`), and a PKG install running through shsrv is stopped.
+`404` with an error for a path that is not an item. `POST /api/installs/rescan` lists the downloads again (their installed state changes
+while the title is away) and answers `{"ok":true}`.
+
+`GET /api/installs/destinations`:
+
+```
+{"ok":true,"available":true,"selected":"/data/homebrew",
+ "destinations":[{"id":"/data","label":"Internal storage","path":"/data/homebrew","exists":true,
+                  "free":442381631488,"total":825000000000,"read_only":false},
+                 {"id":"/mnt/usb0","label":"USB drive 1","path":"/mnt/usb0/homebrew","exists":false,
+                  "free":1992294400000,"total":2000000000000,"read_only":false}]}
+```
+
+From SMP's `storage`: the drives with a `homebrew` folder and the writable drives without one (made when something is
+installed there first). The internal storage is always listed. `selected` is the saved `install_destination`. A
+destination that is not in the list is refused. The destination used is saved.
+
+`GET /api/installs/icon?path=` is SMP's `packages/icon` for that package or game folder (at most 4 MiB, `image/png` or
+`image/jpeg`); `404` without an icon. `GET /api/installs/art?path=<game folder>&kind=pic0|pic1` is the folder's
+`sce_sys/pic0.png` or `pic1.png` (at most 16 MiB, opened without following links); a `.dds` only is a `404`, a kind
+that is not `pic0` or `pic1` is `400`.
+
+### Settings
+
+`POST /api/settings` takes these form fields too, and `GET /api/settings` reports them (they are kept in
+`settings.txt`):
+
+- `auto_install=0|1` (default 0): when a download is classified, its installable `.pkg` files go to SMP's queue by
+  themselves, base first, then patches, then DLC, also when the title is closed. Only what finished while it was on
+  (so turning it on never installs old downloads); what is installed already, or lacks its base, is skipped; game
+  folders and images are never copied by themselves.
+- `delete_after_install=0|1` (default 0): see below.
+- `install_destination=<path>` (default `/data/homebrew`; 403 unless it is under `/data` or a USB drive).
+
+### Delete after a successful installation
+
+With `delete_after_install` on, the item's own files are removed only after a positive check, never on doubt:
+
+- PKG through SMP: the queue ran it without an error and a fresh `games/info` agrees (retried for 30 s). Base: it is
+  installed with the package's version. Patch: `patch.installed` and `patch.version` equal to the package's. DLC: the
+  package's `content_id` is in `dlc`.
+- Folder or image through `sources/install`: the job finished without an error, the copy has `eboot.bin` and
+  `sce_sys/param.json` with the same `titleId` and `contentVersion` as the source, and `games/info` lists the title
+  with the copy as its path. (An image has no title to ask for, so it is never removed; a PS4 folder with only
+  `param.sfo` is not checked either.)
+- Kept, with `kept_reason`: a game SMP runs from the downloaded files (an in-place `manual/add` source), a different
+  version, a failed install, an install that SMP does not show, and everything installed through shsrv.
+
+What is removed is that one `.pkg`, folder or image, plus the job's archives when every item of the job is installed
+and removed. The one remover (`remove_download`) uses `lstat`, never follows a link, does not cross devices, and refuses
+a path that is not inside the job's output, an output that is not inside the download folder, the download folder
+itself, and anything another queued or running install still uses.
+
+### Without ShadowMountPlus's `pkg_install`
+
+A `.pkg` goes through the existing shsrv path (`pkg_install` to port 2323; the PS5's installer reads the local file
+from `/stream/<token>/<name>`), the same as Stream Install but from the disk. Game folders and images answer "Installing
+game folders and images needs ShadowMountPlus".
+
+That path never learns whether the install worked: the monitor only sees that the console read the whole package. Nothing
+reliable on the console confirms it either (ShadowMountPlus itself asks `sceAppInstUtil` and `app.db`, and notes
+that the patch install history can be empty for an installed patch; the installed state lives in `/user/app`, `/user/patch`
+and `/user/addcont`, none of which says a version or a DLC id; and `sceAppInstUtil` install calls are refused to this
+payload). So the files are kept: `cleanup` is `kept` with "The installation could not be confirmed.".
+
+Host tests read `DEBRID_SMP_PORT`, `DEBRID_TEST_DATA`/`DEBRID_TEST_MNT` (stand-ins for `/data` and `/mnt`),
+`DEBRID_TEST_VERIFY_MS` and `DEBRID_TEST_DESTS_TTL_MS` (never on the console).
+
 ## Security notes
 
 - The service listens on `127.0.0.1` only (`DEBRID_LISTEN_ANY=1` opens it to the network, for debugging the host
@@ -184,7 +354,9 @@ download finishing, a download that waited to retry asking for a new link), a ne
 lists and paging, the folder browser, single and multi-connection downloads, resume after pause and after a
 restart, readable errors, partial files kept when a server misbehaves, in-order USB writes, the log (no secrets in
 it), cancel and checksums, and title updates (a swap, refused packages, a checksum mismatch, rollback, waiting for the
-title to close, repair after a crash).
+title to close, repair after a crash), and installing downloads through a stand-in for ShadowMountPlus
+(`tests/mock_smp.py`: classification, the queue, folders and images, guards, delete after install, auto-install, the
+allow-list and the fallback through shsrv).
 
 The device code sign-ins and the rest mode handling were verified against that mock and on the PC build. The
 download speeds above were measured on a console.
@@ -193,7 +365,7 @@ download speeds above were measured on a console.
 src/main.c       start-up: one copy at a time, stopping an older server
 src/httpd.c      small HTTP/1.1 server (a thread per connection); reopens its socket after rest mode; stop signals
 src/api.c        JSON API: status, signin, logout, list, rd/*, pm/*, dirs, mkdir, download, jobs/*, settings,
-                 sha256, speedtest, title/update, quit
+                 sha256, speedtest, title/update, installs/*, quit
 src/signin.c     signing in with a device code: asking each service, polling, storing the key
 src/net.c        providers, key storage, HTTPS client (libcurl), socket tuning
 src/torbox.c     TorBox client and its part of the sign-in
@@ -205,6 +377,7 @@ src/writer.c     disk writer thread
 src/platform.c   PS5 payload / PC differences (paths, notifications, the console's address)
 src/update.c     update check (and the title package's release data)
 src/titleupdate.c  installs a new title (PPSA97630.zip) by renaming folders while the title is closed
+src/smp.c        installing finished downloads through ShadowMountPlus: classification, queue, drives, guards, clean-up
 web/             the page: plain HTML, CSS and JavaScript, no external resources; qrcodegen.js draws the QR code
 src/extract.c    unpacks downloaded archives (zip: the SDK's libarchive, or src/aeszip.c for AES; rar: src/rar.cpp with UnRAR)
 third_party/unrar  UnRAR source from RARLAB, unmodified; its licence is third_party/unrar/license.txt
@@ -218,7 +391,9 @@ APIs used:
 - Premiumize: `POST /token` (sign-in); `/api/account/info`, `/api/folder/list`, `/api/item/details`,
   `/api/transfer/list`, `/api/transfer/directdl`.
 - GitHub: the latest release of this repository (update check) and its assets `PPSA97630.zip` (+ `.sha256`).
-- ShadowMountPlus: `POST /api/v1/scan` with `{"reset_attempts":true}` after a title update (best effort).
+- ShadowMountPlus: `POST /api/v1/scan` with `{"reset_attempts":true}` after a title update (best effort); for installing:
+  `version`, `packages`, `packages/icon`, `packages/queue`, `packages/install`, `sources/install`, `games/info`,
+  `games/storage/status`, `games/storage/cancel`, `storage`, `files/mkdir` (see the section above).
 
 ## Credits and license
 

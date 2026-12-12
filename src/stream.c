@@ -17,6 +17,7 @@
 #include <strings.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/time.h>
 #include <time.h>
@@ -236,30 +237,45 @@ static int64_t remote_size(const char *url, char *err, size_t errlen) {
     return s.total;
 }
 
-int stream_create(const char *kind, const char *link, const char *name_hint, sbuf *out, char *token_out, char *err,
-                  size_t errlen) {
-    if (strcmp(kind, "rd") && strcmp(kind, "pm") && strcmp(kind, "pmfile") && strcmp(kind, "url") && !is_tb_kind(kind)) {
-        snprintf(err, errlen, "kind must be rd, pm, pmfile, url, torrents, webdl or usenet");
-        return -1;
-    }
-    if (!is_tb_kind(kind) && strcmp(kind, "pmfile") && strncmp(link, "http://", 7) && strncmp(link, "https://", 8)) {
-        snprintf(err, errlen, "the link must start with http:// or https://");
-        return -1;
-    }
-    char *direct = malloc(4096), name[256] = "";
-    if (!direct) return -1;
-    if (resolve(kind, link, direct, 4096, name, sizeof name, err, errlen)) {
-        free(direct);
-        return -1;
-    }
-    int64_t size = remote_size(direct, err, errlen);
-    if (size < 0) {
-        memset(direct, 0, 4096);
-        free(direct);
-        return -1;
+// local: kind "file", link is the path of a file on this console (made by the service itself for a download it
+// installs, never from a request) and nothing is fetched from anywhere.
+static int create_impl(const char *kind, const char *link, const char *name_hint, sbuf *out, char *token_out, char *err,
+                       size_t errlen, int local) {
+    char *direct = NULL, name[256] = "";
+    int64_t size = -1;
+    if (local) {
+        struct stat st;
+        if (stat(link, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+            snprintf(err, errlen, "the package file is missing or empty");
+            return -1;
+        }
+        size = st.st_size;
+    } else {
+        if (strcmp(kind, "rd") && strcmp(kind, "pm") && strcmp(kind, "pmfile") && strcmp(kind, "url") &&
+            !is_tb_kind(kind)) {
+            snprintf(err, errlen, "kind must be rd, pm, pmfile, url, torrents, webdl or usenet");
+            return -1;
+        }
+        if (!is_tb_kind(kind) && strcmp(kind, "pmfile") && strncmp(link, "http://", 7) &&
+            strncmp(link, "https://", 8)) {
+            snprintf(err, errlen, "the link must start with http:// or https://");
+            return -1;
+        }
+        direct = malloc(4096);
+        if (!direct) return -1;
+        if (resolve(kind, link, direct, 4096, name, sizeof name, err, errlen)) {
+            free(direct);
+            return -1;
+        }
+        size = remote_size(direct, err, errlen);
+        if (size < 0) {
+            memset(direct, 0, 4096);
+            free(direct);
+            return -1;
+        }
     }
     if (name_hint && name_hint[0]) snprintf(name, sizeof name, "%s", name_hint);
-    if (!name[0] && !is_tb_kind(kind)) { // the last path part of the link
+    if (!name[0] && !local && !is_tb_kind(kind)) { // the last path part of the link
         const char *q = strstr(link, "://");
         const char *path = q ? strchr(q + 3, '/') : NULL;
         if (path) {
@@ -288,8 +304,7 @@ int stream_create(const char *kind, const char *link, const char *name_hint, sbu
     }
     if (!slot) {
         pthread_mutex_unlock(&g_lock);
-        memset(direct, 0, 4096);
-        free(direct);
+        if (direct) memset(direct, 0, 4096), free(direct);
         snprintf(err, errlen, "too many streams in use");
         return -1;
     }
@@ -318,6 +333,11 @@ int stream_create(const char *kind, const char *link, const char *name_hint, sbu
     sb_printf(out, ",\"url\":\"http://127.0.0.1:%d/stream/%s/%s\"}", port, token, ename);
     plat_log("stream %.8s: %s, %lld bytes", token, name, (long long)size);
     return 0;
+}
+
+int stream_create(const char *kind, const char *link, const char *name_hint, sbuf *out, char *token_out, char *err,
+                  size_t errlen) {
+    return create_impl(kind, link, name_hint, out, token_out, err, errlen, 0);
 }
 
 // ---------- serving: each installer request is fetched as parallel 2 MiB parts over shared connections ----------
@@ -844,6 +864,42 @@ static int64_t serve_window(int fd, stream_t *s, const char *tok, int64_t a, int
     return sent;
 }
 
+// Sends bytes a..b of a package file on this console to the installer. Sets *why when it stops short.
+static int64_t serve_local(int fd, stream_t *s, const char *tok, const char *path, int64_t a, int64_t b,
+                           const char **why) {
+    int f = open(path, O_RDONLY | O_NOFOLLOW);
+    if (f < 0) {
+        *why = "file missing";
+        return 0;
+    }
+    char *buf = malloc(1 << 20);
+    int64_t sent = 0;
+    while (buf && a + sent <= b) {
+        size_t want = (size_t)(b - a - sent + 1 < (1 << 20) ? b - a - sent + 1 : (1 << 20));
+        ssize_t n = pread(f, buf, want, (off_t)(a + sent));
+        if (n <= 0) {
+            *why = "file ended early";
+            break;
+        }
+        if (http_send_raw(fd, buf, (size_t)n)) {
+            *why = "installer closed the connection";
+            break;
+        }
+        sent += n;
+        pthread_mutex_lock(&g_lock);
+        if (!strcmp(s->token, tok)) s->served += n, s->last_ms = plat_now_ms();
+        int stopping = !strcmp(s->token, tok) && s->stopping;
+        pthread_mutex_unlock(&g_lock);
+        if (stopping) {
+            *why = "stopped";
+            break;
+        }
+    }
+    free(buf);
+    close(f);
+    return sent;
+}
+
 void stream_handle(http_req *r) {
     const char *p = r->path + 8;
     if (strcspn(p, "/") != 32) {
@@ -885,7 +941,7 @@ void stream_handle(http_req *r) {
     snprintf(kind, sizeof kind, "%s", s->kind);
     char *link = strdup(s->link), *direct = s->direct ? strdup(s->direct) : NULL;
     pthread_mutex_unlock(&g_lock);
-    if (!direct) { // restored after a restart: get a direct link first
+    if (!direct && strcmp(kind, "file")) { // restored after a restart: get a direct link first
         refresh_link(tok, reqno, kind, link, &direct);
         if (!direct && !strcmp(kind, "url")) direct = strdup(link);
         if (direct && !strcmp(kind, "url")) {
@@ -949,7 +1005,10 @@ void stream_handle(http_req *r) {
     if (strcmp(r->method, "HEAD")) {
         int64_t next = a;
         int gone = 0;
-        if (b - a + 1 >= (1 << 20)) sent = serve_window(r->fd, s, tok, a, b, &next, &gone); // large reads
+        if (!strcmp(kind, "file")) {
+            sent = serve_local(r->fd, s, tok, link, a, b, &why);
+            next = b + 1;
+        } else if (b - a + 1 >= (1 << 20)) sent = serve_window(r->fd, s, tok, a, b, &next, &gone); // large reads
         pthread_mutex_lock(&g_lock);
         int stopping = s->stopping;
         pthread_mutex_unlock(&g_lock);
@@ -1135,11 +1194,12 @@ static void *monitor_thread(void *arg) {
 
 static void start_monitor(void) { plat_start_thread(monitor_thread, NULL); }
 
-int stream_install(const char *kind, const char *link, const char *name, sbuf *out, char *err, size_t errlen) {
+static int install_impl(const char *kind, const char *link, const char *name, sbuf *out, char *err, size_t errlen,
+                        int local, char *token_out) {
     sbuf tmp;
     sb_init(&tmp);
     char token[33] = "";
-    int rc = stream_create(kind, link, name, &tmp, token, err, errlen);
+    int rc = create_impl(kind, link, name, &tmp, token, err, errlen, local);
     sb_free(&tmp);
     if (rc) return -1;
     pthread_mutex_lock(&g_lock);
@@ -1200,8 +1260,35 @@ int stream_install(const char *kind, const char *link, const char *name, sbuf *o
     save_streams_locked();
     pthread_mutex_unlock(&g_lock);
     plat_log("install %.8s: started by shsrv%s%s", token, cid[0] ? ", content id " : "", cid);
-    sb_printf(out, "{\"ok\":true,\"token\":\"%s\"}", token);
+    if (token_out) snprintf(token_out, 33, "%s", token);
+    if (out) sb_printf(out, "{\"ok\":true,\"token\":\"%s\"}", token);
     return 0;
+}
+
+int stream_install(const char *kind, const char *link, const char *name, sbuf *out, char *err, size_t errlen) {
+    return install_impl(kind, link, name, out, err, errlen, 0, NULL);
+}
+
+// Installs a package file that is on this console (a finished download) through shsrv, the way a stream is: the PS5
+// pulls it from this server. token_out (33) gets the stream's token.
+int stream_install_file(const char *path, const char *name, char *token_out, char *err, size_t errlen) {
+    return install_impl("file", path, name, NULL, err, errlen, 1, token_out);
+}
+
+// How an install is going: ins is 0 none, 1 starting, 2 installing, 3 delivered, 4 failed, 5 stopped. 0 when the token
+// is known, -1 when it is not (the stream was removed).
+int stream_state(const char *token, int *ins, long long *done, long long *total, char *err, size_t errlen) {
+    int rc = -1;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < MAX_STREAMS; i++) {
+        stream_t *s = &g_streams[i];
+        if (!s->token[0] || strcmp(s->token, token)) continue;
+        *ins = s->ins, *done = s->served, *total = s->size;
+        snprintf(err, errlen, "%s", s->ins_err);
+        rc = 0;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return rc;
 }
 
 static void clear_slot_locked(stream_t *s) {

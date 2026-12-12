@@ -161,6 +161,7 @@ int debrid_main(void) {
     }
     stream_init();
     dl_init(3);
+    smp_init();
     plat_notify(APP_NAME ": running");
     httpd_run(lfd);
     dl_shutdown();
