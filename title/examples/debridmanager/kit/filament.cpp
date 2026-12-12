@@ -2,14 +2,14 @@
 //
 // How the filament is made (all with DrawList shapes; the kit's soft "shadow" shape and gradient rectangles are
 // enough, so there is no shader of our own):
-//   track     a dark graphite groove, 8 px, with a faint rim.
-//   bloom     two soft "shadow" shapes the length of the filled part, one wide and faint (14 px of falloff), one
-//             tight and brighter (6 px): together they read as light spilling out of the wire.
-//   filament  a 4 px rounded gradient from deep amber at the start to hot amber at the head, with a 1.6 px
+//   track     a dark graphite groove, 12 px, with a clear rim so a short progress still shows the full length.
+//   bloom     two soft "shadow" shapes the length of the filled part, one wide and faint (18 px of falloff, three
+//             times the wire), one tight and brighter (7 px): together they read as light spilling out of the wire.
+//   filament  a 6 px rounded gradient from deep amber at the start to hot amber at the head, with a 2.4 px
 //             white-hot core that brightens toward the head.
-//   head      a small soft glow, a hot dot and a white centre at the progress point.
-//   shimmer   short bright pulses (a gradient up, a gradient down, and a glow) spaced 240 px apart, clipped to the
-//             filled part. All pulses move with one phase the caller advances at dl::shimmer_speed(speed), so the
+//   head      a wide soft glow, a hot dot and a white centre at the progress point.
+//   shimmer   bright bands (a gradient up, a gradient down, a white-hot core and a glow) about 100 to 200 px long,
+//             spaced 240 px apart, clipped to the filled part. All pulses move with one phase the caller advances at dl::shimmer_speed(speed), so the
 //             shimmer is faster when the transfer is. With no rate (paused, Reduce motion) none are drawn.
 // The other looks reuse the parts: waiting is dashes with one slow pulse, paused a dull wire with no light, failed
 // a danger-coloured wire with a break, done a green wire that settles to a solid line, unpacking with no size a
@@ -32,8 +32,8 @@ using hui::gfx::Rect;
 namespace {
 
 constexpr float kPi = 3.14159265f;
-constexpr float kTrackH = 8.0f;
-constexpr float kWire = 4.0f;
+constexpr float kTrackH = 12.0f;
+constexpr float kWire = 6.0f;
 constexpr float kPulseSpacing = 240.0f;
 
 float smooth01(float t) {
@@ -50,21 +50,26 @@ Palette amber_palette() {
 	return {Color::rgb(0xb27a2e), k.accent, Color::rgb(0xffdf9e), Color::rgb(0xfff6e2)};
 }
 
-// One pulse of the shimmer on a bar: a bright gradient up to the centre and down again, with a small glow
+// One pulse of the shimmer on a bar: a bright band that rises to the centre and falls again, with a white-hot core
+// and a glow, taller than the wire so it reads from across the room
 void pulse(DrawList &l, float c, float cy, float half, float alpha, const Palette &p, float dim) {
 	if (alpha <= 0.01f)
 		return;
 	const Color clear = dimmed(p.white, dim).with_alpha(0.0f);
 	const Color peak = dimmed(p.white, dim).with_alpha(alpha);
-	l.gradient_rect_h({c - half, cy - 2.2f, half, 4.4f}, 0.0f, clear, peak);
-	l.gradient_rect_h({c, cy - 2.2f, half, 4.4f}, 0.0f, peak, clear);
-	l.shadow({c - 7.0f, cy - 2.0f, 14.0f, 4.0f}, 2.0f, 9.0f, dimmed(p.hot, dim).with_alpha(0.34f * alpha));
+	const float h = kWire + 2.0f;
+	l.shadow({c - half * 0.35f, cy - kWire / 2.0f, half * 0.7f, kWire}, 3.0f, 16.0f, dimmed(p.hot, dim).with_alpha(0.55f * alpha));
+	l.gradient_rect_h({c - half, cy - h / 2.0f, half, h}, 0.0f, clear, peak);
+	l.gradient_rect_h({c, cy - h / 2.0f, half, h}, 0.0f, peak, clear);
+	const Color core = dimmed(Color::rgb(0xffffff), dim);
+	l.gradient_rect_h({c - half * 0.55f, cy - 1.4f, half * 0.55f, 2.8f}, 0.0f, core.with_alpha(0.0f), core.with_alpha(alpha));
+	l.gradient_rect_h({c, cy - 1.4f, half * 0.55f, 2.8f}, 0.0f, core.with_alpha(alpha), core.with_alpha(0.0f));
 }
 
 void draw_track(DrawList &l, float x, float cy, float w, float dim) {
 	const Tokens &k = tokens();
 	const Rect r{x, cy - kTrackH / 2.0f, w, kTrackH};
-	l.bordered_rect(r, kTrackH / 2.0f, dimmed(Color::rgb(0x090b0e, 0.96f), dim), 1.0f, dimmed(k.line, dim).with_alpha(0.62f));
+	l.bordered_rect(r, kTrackH / 2.0f, dimmed(Color::rgb(0x0c0f14, 0.98f), dim), 1.5f, dimmed(k.line, dim).with_alpha(1.0f));
 }
 
 // The wire of a filament from x to x+len: a gradient between two colours, with an optional white-hot core
@@ -73,23 +78,24 @@ void wire(DrawList &l, float x, float cy, float len, float thick, Color from, Co
 		return;
 	l.gradient_rect_h({x, cy - thick / 2.0f, len, thick}, thick / 2.0f, dimmed(from, dim), dimmed(to, dim));
 	if (core_alpha > 0.01f && len > 6.0f)
-		l.gradient_rect_h({x + 2.0f, cy - 0.8f, len - 4.0f, 1.6f}, 0.8f, dimmed(p.white, dim).with_alpha(0.0f),
+		l.gradient_rect_h({x + 2.0f, cy - 1.2f, len - 4.0f, 2.4f}, 1.2f, dimmed(p.white, dim).with_alpha(0.0f),
 		                  dimmed(p.white, dim).with_alpha(core_alpha));
 }
 
 void bloom(DrawList &l, float x, float cy, float len, Color c, float strength, float dim) {
 	if (len <= 0.5f || strength <= 0.01f)
 		return;
-	l.shadow({x, cy - 2.0f, len, kWire}, 2.0f, 14.0f, dimmed(c, dim).with_alpha(0.30f * strength));
-	l.shadow({x, cy - 2.0f, len, kWire}, 2.0f, 6.0f, dimmed(c, dim).with_alpha(0.38f * strength));
+	const Rect core{x, cy - kWire / 2.0f, len, kWire};
+	l.shadow(core, kWire / 2.0f, 3.0f * kWire, dimmed(c, dim).with_alpha(0.42f * strength));
+	l.shadow(core, kWire / 2.0f, 7.0f, dimmed(c, dim).with_alpha(0.42f * strength));
 }
 
 void head(DrawList &l, float hx, float cy, float strength, const Palette &p, float dim) {
 	if (strength <= 0.01f)
 		return;
-	l.shadow({hx - 5.0f, cy - 5.0f, 10.0f, 10.0f}, 5.0f, 16.0f, dimmed(p.hot, dim).with_alpha(0.75f * strength));
-	l.circle(hx, cy, 4.8f, dimmed(p.hot, dim).with_alpha(strength));
-	l.circle(hx, cy, 2.5f, dimmed(p.white, dim).with_alpha(strength));
+	l.shadow({hx - 7.0f, cy - 7.0f, 14.0f, 14.0f}, 7.0f, 24.0f, dimmed(p.hot, dim).with_alpha(0.85f * strength));
+	l.circle(hx, cy, 7.2f, dimmed(p.hot, dim).with_alpha(strength));
+	l.circle(hx, cy, 3.8f, dimmed(p.white, dim).with_alpha(strength));
 }
 
 void bar_active(DrawList &l, float x, float cy, float w, const FilamentSpec &s, float length_fraction) {
@@ -100,9 +106,9 @@ void bar_active(DrawList &l, float x, float cy, float w, const FilamentSpec &s, 
 	if (s.rate > 0.0f && !s.reduced) {
 		// every pulse moves with the same phase; they are clipped to the filled part so they appear at its start
 		// and are swallowed by the head
-		const float half = 34.0f + 40.0f * s.rate;
-		const float alpha = 0.40f + 0.50f * s.rate;
-		l.push_clip({x, cy - 16.0f, len, 32.0f});
+		const float half = 52.0f + 56.0f * s.rate;
+		const float alpha = 0.62f + 0.38f * s.rate;
+		l.push_clip({x, cy - 20.0f, len, 40.0f});
 		const float first = std::fmod(s.phase, kPulseSpacing) - half;
 		for (float c = first; c - half < len; c += kPulseSpacing)
 			pulse(l, x + c, cy, half, alpha, p, s.dim);
@@ -123,9 +129,9 @@ void bar_waiting(DrawList &l, float x, float cy, float w, const FilamentSpec &s)
 		const float t = (dx + 6.0f - c) / 74.0f;
 		const float b = std::exp(-t * t);
 		const Color col = mix(k.control.with_alpha(0.5f), p.base.with_alpha(0.95f), b);
-		l.rounded_rect({dx, cy - 1.5f, 12.0f, 3.0f}, 1.5f, dimmed(col, s.dim));
+		l.rounded_rect({dx, cy - 2.0f, 12.0f, 4.0f}, 2.0f, dimmed(col, s.dim));
 		if (b > 0.25f)
-			l.shadow({dx, cy - 1.5f, 12.0f, 3.0f}, 1.5f, 8.0f, dimmed(p.base, s.dim).with_alpha(0.22f * b));
+			l.shadow({dx, cy - 2.0f, 12.0f, 4.0f}, 2.0f, 10.0f, dimmed(p.base, s.dim).with_alpha(0.22f * b));
 	}
 }
 
@@ -135,11 +141,11 @@ void bar_paused(DrawList &l, float x, float cy, float w, const FilamentSpec &s) 
 	const float len = std::clamp(s.fraction * w, 0.0f, w);
 	const Color dull = mix(p.base, k.control, 0.55f);
 	if (len > 1.0f) {
-		l.shadow({x, cy - 2.0f, len, kWire}, 2.0f, 8.0f, dimmed(dull, s.dim).with_alpha(0.08f));
-		l.rounded_rect({x, cy - 1.7f, len, 3.4f}, 1.7f, dimmed(dull, s.dim).with_alpha(0.9f));
+		l.shadow({x, cy - 2.0f, len, 4.0f}, 2.0f, 8.0f, dimmed(dull, s.dim).with_alpha(0.08f));
+		l.rounded_rect({x, cy - 2.2f, len, 4.4f}, 2.2f, dimmed(dull, s.dim).with_alpha(0.9f));
 	}
 	// a hollow head: not moving
-	l.ring(x + std::max(len, 4.0f), cy, 5.0f, 2.0f, dimmed(dull, s.dim).with_alpha(0.95f));
+	l.ring(x + std::max(len, 4.0f), cy, 6.5f, 2.4f, dimmed(dull, s.dim).with_alpha(0.95f));
 }
 
 void bar_failed(DrawList &l, float x, float cy, float w, const FilamentSpec &s) {
@@ -147,13 +153,13 @@ void bar_failed(DrawList &l, float x, float cy, float w, const FilamentSpec &s) 
 	const float len = std::clamp(s.fraction * w, 0.0f, w);
 	const Color c = k.danger;
 	if (len > 1.0f) {
-		l.shadow({x, cy - 2.0f, len, kWire}, 2.0f, 10.0f, dimmed(c, s.dim).with_alpha(0.22f));
-		l.rounded_rect({x, cy - 1.75f, len, 3.5f}, 1.75f, dimmed(c, s.dim));
+		l.shadow({x, cy - 2.5f, len, 5.0f}, 2.5f, 12.0f, dimmed(c, s.dim).with_alpha(0.24f));
+		l.rounded_rect({x, cy - 2.5f, len, 5.0f}, 2.5f, dimmed(c, s.dim));
 	}
 	// where it broke: a short upright mark
 	const float bx = x + std::max(len, 2.0f);
-	l.shadow({bx - 1.5f, cy - 9.0f, 3.0f, 18.0f}, 1.5f, 9.0f, dimmed(c, s.dim).with_alpha(0.4f));
-	l.rounded_rect({bx - 1.5f, cy - 9.0f, 3.0f, 18.0f}, 1.5f, dimmed(c, s.dim));
+	l.shadow({bx - 2.0f, cy - 11.0f, 4.0f, 22.0f}, 2.0f, 11.0f, dimmed(c, s.dim).with_alpha(0.4f));
+	l.rounded_rect({bx - 2.0f, cy - 11.0f, 4.0f, 22.0f}, 2.0f, dimmed(c, s.dim));
 }
 
 void bar_done(DrawList &l, float x, float cy, float w, const FilamentSpec &s) {
@@ -163,7 +169,7 @@ void bar_done(DrawList &l, float x, float cy, float w, const FilamentSpec &s) {
 	const Color ok = k.success;
 	const Color deep = mix(mix(ok, Color{0, 0, 0, 1}, 0.30f), ok, settle);
 	const Color tip = mix(mix(ok, Color::rgb(0xeafff0), 0.55f), ok, settle);
-	const float thick = kWire - 1.0f * settle;
+	const float thick = kWire - 2.5f * settle;
 	bloom(l, x, cy, w, ok, 0.85f * (1.0f - settle) + 0.18f * settle, s.dim);
 	l.gradient_rect_h({x, cy - thick / 2.0f, w, thick}, thick / 2.0f, dimmed(deep, s.dim), dimmed(tip, s.dim));
 	if (settle < 0.99f)

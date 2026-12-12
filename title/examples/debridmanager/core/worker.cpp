@@ -8,10 +8,15 @@ namespace dm {
 namespace {
 constexpr size_t kMaxResults = 256;
 
-bool active_state(const std::string &state) {
-	return state == "queued" || state == "starting" || state == "downloading" || state == "unpacking" || state == "moving";
-}
 } // namespace
+
+bool job_is_active(const std::string &state) {
+	return state == "starting" || state == "downloading" || state == "unpacking" || state == "moving";
+}
+
+bool install_is_active(const std::string &install) {
+	return install == "starting" || install == "installing";
+}
 
 Worker::Worker(Net &net, Clock &clock, SupervisorConfig config, TransportFactory factory, WorkerIntervals intervals)
     : clock_(clock), factory_(std::move(factory)), intervals_(intervals), supervisor_(net, clock, std::move(config)) {
@@ -169,16 +174,17 @@ JobsSummary summarize_jobs(const json::Value &jobs, const json::Value &streams) 
 	for (const json::Value &job : jobs["jobs"].items()) {
 		s.total++;
 		std::string state = job.str("state");
-		if (active_state(state))
+		if (job_is_active(state))
 			s.active++;
+		else if (state == "queued")
+			s.queued++;
 		if (state == "downloading")
 			s.speed += static_cast<int64_t>(job.number("speed"));
 	}
 	// debrid-manager: Task 7. A Stream Install that is starting or installing is an active transfer too (the web
 	// page's badge counts it), and its measured speed adds to the total
 	for (const json::Value &stream : streams["streams"].items()) {
-		const std::string install = stream.str("install");
-		if (install == "starting" || install == "installing") {
+		if (install_is_active(stream.str("install"))) {
 			s.active++;
 			if (stream.flag("speed_ok"))
 				s.speed += static_cast<int64_t>(stream.number("speed"));
@@ -219,7 +225,7 @@ void Worker::poll_jobs(int64_t now) {
 	} else {
 		work_.streams.error = installs.error;
 	}
-	bool fast = open || work_.summary.active > 0;
+	bool fast = open || work_.summary.active + work_.summary.queued > 0;
 	next_jobs_ = clock_.now_ms() + (fast ? intervals_.jobs_active_ms : intervals_.jobs_idle_ms);
 	dirty_ = true;
 }

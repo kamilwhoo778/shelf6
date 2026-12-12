@@ -67,6 +67,7 @@ Item job_item(const json::Value &j) {
 	it.post = s == "unpacking" || s == "moving";
 	it.busy = one_of(s, {"queued", "starting", "downloading", "unpacking", "moving"});
 	it.running = s == "downloading";
+	it.active = job_is_active(s);
 	it.failed = s == "failed";
 	it.total = static_cast<int64_t>(j.number(it.post ? "x_total" : "total"));
 	it.done = static_cast<int64_t>(j.number(it.post ? "x_done" : "done"));
@@ -166,7 +167,8 @@ Item install_item(const json::Value &j) {
 	it.raw = j.str("install");
 	it.source = "Stream Install";
 	const std::string &s = it.raw;
-	it.busy = s == "starting" || s == "installing";
+	it.busy = install_is_active(s);
+	it.active = it.busy;
 	it.running = s == "installing";
 	it.failed = s == "failed";
 	it.total = static_cast<int64_t>(j.number("size"));
@@ -178,19 +180,19 @@ Item install_item(const json::Value &j) {
 	else if (s == "installing")
 		it.label = "Installing";
 	else if (s == "installed")
-		it.label = "Package delivered";
+		it.label = "Installing on the PS5";
 	else if (s == "failed")
 		it.label = "Install failed";
 	else if (s == "stopped")
 		it.label = "Stopped";
 	else
 		it.label = s;
-	// the web page paints a delivered package as "busy" (delivery is not proof of installation); here it is a
-	// finished step, so it is green, and the note below still says to check the PS5's list
-	it.tone = s == "installed" ? Tone::Good : (s == "failed" || s == "stopped") ? Tone::Bad : Tone::Busy;
+	// a delivered package is not an installed one: the PS5 is still installing, so it stays busy (as on the web page),
+	// never green; the note says to check the PS5's list
+	it.tone = s == "installed" ? Tone::Busy : (s == "failed" || s == "stopped") ? Tone::Bad : Tone::Busy;
 	it.phase = s == "starting" ? Phase::Starting : s == "installing" ? Phase::Running : s == "installed" ? Phase::Installed
 	         : s == "failed"   ? Phase::Failed   : Phase::Stopped;
-	it.look = s == "installing" ? Look::Active : s == "installed" ? Look::Done : s == "failed" ? Look::Failed : s == "stopped" ? Look::Paused : Look::Waiting;
+	it.look = s == "installing" ? Look::Active : s == "installed" ? Look::Waiting : s == "failed" ? Look::Failed : s == "stopped" ? Look::Paused : Look::Waiting;
 	it.eta = eta_of(it.total, it.done, it.speed, it.running);
 	it.metrics = it.total > 0 ? format_bytes(it.done) + " / " + format_bytes(it.total) : it.done > 0 ? format_bytes(it.done) : std::string("Size unavailable");
 	it.pace = joined({"Stream Install", it.eta >= 0 ? left_text(it.eta) : std::string()});
@@ -210,6 +212,58 @@ std::vector<Item> items_of(const Snapshot &snapshot) {
 		if (!stream.str("install").empty())  // the web page lists only entries that have an install state
 			items.push_back(install_item(stream));
 	return items;
+}
+
+namespace {
+std::string at_text(const Item &it, const char *lead) {
+	if (it.total > 0)
+		return std::string(lead) + " " + format_bytes(it.done) + " of " + format_bytes(it.total);
+	return it.done > 0 ? std::string(lead) + " " + format_bytes(it.done) : std::string();
+}
+} // namespace
+
+Explanation explain(const Item &it) {
+	Explanation e;
+	e.detail = it.note;
+	if (it.install) {
+		if (it.raw == "starting") {
+			e = {"Starting installer", "", "", "The PS5 asks for the package in a moment."};
+		} else if (it.raw == "installing") {
+			e = {"Installing", it.metrics, "", "The PS5 installer sets the pace."};
+		} else if (it.raw == "installed") {
+			e = {"Installing on the PS5", "", it.note, "Open the PS5's download list to follow the installation."};
+		} else if (it.raw == "failed") {
+			e = {"Install failed", at_text(it, "Stopped at"), it.note, "Check the PS5, then send it again from Install."};
+		} else {
+			e = {"Stopped", at_text(it, "Stopped at"), it.note, "Send it again from Install to continue."};
+		}
+		return e;
+	}
+	if (it.waiting_parts)
+		e = {"Waiting for archive parts", "", "", "It continues when the other parts are downloaded."};
+	else if (it.needpass)
+		e = {"Password needed", "", it.note.empty() ? std::string("The archive needs a password.") : it.note, "Enter the password and unpacking continues."};
+	else if (it.nospace)
+		e = {"Not enough space", at_text(it, "Stopped at"), it.note, "Free some space on the PS5, then retry."};
+	else if (it.failed)
+		e = {"Download failed", at_text(it, "Stopped at"), it.note, "Retry tries again from where it stopped."};
+	else if (it.raw == "paused")
+		e = {"Paused", at_text(it, "Paused at"), "", "Resume continues from where it stopped."};
+	else if (it.raw == "queued")
+		e = {"Waiting in line", "", "", "It starts as soon as a download slot is free."};
+	else if (it.raw == "starting")
+		e = {"Starting", "", "", "Connecting to the server."};
+	else if (it.raw == "unpacking")
+		e = {"Unpacking", it.metrics, "", "The files are being extracted."};
+	else if (it.raw == "moving")
+		e = {"Moving files", it.metrics, "", "The files are being moved to their folder."};
+	else if (it.raw == "done" && it.complete)
+		e = {"Finished", it.total > 0 ? format_bytes(it.total) + " downloaded" : std::string("Downloaded"), "", "Removing it from the list keeps the saved files."};
+	else if (it.raw == "cancelled")
+		e = {"Cancelled", at_text(it, "Stopped at"), "", "Add it again from your provider to start over."};
+	else
+		e = {it.label, it.metrics, it.note, ""};
+	return e;
 }
 
 std::vector<Item> ordered(const std::vector<Item> &items) {
@@ -236,7 +290,7 @@ std::vector<Item> ordered(const std::vector<Item> &items) {
 
 bool matches(const Item &item, Filter filter) {
 	switch (filter) {
-	case Filter::Active: return item.busy;  // jobs: queued to moving; installs: starting and installing
+	case Filter::Active: return item.active;  // what the header counts: queued ones are not active
 	case Filter::Attention: return item.failed;
 	case Filter::All: break;
 	}
@@ -247,20 +301,16 @@ Counts counts_of(const std::vector<Item> &items) {
 	Counts c;
 	for (const Item &it : items) {
 		c.total++;
-		if (it.install) {
-			if (it.busy)
-				c.running++;
-		} else if (one_of(it.raw, {"starting", "downloading", "unpacking", "moving"})) {
+		if (it.active)
 			c.running++;
-		} else if (it.raw == "queued") {
+		else if (!it.install && it.raw == "queued")
 			c.queued++;
-		}
 		if (it.failed)
 			c.attention++;
 		if (!it.install && it.raw == "done" && it.complete)
 			c.finished++;
-		if (!it.install && it.raw == "downloading")
-			c.speed += it.speed;
+		if (it.running)
+			c.speed += it.speed;  // downloading jobs and installs with a measured speed: what the strip adds up
 	}
 	return c;
 }

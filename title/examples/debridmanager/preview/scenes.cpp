@@ -115,9 +115,9 @@ SceneSetup shell_downloads_active(const SceneEnv &) {
 	    "\"premiumize\":{\"title\":\"Premiumize\",\"logged_in\":true}}}");
 	s.jobs.value = parse(
 	    "{\"parallel\":2,\"connections\":4,\"jobs\":["
-	    "{\"id\":1,\"kind\":\"url\",\"state\":\"downloading\",\"name\":\"Gravity.Rush.2.PS4.PKG\",\"total\":16106127360,\"done\":7247757312,\"speed\":36700160},"
-	    "{\"id\":2,\"kind\":\"url\",\"state\":\"downloading\",\"name\":\"Astro.Bot.update.pkg\",\"total\":2147483648,\"done\":429496730,\"speed\":12582912},"
-	    "{\"id\":3,\"kind\":\"url\",\"state\":\"done\",\"name\":\"Returnal.v1.04.pkg\",\"total\":8589934592,\"done\":8589934592,\"speed\":0}]}");
+	    "{\"id\":1,\"kind\":\"url\",\"state\":\"downloading\",\"name\":\"Drift.Orbit.2.PS4.PKG\",\"total\":16106127360,\"done\":7247757312,\"speed\":36700160},"
+	    "{\"id\":2,\"kind\":\"url\",\"state\":\"downloading\",\"name\":\"Paper.Comet.update.pkg\",\"total\":2147483648,\"done\":429496730,\"speed\":12582912},"
+	    "{\"id\":3,\"kind\":\"url\",\"state\":\"done\",\"name\":\"Nightfall.Loop.v1.04.pkg\",\"total\":8589934592,\"done\":8589934592,\"speed\":0}]}");
 	s.summary.total = 3;
 	s.summary.active = 2;
 	s.summary.speed = 36700160 + 12582912;

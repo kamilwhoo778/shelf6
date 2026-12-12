@@ -143,6 +143,8 @@ StripText strip_text(const Snapshot &snapshot) {
 			t.transfers_active = true;
 			if (snapshot.summary.speed > 0)
 				t.transfers += ", " + format_speed(snapshot.summary.speed);
+		} else if (snapshot.summary.queued > 0) {
+			t.transfers = std::to_string(snapshot.summary.queued) + " queued";  // debrid-manager: Task 7
 		} else {
 			t.transfers = "No active transfers";
 		}
@@ -185,17 +187,11 @@ StartupText startup_text(const DaemonStatus &status) {
 
 // ---------- downloads ----------
 
-namespace {
-bool is_active(const std::string &state) {
-	return state == "queued" || state == "starting" || state == "downloading" || state == "unpacking" || state == "moving";
-}
-} // namespace
-
 Progress aggregate_progress(const Snapshot &snapshot) {
 	Progress p;
 	double done = 0.0, total = 0.0;
 	for (const json::Value &job : snapshot.jobs.value["jobs"].items()) {
-		if (!is_active(job.str("state")))
+		if (!job_is_active(job.str("state")))  // debrid-manager: Task 7, queued is not active
 			continue;
 		p.active++;
 		const double t = job.number("total");
@@ -207,8 +203,7 @@ Progress aggregate_progress(const Snapshot &snapshot) {
 	// debrid-manager: Task 7. A Stream Install that is starting or installing counts too (served of size), as the web
 	// page's badge does
 	for (const json::Value &stream : snapshot.streams.value["streams"].items()) {
-		const std::string install = stream.str("install");
-		if (install != "starting" && install != "installing")
+		if (!install_is_active(stream.str("install")))
 			continue;
 		p.active++;
 		const double t = stream.number("size");

@@ -28,9 +28,16 @@ struct Fetched {
 // What the jobs list adds up to, so the rail and the status strip need not walk it
 struct JobsSummary {
 	int total = 0;
-	int active = 0;       // queued, starting, downloading, unpacking, moving
+	int active = 0;       // transferring or post-processing: starting, downloading, unpacking, moving, and installs that start or run
+	int queued = 0;       // waiting for a slot: not active (debrid-manager: Task 7)
 	int64_t speed = 0;    // bytes per second over the downloading jobs (and the Stream Installs that report one)
 };
+
+// debrid-manager: Task 7. The one definition of "active", used by the strip, the rail badge and the Downloads header:
+// a job that is starting, downloading, unpacking or moving, or a Stream Install that is starting or installing.
+// Queued, paused, failed and done are never active.
+bool job_is_active(const std::string &state);
+bool install_is_active(const std::string &install);
 
 // What the lists add up to (the Worker keeps it in the Snapshot; the preview's scenes build theirs with it)
 JobsSummary summarize_jobs(const json::Value &jobs, const json::Value &streams);

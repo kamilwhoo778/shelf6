@@ -144,8 +144,8 @@ TEST(stream_installs_show_as_the_web_page_shows_them) {
 	CHECK(a.pace.compare(0, 14, "Stream Install") == 0 && a.pace.find(" left") != std::string::npos);
 	CHECK_EQ(a.note, std::string("The PS5 installer sets the pace."));
 	CHECK_EQ(a.source, std::string("Stream Install"));
-	CHECK_EQ(b.label, std::string("Package delivered"));
-	CHECK(b.look == dl::Look::Done);
+	CHECK_EQ(b.label, std::string("Installing on the PS5"));   // delivered is not installed: busy, never green
+	CHECK(b.look == dl::Look::Waiting && b.tone == Tone::Busy && !b.active);
 	CHECK(b.note.find("Check the PS5 download list") != std::string::npos);
 	CHECK_EQ(c.label, std::string("Install failed"));
 	CHECK(c.look == dl::Look::Failed && c.failed);
@@ -178,14 +178,14 @@ TEST(filters_and_counts) {
 	CHECK_EQ(c.queued, 1);
 	CHECK_EQ(c.attention, 4);    // failed jobs 22, 23, 29 and the failed install
 	CHECK_EQ(c.finished, 1);     // 24 is done and complete; 30 is done but waiting for parts
-	CHECK_EQ(c.speed, (int64_t)(47.6 * kMB));
+	CHECK_EQ(c.speed, (int64_t)(47.6 * kMB) + (int64_t)(41 * kMB));   // the downloading job and the installing stream
 	int active = 0, attention = 0;
 	for (const dl::Item &it : items) {
 		active += dl::matches(it, dl::Filter::Active);
 		attention += dl::matches(it, dl::Filter::Attention);
 		CHECK(dl::matches(it, dl::Filter::All));
 	}
-	CHECK_EQ(active, 6);         // the five running and the queued one (web BUSY includes queued)
+	CHECK_EQ(active, 5);         // the five that are active: the queued one is not
 	CHECK_EQ(attention, 4);
 }
 
@@ -472,7 +472,7 @@ TEST(waiting_for_parts_is_not_finished_and_user_choices_are_not_announced) {
 TEST(stream_installs_announce_delivery_and_failure) {
 	DownloadsMonitor m;
 	const auto streams = [](const char *state, const char *error) {
-		return std::string("{\"streams\":[{\"id\":\"ab12\",\"install\":\"") + state + "\",\"size\":100,\"served\":50,\"speed\":0,\"speed_ok\":false,\"name\":\"Astro.pkg\",\"error\":\"" + error + "\"}]}";
+		return std::string("{\"streams\":[{\"id\":\"ab12\",\"install\":\"") + state + "\",\"size\":100,\"served\":50,\"speed\":0,\"speed_ok\":false,\"name\":\"Paper.pkg\",\"error\":\"" + error + "\"}]}";
 	};
 	Snapshot s = snap_of({}, 1000);
 	s.streams.value = parse(streams("installing", ""));
@@ -483,13 +483,13 @@ TEST(stream_installs_announce_delivery_and_failure) {
 	std::vector<Event> e = m.observe(s);
 	CHECK_EQ(e.size(), (size_t)1);
 	CHECK(e[0].outcome == Outcome::Installed && e[0].kind == ToastKind::Success);
-	CHECK(e[0].text.find("Astro.pkg was sent to the PS5") == 0);
+	CHECK(e[0].text.find("Paper.pkg was sent to the PS5") == 0);
 	s.jobs.at_ms = s.streams.at_ms = 3000;
 	s.streams.value = parse(streams("failed", "refused"));
 	e = m.observe(s);
 	CHECK_EQ(e.size(), (size_t)1);
 	CHECK(e[0].outcome == Outcome::InstallFailed && e[0].kind == ToastKind::Error);
-	CHECK_EQ(e[0].text, std::string("Installing Astro.pkg failed: refused"));
+	CHECK_EQ(e[0].text, std::string("Installing Paper.pkg failed: refused"));
 }
 
 TEST(a_long_name_is_cut_for_a_toast) {
@@ -524,15 +524,70 @@ TEST(a_stream_install_counts_in_the_summary_and_the_ring) {
 	Snapshot s = snapshot("jobs-active.json", "streams-mixed.json", 1000);
 	const JobsSummary sum = summarize_jobs(s.jobs.value, s.streams.value);
 	CHECK_EQ(sum.total, 4);
-	CHECK_EQ(sum.active, 3 + 1 + 1);   // three downloading, the queued one, and the installing stream
+	CHECK_EQ(sum.active, 3 + 1);      // three downloading and the installing stream
+	CHECK_EQ(sum.queued, 1);          // the queued one is counted apart
 	CHECK_EQ(sum.speed, (int64_t)(35 * kMB + 12 * kMB + (int64_t)(6.5 * kMB) + 41 * kMB));
 	s.summary = sum;
 	const Progress p = aggregate_progress(s);
-	CHECK_EQ(p.active, 5);
+	CHECK_EQ(p.active, 4);
 	CHECK(p.known && p.fraction > 0.0 && p.fraction < 1.0);
 	// the same snapshot without the streams has one fewer active and a different total
 	Snapshot t = snapshot("jobs-active.json", "", 1000);
-	CHECK_EQ(aggregate_progress(t).active, 4);
+	CHECK_EQ(aggregate_progress(t).active, 3);
+}
+
+// One count of "active" for the strip, the rail badge and the list header
+TEST(active_means_transferring_everywhere) {
+	const char *jobs[] = {"jobs-active.json", "jobs-mixed.json", "jobs-full.json"};
+	for (const char *file : jobs) {
+		Snapshot s = snapshot(file, "streams-mixed.json", 1000);
+		s.summary = summarize_jobs(s.jobs.value, s.streams.value);
+		const dl::Counts c = dl::counts_of(dl::items_of(s));
+		CHECK_EQ(c.running, s.summary.active);
+		CHECK_EQ(c.queued, s.summary.queued);
+		CHECK_EQ(c.speed, s.summary.speed);
+		CHECK_EQ(aggregate_progress(s).active, s.summary.active);
+		for (const dl::Item &it : dl::items_of(s))
+			if (it.raw == "queued" || it.raw == "paused" || it.raw == "failed" || it.raw == "done")
+				CHECK(!it.active);
+	}
+	// the mixed list has a queued, a failed, a password, a done and a paused job: nothing transfers
+	Snapshot m = snapshot("jobs-mixed.json", "", 1000);
+	m.summary = summarize_jobs(m.jobs.value, m.streams.value);
+	CHECK_EQ(m.summary.active, 0);
+	CHECK_EQ(m.summary.queued, 1);
+	CHECK_EQ(aggregate_progress(m).active, 0);
+	CHECK_EQ(strip_text(m).transfers, std::string("1 queued"));
+	CHECK(!strip_text(m).transfers_active);
+	Snapshot a = snapshot("jobs-active.json", "", 1000);
+	a.summary = summarize_jobs(a.jobs.value, a.streams.value);
+	CHECK_EQ(strip_text(a).transfers, std::string("3 active, 53.5 MB/s"));
+	CHECK_EQ(dl::counts_of(dl::items_of(a)).queued, 1);
+}
+
+// The side panel's words for what is not transferring
+TEST(non_transferring_items_explain_themselves) {
+	const std::vector<dl::Item> items = dl::items_of(snapshot("jobs-full.json", "streams-mixed.json", 1000));
+	const auto about = [&](int id) { return dl::explain(*find(items, id)); };
+	const dl::Explanation failed = about(22);
+	CHECK_EQ(failed.heading, std::string("Download failed"));
+	CHECK(failed.detail.find("server closed the connection") != std::string::npos);   // the error as it came
+	CHECK(failed.hint.find("Retry") == 0);
+	CHECK(failed.summary.find("Stopped at ") == 0 && failed.summary.find(" of ") != std::string::npos);
+	CHECK_EQ(about(23).heading, std::string("Password needed"));
+	CHECK(!about(23).detail.empty() && !about(23).hint.empty());
+	CHECK_EQ(about(29).heading, std::string("Not enough space"));
+	CHECK(about(29).hint.find("Free some space") == 0);
+	const dl::Explanation paused = about(25);
+	CHECK_EQ(paused.heading, std::string("Paused"));
+	CHECK_EQ(paused.summary, std::string("Paused at 21.8 GB of 62.0 GB"));
+	CHECK_EQ(about(21).heading, std::string("Waiting in line"));
+	CHECK_EQ(about(30).heading, std::string("Waiting for archive parts"));
+	CHECK_EQ(about(24).heading, std::string("Finished"));
+	CHECK_EQ(about(31).heading, std::string("Cancelled"));
+	for (const dl::Item &it : items)
+		if (!it.running)
+			CHECK(!dl::explain(it).heading.empty() && !dl::explain(it).hint.empty());
 }
 
 TEST_MAIN()

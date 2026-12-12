@@ -46,7 +46,7 @@ constexpr float kHeaderH = 76.0f;
 constexpr float kListW = 800.0f;
 constexpr float kPanelGap = 24.0f;
 constexpr float kCardGap = 12.0f;
-constexpr float kCardH = 116.0f;
+constexpr float kCardH = 124.0f;
 constexpr float kNoteH = 32.0f;
 constexpr float kFadeH = 40.0f;
 constexpr float kScreenW = hui::gfx::kVirtualWidth, kScreenH = hui::gfx::kVirtualHeight;
@@ -591,7 +591,7 @@ void DownloadsSection::update(const SectionFrame &f) {
 
 	const Rect area = list_area();
 	if (n > 0) {
-		const float content = tops_.back() + item_height(rows_.back());
+		const float content = tops_.back() + item_height(rows_.back()) + 12.0f;  // room for the focus ring under the last card
 		const size_t c = static_cast<size_t>(cell_);
 		scroll_.reveal(tops_[c], tops_[c] + item_height(rows_[c]), area.h, kFadeH + 8.0f, content);
 	} else {
@@ -1037,14 +1037,14 @@ void DownloadsSection::draw_card(const SectionDraw &d, size_t index, const Rect 
 	spec.time = d.time;
 	spec.reduced = context_.reduced_motion;
 	spec.dim = scope.dim();
-	draw_filament_bar(d.list, c.x + 24.0f, c.y + 68.0f, c.w - 48.0f, spec);
+	draw_filament_bar(d.list, c.x + 24.0f, c.y + 72.0f, c.w - 48.0f, spec);
 
 	// row C: how much, and the pace (or where it is from)
 	const float cw = c.w - 48.0f;
 	const std::string right = it.pace.empty() ? it.source : it.pace;
 	const float right_w = std::min(cw * 0.55f, semibold.measure(right, 24.0f));
-	hui::ui::text(d.list, regular, fitted(regular, it.metrics, 24.0f, cw - right_w - 20.0f), c.x + 24.0f, c.y + 104.0f, 24.0f, scope.tint(k.muted));
-	hui::ui::text(d.list, semibold, fitted(semibold, right, 24.0f, right_w), c.x + c.w - 24.0f, c.y + 104.0f, 24.0f,
+	hui::ui::text(d.list, regular, fitted(regular, it.metrics, 24.0f, cw - right_w - 20.0f), c.x + 24.0f, c.y + 112.0f, 24.0f, scope.tint(k.muted));
+	hui::ui::text(d.list, semibold, fitted(semibold, right, 24.0f, right_w), c.x + c.w - 24.0f, c.y + 112.0f, 24.0f,
 	              scope.tint(it.pace.empty() ? k.muted : (it.look == dl::Look::Active ? k.accent : k.muted)), Align::right);
 
 	// row D: the error or the note
@@ -1122,32 +1122,69 @@ void DownloadsSection::draw_panel(const SectionDraw &d) const {
 		draw_chip(d.list, cx, cy, item->label, state_color(*item));
 	}
 
-	// speed and time left, big enough for the couch
-	const float colw = w / 2.0f;
-	hui::ui::text(d.list, regular, "Speed", x, P.y + 190.0f, 24.0f, k.muted);
-	hui::ui::text(d.list, regular, "Time left", x + colw, P.y + 190.0f, 24.0f, k.muted);
-	const bool going = item->running && item->speed > 0;
-	hui::ui::text(d.list, context_.fonts.display, going ? format_speed(item->speed) : std::string("-"), x, P.y + 242.0f, 46.0f, going ? k.accent : k.muted);
-	const std::string left = item->eta >= 0 ? format_eta(item->eta) : std::string();
-	hui::ui::text(d.list, context_.fonts.display, left.empty() ? std::string("-") : left, x + colw, P.y + 242.0f, 46.0f, left.empty() ? k.muted : k.text);
-
-	// the 60 s sparkline
+	// does it have a speed to show? Then speed, time left and the 60 s sparkline; otherwise what it is doing instead
 	const std::vector<SparkPoint> points = history.series(item->key);
 	const double peak = history.peak(item->key);
-	hui::ui::text(d.list, regular, "Last 60 seconds", x, P.y + 308.0f, 24.0f, k.muted);
-	if (peak > 0.0)
-		hui::ui::text(d.list, semibold, "Peak " + format_speed(static_cast<int64_t>(peak)), x + w, P.y + 308.0f, 24.0f, k.text, Align::right);
-	const Rect plot{x, P.y + 326.0f, w, 168.0f};
-	SparkSpec spark;
-	spark.area = plot;
-	spark.ceiling = ceiling_;
-	spark.scroll_s = context_.reduced_motion ? 0.0f : std::min(since_poll_, 1.0f);
-	const bool flat = peak <= 0.0;
-	draw_sparkline(d.list, flat ? std::vector<SparkPoint>() : points, spark);
-	if (flat)
-		hui::ui::text(d.list, regular, item->running ? "Measuring the speed..." : "Not transferring", plot.cx(), plot.y + plot.h * 0.75f + 8.0f, 24.0f, k.muted, Align::center); // between the grid lines
-	hui::ui::text(d.list, regular, "60 s ago", x, P.y + 526.0f, 24.0f, k.muted);
-	hui::ui::text(d.list, regular, "now", x + w, P.y + 526.0f, 24.0f, k.muted, Align::right);
+	const bool transferring = item->running || peak > 0.0;
+	bool note_shown = false;
+	if (transferring) {
+		// speed and time left, big enough for the couch
+		const float colw = w / 2.0f;
+		hui::ui::text(d.list, regular, "Speed", x, P.y + 190.0f, 24.0f, k.muted);
+		hui::ui::text(d.list, regular, "Time left", x + colw, P.y + 190.0f, 24.0f, k.muted);
+		const bool going = item->running && item->speed > 0;
+		hui::ui::text(d.list, context_.fonts.display, going ? format_speed(item->speed) : std::string("-"), x, P.y + 242.0f, 46.0f, going ? k.accent : k.muted);
+		const std::string left = item->eta >= 0 ? format_eta(item->eta) : std::string();
+		hui::ui::text(d.list, context_.fonts.display, left.empty() ? std::string("-") : left, x + colw, P.y + 242.0f, 46.0f, left.empty() ? k.muted : k.text);
+
+		// the 60 s sparkline
+		hui::ui::text(d.list, regular, "Last 60 seconds", x, P.y + 308.0f, 24.0f, k.muted);
+		if (peak > 0.0)
+			hui::ui::text(d.list, semibold, "Peak " + format_speed(static_cast<int64_t>(peak)), x + w, P.y + 308.0f, 24.0f, k.text, Align::right);
+		const Rect plot{x, P.y + 326.0f, w, 168.0f};
+		SparkSpec spark;
+		spark.area = plot;
+		spark.ceiling = ceiling_;
+		spark.scroll_s = context_.reduced_motion ? 0.0f : std::min(since_poll_, 1.0f);
+		const bool flat = peak <= 0.0;
+		draw_sparkline(d.list, flat ? std::vector<SparkPoint>() : points, spark);
+		if (flat)
+			hui::ui::text(d.list, regular, "Measuring the speed...", plot.cx(), plot.y + plot.h * 0.75f + 8.0f, 24.0f, k.muted, Align::center); // between the grid lines
+		hui::ui::text(d.list, regular, "60 s ago", x, P.y + 526.0f, 24.0f, k.muted);
+		hui::ui::text(d.list, regular, "now", x + w, P.y + 526.0f, 24.0f, k.muted, Align::right);
+	} else {
+		// not transferring: where it stands, why, and what to do about it (no empty chart)
+		const dl::Explanation about = dl::explain(*item);
+		const float colw = w / 2.0f;
+		hui::ui::text(d.list, regular, "Done", x, P.y + 190.0f, 24.0f, k.muted);
+		hui::ui::text(d.list, regular, "Size", x + colw, P.y + 190.0f, 24.0f, k.muted);
+		const bool known = item->has_total();
+		hui::ui::text(d.list, context_.fonts.display, known ? std::to_string(static_cast<int>(std::floor(item->percent))) + "%" : std::string("-"), x, P.y + 242.0f, 46.0f, known ? k.text : k.muted);
+		hui::ui::text(d.list, context_.fonts.display, known ? format_bytes(item->total) : std::string("-"), x + colw, P.y + 242.0f, 46.0f, known ? k.text : k.muted);
+
+		float y = P.y + 322.0f;
+		hui::ui::text(d.list, semibold, fitted(semibold, about.heading, 30.0f, w), x, y, 30.0f, state_color(*item));
+		y += 40.0f;
+		const auto lines = [&](const std::string &text, Color color) {
+			if (text.empty())
+				return;
+			for (const std::string &part : wrap_name(regular, text, 24.0f, w, 3)) {
+				hui::ui::text(d.list, regular, part, x, y, 24.0f, color);
+				y += 32.0f;
+			}
+			y += 6.0f;
+		};
+		lines(about.summary, k.text);
+		lines(about.detail, item->tone == Tone::Bad ? k.danger : k.muted);
+		lines(about.hint, k.muted);
+		note_shown = true;
+		// the main button, as the card's cross button does it
+		const std::vector<dl::Action> actions = dl::actions_for(*item, kFolderPicker);
+		if (const dl::Action *primary = dl::primary_action(actions)) {
+			const float pw = 18.0f + hui::ui::button_width(Button::cross, 34.0f) + 12.0f + semibold.measure(primary->label, 24.0f) + 26.0f;
+			draw_pill(d, Rect{x, std::min(y - 10.0f, P.y + 480.0f), std::min(pw, w), 52.0f}, Button::cross, primary->label, 1.0f);
+		}
+	}
 
 	// where it goes, how it is connected, and the note
 	float y = P.y + 574.0f;
@@ -1159,7 +1196,7 @@ void DownloadsSection::draw_panel(const SectionDraw &d) const {
 		hui::ui::text(d.list, regular, fitted(regular, item->details, 24.0f, w), x, y, 24.0f, k.muted);
 		y += 34.0f;
 	}
-	if (!item->note.empty()) {
+	if (!item->note.empty() && !note_shown) {
 		const std::vector<std::string> note = wrap_name(regular, item->note, 24.0f, w, 2);
 		for (const std::string &part : note) {
 			if (y > P.y + P.h - 14.0f)

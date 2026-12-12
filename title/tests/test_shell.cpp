@@ -154,9 +154,9 @@ TEST(downloads_progress_adds_up_active_jobs) {
 	    "{\"state\":\"failed\",\"total\":500,\"done\":100},"
 	    "{\"state\":\"unpacking\",\"total\":0,\"done\":0}]}");
 	Progress p = aggregate_progress(s);
-	CHECK_EQ(p.active, 3);
+	CHECK_EQ(p.active, 2); // downloading and unpacking; the queued one is not active
 	CHECK(p.known);
-	CHECK(std::fabs(p.fraction - 0.0625) < 1e-9); // 250 of 4000
+	CHECK(std::fabs(p.fraction - 0.25) < 1e-9); // 250 of 1000
 	// a download that overshoots its total never pushes the ring past full
 	s.jobs.value = parse_or_die("{\"jobs\":[{\"state\":\"downloading\",\"total\":100,\"done\":900}]}");
 	CHECK(aggregate_progress(s).fraction == 1.0);

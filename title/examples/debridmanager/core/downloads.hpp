@@ -51,6 +51,7 @@ struct Item {
 	bool needpass = false, nospace = false, waiting_parts = false, complete = false;
 	bool post = false;      // unpacking or moving
 	bool busy = false;      // queued, starting, downloading, unpacking or moving (web BUSY)
+	bool active = false;    // job_is_active / install_is_active: what "active" means everywhere (never queued)
 	bool running = false;   // downloading, or installing: the states that have a speed and an ETA
 	bool failed = false;    // "failed" (jobs) or "failed" (installs)
 	bool indeterminate = false;
@@ -65,6 +66,16 @@ std::vector<Item> items_of(const Snapshot &snapshot);
 Item job_item(const json::Value &job);
 Item install_item(const json::Value &stream);
 
+// What the side panel says about an item that is not transferring (no speed, nothing to plot): where it stands, why,
+// and what to do about it, in plain words
+struct Explanation {
+	std::string heading;  // "Paused", "Download failed", "Password needed"
+	std::string summary;  // "Paused at 21.8 GB of 62.0 GB"
+	std::string detail;   // the error or the service's note, as it came
+	std::string hint;     // what happens next, or what to do
+};
+Explanation explain(const Item &item);
+
 // The order of the list: running ones first (installs, then jobs), then the rest of the jobs, then the other
 // installs, then the paused ones (web/library.js orderDownloads)
 std::vector<Item> ordered(const std::vector<Item> &items);
@@ -74,12 +85,12 @@ bool matches(const Item &item, Filter filter);
 
 // What the header says, from every item (a filter does not change it)
 struct Counts {
-	int running = 0;     // starting, downloading, unpacking, moving jobs and starting, installing installs
+	int running = 0;     // the active ones (see job_is_active); the strip and the badge count the same
 	int queued = 0;
 	int attention = 0;   // failed jobs and failed installs
 	int finished = 0;    // done and complete: what Clear finished removes
 	int total = 0;
-	int64_t speed = 0;   // bytes per second over the downloading jobs
+	int64_t speed = 0;   // bytes per second over the downloading jobs and installs that report one (as the strip)
 };
 Counts counts_of(const std::vector<Item> &items);
 

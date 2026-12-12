@@ -101,7 +101,8 @@ TEST(worker_publishes_a_snapshot_when_it_connects) {
 	CHECK_EQ(s->space.value.integer("free"), (int64_t)1000);
 	CHECK_EQ(s->jobs.value["jobs"].size(), (size_t)3);
 	CHECK_EQ(s->summary.total, 3);
-	CHECK_EQ(s->summary.active, 2); // downloading and queued
+	CHECK_EQ(s->summary.active, 1); // downloading (queued is counted apart)
+	CHECK_EQ(s->summary.queued, 1);
 	CHECK_EQ(s->summary.speed, (int64_t)2000000);
 	CHECK_EQ(s->jobs.at_ms, rig.clock.t);
 	CHECK(s->seq > first->seq);
@@ -137,7 +138,7 @@ TEST(worker_polls_stream_installs_with_the_jobs) {
 	CHECK(s->streams.has());
 	CHECK_EQ(s->streams.value["streams"].size(), (size_t)2);
 	CHECK_EQ(s->streams.at_ms, s->jobs.at_ms);              // one poll: the same time
-	CHECK_EQ(s->summary.active, 3);                         // downloading, queued and the installing stream
+	CHECK_EQ(s->summary.active, 2);                         // downloading and the installing stream (queued is not active)
 	CHECK_EQ(s->summary.speed, (int64_t)2004000);
 	int before = rig.transport->count("GET streams");
 	rig.advance(1000);
