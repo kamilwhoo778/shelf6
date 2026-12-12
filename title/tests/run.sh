@@ -27,20 +27,21 @@ cleanup() { for p in "${pids[@]:-}"; do [[ -n $p ]] && kill "$p" 2>/dev/null || 
 trap cleanup EXIT
 
 # Fake services: the right one, an older one, another program, and one that accepts and never answers
-start_fake() { # name, args...
-    local name=$1; shift
+# Not in $(...): the pid must reach this shell's pids, or the EXIT trap kills nothing
+start_fake() { # variable, name, args...
+    local var=$1 name=$2; shift 2
     python3 -I "$here/fake_daemon.py" "$@" >"$out/$name.port" 2>"$out/$name.err" &
     pids+=($!)
     for _ in $(seq 1 100); do
         grep -q '^PORT ' "$out/$name.port" 2>/dev/null && break
         sleep 0.05
     done
-    grep '^PORT ' "$out/$name.port" | cut -d' ' -f2
+    export "$var=$(grep '^PORT ' "$out/$name.port" | cut -d' ' -f2)"
 }
-export FAKE_DAEMON_PORT=$(start_fake dm)
-export FAKE_OLD_PORT=$(start_fake old --version 1.9.0)
-export FAKE_FOREIGN_PORT=$(start_fake foreign --app "Some Other Server")
-export FAKE_SILENT_PORT=$(start_fake silent --app silent)
+start_fake FAKE_DAEMON_PORT dm
+start_fake FAKE_OLD_PORT old --version 1.9.0
+start_fake FAKE_FOREIGN_PORT foreign --app "Some Other Server"
+start_fake FAKE_SILENT_PORT silent --app silent
 for v in FAKE_DAEMON_PORT FAKE_OLD_PORT FAKE_FOREIGN_PORT FAKE_SILENT_PORT; do
     [[ -n ${!v} ]] || { echo "run.sh: fake_daemon.py did not start ($v)" >&2; exit 2; }
 done
