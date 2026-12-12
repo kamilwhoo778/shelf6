@@ -33,7 +33,12 @@ struct LibraryShared {
 	std::string query;
 	bool all = false;  // the search scope: All providers (the default is the provider being shown)
 
-	LibraryShared(ResultRouter &router, ToastQueue &toasts) : hub(router, toasts) {}
+	// debrid-manager: Task 8. The title's preferences hold the sort order and the quick filters of the last run; the sections write
+	// them back as they change
+	Preferences &prefs;
+
+	LibraryShared(ResultRouter &router, ToastQueue &toasts, Preferences &preferences)
+	    : hub(router, toasts), sort(preferences.sort), quick(preferences.quick), prefs(preferences) {}
 };
 
 std::unique_ptr<Section> make_library_section(SectionContext &context, SectionId id, std::shared_ptr<LibraryShared> shared);

@@ -11,6 +11,8 @@
 #include "../core/focus_depth.hpp"
 #include "../core/mark_geometry.hpp"
 #include "../core/pngdecode.hpp"
+#include "../core/preferences.hpp"
+#include "../core/title_update.hpp"
 #include "../core/shell_model.hpp"
 #include "../core/source.hpp"
 #include "mark3d.hpp"
@@ -31,6 +33,10 @@ struct Resources {
 	int backdrop_height = 0;
 	std::uint32_t mark_texture = 0; // the 3D mark's image (Renderer::import_texture of Mark3D::view())
 	Mark3D *mark = nullptr;
+	// debrid-manager: Task 8. The title's own folder ("/app0" on the console: the notices and the release notes are read from it) and
+	// the file its preferences are kept in (empty: none, as in the Mac preview)
+	std::string app_root;
+	std::string prefs_path;
 };
 
 class App final : public hui::app::Concept {
@@ -54,6 +60,10 @@ public:
 	bool menu_open() const { return menu_.open; }
 	bool startup_showing() const { return startup_amount_ > 0.5f; }
 	ToastQueue &toasts() { return toasts_; }
+	// debrid-manager: Task 8. The colour of the pad's light bar: a quiet slate, amber for a few seconds after an account was
+	// signed in
+	hui::gfx::Color light_color() const;
+	const Preferences &preferences() const { return prefs_; }
 
 private:
 	struct Menu {
@@ -100,6 +110,14 @@ private:
 	ResultRouter results_{*source_};   // debrid-manager: Task 6, the one taker of the worker's answers
 	Navigation navigation_;
 	DownloadsMonitor monitor_;        // debrid-manager: Task 7, the transfers' items, speed history and state changes
+	// debrid-manager: Task 8: the title's own preferences, loaded before the sections are made (they read them), and saved
+	// when they have settled
+	std::string app_root_;
+	PreferencesFile prefs_file_;
+	PreferencesParse loaded_;
+	Preferences prefs_;
+	PreferencesKeeper keeper_;
+	PlaceholderTitleUpdater title_updater_;   // Task 9 supplies the real one
 	SectionContext section_context_;
 	std::vector<std::unique_ptr<Section>> sections_;
 	ToastQueue toasts_;
@@ -129,6 +147,7 @@ private:
 	float light_x_ = 960.0f, light_y_ = 540.0f;
 	float tab_pulse_ = 0.0f;
 	hui::ui::Pulse try_pulse_;
+	float celebrate_ = 0.0f;       // seconds the light bar stays amber after an account was signed in (Task 8)
 };
 
 } // namespace dm::ui

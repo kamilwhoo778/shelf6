@@ -13,7 +13,7 @@
 //   △           Clear finished
 //   password    the on-screen keyboard, when a job needs one (asked once by itself, as the web page does)
 //
-// Move (Choose another folder) is hidden until Task 8's folder picker exists: see kFolderPicker in the .cpp.
+// Move (Choose another folder) opens the folder picker (folder_picker.hpp).
 #pragma once
 
 #include "section.hpp"

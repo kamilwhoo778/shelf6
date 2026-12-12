@@ -12,6 +12,7 @@
 #include "library_section.hpp"
 
 #include "depth.hpp"
+#include "folder_picker.hpp"
 #include "icons.hpp"
 #include "theme.hpp"
 #include "ui/components/keyboard.hpp"
@@ -51,10 +52,9 @@ constexpr float kScreenW = hui::gfx::kVirtualWidth, kScreenH = hui::gfx::kVirtua
 // App::content_rect(): sections draw into SectionDraw::area, but update() is not handed it
 constexpr Rect kArea{456.0f, 142.0f, 1368.0f, 790.0f};
 
-// Task 8 adds the folder picker (a file browser over the console's storage). Until then there is one place
-// downloads go: the service's default folder, and the confirmation says so. When the picker exists: set this to
-// true (the confirmation then shows "[] Choose folder") and fill choose_destination() in.
-constexpr bool kFolderPicker = false;
+// debrid-manager: Task 8. The confirmation offers "[] Choose folder" (the folder picker, folder_picker.hpp); the folder it chooses
+// is where this one download goes, and the service's default folder is left alone (Settings > Downloads changes that).
+constexpr bool kFolderPicker = true;
 
 const char *const kDot = "  \xC2\xB7  ";
 
@@ -232,7 +232,7 @@ struct Row {
 class LibrarySection final : public Section {
 public:
 	LibrarySection(SectionContext &context, SectionId id, std::shared_ptr<LibraryShared> shared)
-	    : context_(context), id_(id), shared_(std::move(shared)) {
+	    : context_(context), id_(id), shared_(std::move(shared)), picker_(context) {
 		lib::provider_of(id, provider_);
 		for (hui::ui::Skeleton &s : skeleton_) {
 			s.style.theme = context_.theme;
@@ -268,19 +268,24 @@ public:
 		shared_->all = false;
 		close_layers();
 		reset_focus();
+		// debrid-manager: Task 8. This is the provider the title opens on next time; Settings may have changed the date format
+		shared_->prefs.provider = id_;
+		hub().reload_settings();
 	}
 	void leave() override { close_layers(); }
 
 	bool focusable() const override { return connected_ && status_known_ && (signed_in_ || shared_->hub.sign_in_available(provider_)); }
 	bool dialog_open() const override {
 		return confirm_open_ || sort_open_ || search_open_ || details_open_ || details_amount_ > 0.02f || confirm_amount_ > 0.02f ||
-		       sort_amount_ > 0.02f || search_amount_ > 0.02f;
+		       sort_amount_ > 0.02f || search_amount_ > 0.02f || picker_.visible();
 	}
 	bool wants_rail() const override { return want_rail_; }
 	std::span<const Hint> hints(bool) const override { return hints_; }
 	Rect focus_rect() const override { return focus_rect_; }
 
 	bool back() override {
+		if (picker_.is_open())
+			return picker_.back();
 		if (confirm_open_) {
 			confirm_open_ = false;
 			return true;
@@ -382,6 +387,8 @@ private:
 	void close_layers() {
 		details_open_ = confirm_open_ = sort_open_ = search_open_ = false;
 		details_amount_ = confirm_amount_ = sort_amount_ = search_amount_ = 0.0f;
+		if (picker_.is_open())
+			picker_.back();
 	}
 
 	// ---- geometry ----
@@ -508,12 +515,15 @@ private:
 			return;
 		}
 		plan_ = plan;
+		chosen_folder_.clear();   // the service's default folder, until the picker chooses another
 		confirm_open_ = true;
 		confirm_focus_ = 0;
 		fb.play(Cue::modal_open);
 	}
 	// Task 8: the folder picker. It changes where `plan_` downloads to; the confirmation shows the new folder.
-	void choose_destination() {}
+	void choose_destination() {
+		picker_.open(chosen_folder_.empty() ? hub().folder() : chosen_folder_, "Download to");
+	}
 
 	// ---- search ----
 	void open_search(hui::ui::Feedback &fb) {
@@ -600,6 +610,7 @@ private:
 	float confirm_amount_ = 0.0f;
 	lib::Plan plan_;
 	int confirm_focus_ = 0;
+	std::string chosen_folder_;   // debrid-manager: Task 8: where this download goes, when the picker chose; empty: the default
 
 	// the sort menu
 	bool sort_open_ = false;
@@ -613,6 +624,8 @@ private:
 	int search_zone_ = 0;   // 0 the keyboard, 1 the scope chips
 	int scope_focus_ = 0;
 	hui::ui::Keyboard keys_;
+
+	FolderPicker picker_;   // debrid-manager: Task 8
 };
 
 // ---------- update ----------
@@ -671,7 +684,17 @@ void LibrarySection::update(const SectionFrame &f) {
 	}
 
 	// ---- the pad ----
-	if (f.focused) {
+	// debrid-manager: Task 8. The folder picker sits above the confirmation: it takes the pad while it is open
+	picker_.update(f);
+	{
+		std::string chosen;
+		if (picker_.take_chosen(chosen) && !chosen.empty())
+			chosen_folder_ = chosen;
+	}
+	// what the screens share is what the title keeps for next time
+	shared_->prefs.sort = shared_->sort;
+	shared_->prefs.quick = shared_->quick;
+	if (f.focused && !picker_.is_open()) {
 		if (confirm_open_)
 			input_confirm(f);
 		else if (sort_open_)
@@ -770,6 +793,11 @@ void LibrarySection::update(const SectionFrame &f) {
 
 void LibrarySection::build_hints(Mode m, const Listing &l) {
 	hints_.clear();
+	if (picker_.is_open()) {
+		for (const Hint &h : picker_.hints())
+			hints_.push_back(h);
+		return;
+	}
 	if (confirm_open_) {
 		hints_.push_back({Button::cross, plan_.kind == lib::Plan::Kind::Install ? "Install" : "Start"});
 		if (kFolderPicker && plan_.kind == lib::Plan::Kind::Download)
@@ -1012,7 +1040,7 @@ void LibrarySection::input_confirm(const SectionFrame &f) {
 		choose_destination();
 	if (pad.is_pressed(Action::confirm)) {
 		if (confirm_focus_ == 0) {
-			hub().start(plan_);
+			hub().start(plan_, chosen_folder_);
 			f.feedback.play(Cue::launch);
 		} else {
 			f.feedback.play(Cue::back);
@@ -1402,6 +1430,7 @@ void LibrarySection::draw(const SectionDraw &d) const {
 		draw_search(d);
 	if (confirm_amount_ > 0.005f)
 		draw_confirm(d);
+	picker_.draw(d);   // debrid-manager: Task 8: above the confirmation
 }
 
 void LibrarySection::draw_details(const SectionDraw &d) const {
@@ -1530,7 +1559,7 @@ void LibrarySection::draw_confirm(const SectionDraw &d) const {
 			y += 36.0f;
 		}
 	} else {
-		line("Destination", hub().folder().empty() ? std::string("The default download folder") : hub().folder());
+		line("Destination", !chosen_folder_.empty() ? chosen_folder_ : (hub().folder().empty() ? std::string("The default download folder") : hub().folder()));
 		if (!free_text_.empty()) {
 			std::string free = free_text_;
 			if (free.size() > 5 && free.compare(free.size() - 5, 5, " free") == 0)

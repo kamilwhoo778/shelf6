@@ -1,0 +1,64 @@
+// Debrid Manager - small drawing helpers the Settings screens share (debrid-manager: Task 8). The other sections keep their
+// own copies in anonymous namespaces; these live in dm::ui::util so a file that includes both never sees two of a name.
+#pragma once
+
+#include "gfx/draw_list.hpp"
+#include "theme.hpp"
+#include "ui/fonts.hpp"
+#include "ui/widgets.hpp"
+
+#include <algorithm>
+#include <string>
+
+namespace dm::ui::util {
+
+inline constexpr float kScreenW = hui::gfx::kVirtualWidth, kScreenH = hui::gfx::kVirtualHeight;
+
+// Where the text of a given size sits when it is to be centred on cy
+inline float baseline(float cy, float size) { return cy + size * 0.36f; }
+
+inline float smooth01(float t) {
+	t = std::clamp(t, 0.0f, 1.0f);
+	return t * t * (3.0f - 2.0f * t);
+}
+
+inline std::string fitted(const hui::ui::FontRef &font, const std::string &text, float size, float width) {
+	return font.font->fit(text, size, width);
+}
+
+// A floating panel on the overlay list: frosted glass, then graphite over it
+inline void glass_panel(hui::gfx::DrawList &list, hui::ui::Painter &paint, const hui::ui::Theme &theme, const hui::gfx::Rect &r, float cover = 0.94f) {
+	paint.panel(r);
+	list.rounded_rect(r, theme.radius_card, tokens().card.with_alpha(cover));
+}
+
+// The dark veil behind a dialog
+inline void veil(hui::gfx::DrawList &list, float amount) {
+	list.rounded_rect({0.0f, 0.0f, kScreenW, kScreenH}, 0.0f, hui::gfx::Color{0.02f, 0.025f, 0.03f, 0.62f * amount});
+}
+
+// Utf-8: drop the last character
+inline void pop_character(std::string &s) {
+	if (s.empty())
+		return;
+	size_t i = s.size() - 1;
+	while (i > 0 && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80)
+		i--;
+	s.erase(i);
+}
+
+inline int character_count(const std::string &s) {
+	int n = 0;
+	for (unsigned char c : s)
+		if ((c & 0xC0) != 0x80)
+			n++;
+	return n;
+}
+
+// A folder, drawn small: a tab and a body
+inline void draw_folder_glyph(hui::gfx::DrawList &l, float cx, float cy, hui::gfx::Color c) {
+	l.rounded_rect({cx - 19.0f, cy - 15.0f, 20.0f, 9.0f}, 4.0f, c.with_alpha(0.85f));
+	l.rounded_rect({cx - 21.0f, cy - 10.0f, 42.0f, 28.0f}, 6.0f, c);
+}
+
+} // namespace dm::ui::util

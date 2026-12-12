@@ -18,9 +18,11 @@
 #pragma once
 
 #include "../core/downloads_monitor.hpp"
+#include "../core/preferences.hpp"
 #include "../core/results.hpp"
 #include "../core/shell_model.hpp"
 #include "../core/source.hpp"
+#include "../core/title_update.hpp"
 #include "core/input.hpp"
 #include "gfx/draw_list.hpp"
 #include "ui/feedback.hpp"
@@ -30,7 +32,9 @@
 #include "ui/widgets.hpp"
 
 #include <memory>
+#include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace dm::ui {
@@ -45,6 +49,10 @@ struct Navigation {
 		accounts = true;
 		provider = p;
 	}
+	// debrid-manager: Task 8. An account was signed in: the light bar glows amber for a while (the shell reads it once and clears it)
+	bool celebrate = false;
+	// Settings > Display changed Reduce motion: the shell applies it and keeps it in the preferences
+	std::optional<bool> reduce_motion;
 };
 
 // What a section may use. Lives as long as the app; hold references, not copies.
@@ -63,6 +71,13 @@ struct SectionContext {
 	// debrid-manager: Task 7. The transfers the title keeps track of whatever section is on screen: the item list,
 	// each item's 60 s speed history, and (in the shell) the toasts for state changes
 	const DownloadsMonitor &downloads;
+	// debrid-manager: Task 8. The title's own preferences (Reduce motion, and the library's provider, sort and quick
+	// filters): sections read them when they open and write the ones they own; the shell saves them when they settle
+	Preferences &prefs;
+	// What Settings > Service and updates > "Debrid Manager title" asks (Task 9 supplies the real one)
+	TitleUpdater &title_update;
+	// The title's own folder ("/app0" on the console): the notices and the release notes are read from it
+	const std::string &app_root;
 };
 
 struct SectionFrame {

@@ -75,6 +75,17 @@ public:
 
 		dm::ui::Resources resources;
 		resources.backdrop_texture = loadBackdrop(resources.backdrop_width, resources.backdrop_height);
+		// debrid-manager: Task 8. The title's own folder (the notices and the release notes are read from it) and its preferences
+		// file, in the template's save folder beside theme.txt: the title's own save data, never the service's /data/debrid-manager.
+		// The Mac preview keeps no preferences.
+		{
+			std::string assets = kit.assets;   // <app root>/assets/hui
+			const size_t hui = assets.rfind("/assets/hui");
+			resources.app_root = hui != std::string::npos ? assets.substr(0, hui) : std::string("/app0");
+#if !defined(DM_PREVIEW)
+			resources.prefs_path = resources.app_root + "/hui/debrid-manager.json";
+#endif
+		}
 		if (mark.init(physicalDevice, device, pipelineCache, maxConcurrentFrames)) {
 			resources.mark = &mark;
 			resources.mark_texture = kit.renderer.import_texture(mark.view());
@@ -151,7 +162,7 @@ public:
 		kit.play(feedback, app->info().sounds, choices.haptics);
 		feedback.clear();
 		if (choices.light_bar) {
-			kit.light_bar(app->info().accent);
+			kit.light_bar(app->light_color());   // debrid-manager: Task 8: slate, amber for a few seconds after an account was signed in
 		}
 		kit.tick(dt);
 

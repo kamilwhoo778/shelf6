@@ -12,6 +12,8 @@
 
 #include "depth.hpp"
 #include "filament.hpp"
+#include "folder_picker.hpp"
+#include "../core/download_settings.hpp"
 #include "icons.hpp"
 #include "theme.hpp"
 #include "ui/components/keyboard.hpp"
@@ -51,9 +53,8 @@ constexpr float kNoteH = 32.0f;
 constexpr float kFadeH = 40.0f;
 constexpr float kScreenW = hui::gfx::kVirtualWidth, kScreenH = hui::gfx::kVirtualHeight;
 
-// Task 8 adds the folder picker. Until then Move (Choose another folder) is not offered, so no button does nothing.
-// When the picker exists: set this to true and fill choose_folder() in.
-constexpr bool kFolderPicker = false;
+// debrid-manager: Task 8. Move (Choose another folder) opens the folder picker (folder_picker.hpp), as the web page's moveJob does.
+constexpr bool kFolderPicker = true;
 
 // debrid-manager: the web page asks (confirm()) before Cancel and before stopping a running Stream Install, and
 // nowhere else: Remove from list and Clear finished only take entries off the list, saved files stay. Set these to
@@ -189,7 +190,7 @@ float item_height(const dl::Item &it) { return kCardH + (it.note.empty() ? 0.0f 
 
 class DownloadsSection final : public Section {
 public:
-	explicit DownloadsSection(SectionContext &context) : context_(context) {
+	explicit DownloadsSection(SectionContext &context) : context_(context), picker_(context), settings_(context.results) {
 		keys_.style.theme = keyboard_theme(context_.theme);
 		keys_.style.bindings = hui::ui::KeyboardBindings::standard();
 		keys_.style.panel = false;
@@ -217,13 +218,15 @@ public:
 
 	bool focusable() const override { return connected_ && (!rows_.empty() || filter_ != dl::Filter::All || counts_.total > 0); }
 	bool dialog_open() const override {
-		return menu_open_ || confirm_open_ || pass_open_ || menu_amount_ > 0.02f || confirm_amount_ > 0.02f || pass_amount_ > 0.02f;
+		return menu_open_ || confirm_open_ || pass_open_ || menu_amount_ > 0.02f || confirm_amount_ > 0.02f || pass_amount_ > 0.02f || picker_.visible();
 	}
 	bool wants_rail() const override { return want_rail_; }
 	std::span<const Hint> hints(bool) const override { return hints_; }
 	Rect focus_rect() const override { return focus_rect_; }
 
 	bool back() override {
+		if (picker_.is_open())
+			return picker_.back();
 		if (confirm_open_) {
 			confirm_open_ = false;
 			return true;
@@ -272,6 +275,8 @@ private:
 	void close_layers() {
 		menu_open_ = confirm_open_ = false;
 		close_password();
+		if (picker_.is_open())
+			picker_.back();
 	}
 	void close_password() {
 		pass_open_ = false;
@@ -291,7 +296,14 @@ private:
 	void send(Request request);
 	void open_menu(const dl::Item &item, hui::ui::Feedback &fb);
 	void open_password(const dl::Item &item);
-	void choose_folder(const dl::Item &item) { (void)item; /* Task 8: the folder picker, then dl::request_for(Move, folder) */ }
+	// debrid-manager: Task 8. The picker starts at the default folder, as the web page's moveJob does; the folder it chooses is where
+	// the file goes, and (as the web page does) the new default for downloads that start next.
+	void choose_folder(const dl::Item &item) {
+		move_key_ = item.key;
+		menu_open_ = false;
+		const std::string start = context_.source.snapshot()->status.value.str("default_folder");
+		picker_.open(start, "Move to");
+	}
 
 	void input_list(const SectionFrame &f);
 	void input_menu(const SectionFrame &f);
@@ -367,6 +379,11 @@ private:
 	int pass_zone_ = 0;                // 0 the keyboard, 1 the Show / Cancel chips
 	int pass_chip_ = 0;
 	hui::ui::Keyboard keys_;
+
+	// debrid-manager: Task 8: the folder picker of Move
+	FolderPicker picker_;
+	SettingsStore settings_;
+	std::string move_key_;
 };
 
 // ---------- data ----------
@@ -547,7 +564,23 @@ void DownloadsSection::update(const SectionFrame &f) {
 	if (pass_open_ && !find(pass_key_))
 		close_password();
 
-	if (f.focused) {
+	// debrid-manager: Task 8. The folder picker takes the pad while it is open; what it chose is sent as the web page's moveJob does
+	picker_.update(f);
+	{
+		std::string chosen;
+		if (picker_.take_chosen(chosen) && !chosen.empty()) {
+			if (const dl::Item *it = find(move_key_)) {
+				send(dl::request_for(*it, dl::ActionKind::Move, chosen));
+				settings_.set_folder(chosen);
+				context_.toasts.push("Moving to " + chosen, ToastKind::Info);
+			}
+			move_key_.clear();
+		}
+		const std::string err = settings_.take_error();
+		if (!err.empty())
+			context_.toasts.push(err, ToastKind::Error, 6.0f);
+	}
+	if (f.focused && !picker_.is_open()) {
 		if (confirm_open_)
 			input_confirm(f);
 		else if (menu_open_)
@@ -663,6 +696,11 @@ void DownloadsSection::update(const SectionFrame &f) {
 
 void DownloadsSection::build_hints() {
 	hints_.clear();
+	if (picker_.is_open()) {
+		for (const Hint &h : picker_.hints())
+			hints_.push_back(h);
+		return;
+	}
 	if (confirm_open_) {
 		hints_.push_back({Button::dpad, "Choose"});
 		hints_.push_back({Button::cross, "Select"});
@@ -1361,6 +1399,7 @@ void DownloadsSection::draw(const SectionDraw &d) const {
 		draw_password(d);
 	if (confirm_amount_ > 0.005f)
 		draw_confirm(d);
+	picker_.draw(d);   // debrid-manager: Task 8
 }
 
 std::unique_ptr<Section> make_downloads_section(SectionContext &context) {

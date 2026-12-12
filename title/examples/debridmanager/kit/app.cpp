@@ -105,11 +105,42 @@ App::App(hui::app::Context &context, Resources resources, std::shared_ptr<DataSo
       res_(resources),
       source_(std::move(source)),
       snapshot_(source_->snapshot()),
-      section_context_{*source_, context.fonts, graphite_amber(), graphite_amber_glass(), toasts_, reduced_, results_, navigation_, monitor_},
+      app_root_(res_.app_root),
+      prefs_file_(res_.prefs_path),
+      loaded_(prefs_file_.load()),
+      prefs_(loaded_.value),
+      keeper_(prefs_file_, prefs_),
+      section_context_{*source_,    context.fonts, graphite_amber(), graphite_amber_glass(), toasts_,        reduced_,
+                       results_,    navigation_,   monitor_,         prefs_,                  title_updater_, app_root_},
       sections_(make_sections(section_context_)),
-      current_(static_cast<int>(first)) {}
+      current_(static_cast<int>(first)) {
+	// debrid-manager: Task 8. What the last run left: Reduce motion, and the provider the library was on. Without a file (the
+	// first run, the Mac preview) the settings the program started with stay.
+	if (prefs_file_.persistent() && loaded_.ok) {
+		context_.settings.reduced_motion = prefs_.reduce_motion;
+		context_.settings_changed = true;
+		if (first == SectionId::TorBox && is_provider(prefs_.provider))
+			current_ = static_cast<int>(prefs_.provider);
+	}
+	reduced_ = context_.settings.reduced_motion;
+	prefs_.reduce_motion = reduced_;
+}
 
-App::~App() = default;
+App::~App() {
+	// debrid-manager: Task 8: what changed in the last moments is saved
+	prefs_.reduce_motion = context_.settings.reduced_motion;
+	keeper_.flush(prefs_);
+}
+
+hui::gfx::Color App::light_color() const {
+	const Tokens &k = tokens();
+	const hui::gfx::Color rest = hui::gfx::mix(k.control, k.page, 0.35f);   // a quiet slate
+	if (celebrate_ <= 0.0f)
+		return rest;
+	// amber at once, and back to slate over the last moment
+	const float weight = std::min(1.0f, celebrate_ / 0.8f);
+	return hui::gfx::mix(rest, k.accent, weight);
+}
 
 const hui::app::ConceptInfo &App::info() const {
 	static const hui::app::ConceptInfo kInfo{
@@ -235,7 +266,7 @@ void App::update_menu(const InputFrame &input, hui::ui::Feedback &fb) {
 			fb.play(Cue::select);
 			break;
 		case MenuItem::ReduceMotion:
-			// TODO(Task 8, Settings): persist Reduce motion; until then it lasts for this run only
+			// debrid-manager: Task 8. update() keeps it in the preferences, which are saved when they settle
 			context_.settings.reduced_motion = !context_.settings.reduced_motion;
 			context_.settings_changed = true;
 			fb.play(Cue::toggle);
@@ -323,7 +354,19 @@ void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb)
 		navigation_.accounts = false;
 		switch_section(static_cast<int>(SectionId::Settings), false, fb);
 		sections_[static_cast<size_t>(SectionId::Settings)]->open_accounts(navigation_.provider);
+		zone_ = Zone::Content;   // debrid-manager: Task 8: the account's page has the pad, and the sign-in card is up
 		fb.play(Cue::select);
+	}
+	// debrid-manager: Task 8. Settings > Display changed Reduce motion; an account was signed in
+	if (navigation_.reduce_motion) {
+		context_.settings.reduced_motion = *navigation_.reduce_motion;
+		context_.settings_changed = true;
+		reduced_ = context_.settings.reduced_motion;
+		navigation_.reduce_motion.reset();
+	}
+	if (navigation_.celebrate) {
+		navigation_.celebrate = false;
+		celebrate_ = 6.0f;
 	}
 }
 
@@ -333,6 +376,10 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 	snapshot_ = source_->snapshot();
 	results_.pump(); // debrid-manager: the answers of the sections' requests reach their handlers
 	reduced_ = context_.settings.reduced_motion;
+	// debrid-manager: Task 8: the preferences follow what the user has set; the keeper writes them once they hold still
+	prefs_.reduce_motion = reduced_;
+	keeper_.update(dt, prefs_);
+	celebrate_ = std::max(0.0f, celebrate_ - dt);
 	time_ += dt;
 	if (!reduced_)
 		fx_time_ += dt;
