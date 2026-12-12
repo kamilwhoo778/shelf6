@@ -17,6 +17,7 @@
 //    (0.985) and 8% dimmer, on springs; under Reduce motion the change is instant.
 #pragma once
 
+#include "../core/downloads_monitor.hpp"
 #include "../core/results.hpp"
 #include "../core/shell_model.hpp"
 #include "../core/source.hpp"
@@ -59,6 +60,9 @@ struct SectionContext {
 	// change section.
 	ResultRouter &results;
 	Navigation &navigation;
+	// debrid-manager: Task 7. The transfers the title keeps track of whatever section is on screen: the item list,
+	// each item's 60 s speed history, and (in the shell) the toasts for state changes
+	const DownloadsMonitor &downloads;
 };
 
 struct SectionFrame {

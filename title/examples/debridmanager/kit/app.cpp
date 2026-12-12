@@ -2,6 +2,7 @@
 
 #include "../core/version.hpp"
 #include "depth.hpp"
+#include "filament.hpp"
 #include "icons.hpp"
 #include "theme.hpp"
 
@@ -104,7 +105,7 @@ App::App(hui::app::Context &context, Resources resources, std::shared_ptr<DataSo
       res_(resources),
       source_(std::move(source)),
       snapshot_(source_->snapshot()),
-      section_context_{*source_, context.fonts, graphite_amber(), graphite_amber_glass(), toasts_, reduced_, results_, navigation_},
+      section_context_{*source_, context.fonts, graphite_amber(), graphite_amber_glass(), toasts_, reduced_, results_, navigation_, monitor_},
       sections_(make_sections(section_context_)),
       current_(static_cast<int>(first)) {}
 
@@ -168,6 +169,9 @@ void App::update_effects(float dt) {
 	pill_.target(rail_item_rect(current_));
 	const Progress progress = aggregate_progress(*snapshot_);
 	ring_.target = progress.known ? static_cast<float>(progress.fraction) : 0.0f;
+	// debrid-manager: Task 7. The ring's shimmer travels at a speed tied to the combined transfer rate: 27 px of radius
+	if (!reduced_ && started_)
+		ring_phase_ = std::fmod(ring_phase_ + dl::shimmer_speed(snapshot_->summary.speed) / 27.0f * dt, 1.7f * 1000.0f);  // wraps by whole pulse spacings: no jump
 	if (!started_ || reduced_) {
 		pill_.snap(rail_item_rect(current_));
 		ring_.snap(ring_.target);
@@ -333,6 +337,12 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 	if (!reduced_)
 		fx_time_ += dt;
 	toasts_.update(dt);
+	// debrid-manager: Task 7. A transfer that finished, failed or needs something: one toast per change of state (never
+	// for what was already so when the title started)
+	for (const Event &event : monitor_.observe(*snapshot_)) {
+		toasts_.push(event.text, event.kind, event.lifetime);
+		feedback.play(event.kind == ToastKind::Error || event.kind == ToastKind::Warning ? Cue::error : Cue::notify);
+	}
 
 	// A replacement that failed leaves the older service running: say so once, in plain words
 	const std::string &warning = snapshot_->daemon.warning;
@@ -547,11 +557,15 @@ void App::draw_rail(DrawList &list, float) const {
 		draw_section_icon(list, fonts, id, icon_x, icon_y, 44.0f, ink);
 		if (id == SectionId::Downloads && progress.active > 0) {
 			// the aggregate progress ring around the icon, and how many are active
-			const Color track = mix(k.line, k.accent_text, under * on_rail).with_alpha(0.55f);
+			// debrid-manager: Task 7. The ring is the amber filament bent into a circle (kit/filament.cpp)
 			const Color fill = mix(k.accent, k.accent_text, under * on_rail);
-			list.ring(icon_x, icon_y, 27.0f, 3.0f, track);
-			if (ring_.value > 0.004f)
-				list.arc(icon_x, icon_y, 28.5f, 5.0f, 0.0f, std::max(ring_.value, 0.03f) * 2.0f * kPi, fill, true);
+			FilamentSpec ring;
+			ring.look = dl::Look::Active;
+			ring.fraction = ring_.value;
+			ring.phase = ring_phase_;
+			ring.rate = dl::rate_class(snapshot_->summary.speed);
+			ring.reduced = reduced_;
+			draw_filament_ring(list, icon_x, icon_y, 27.0f, ring, under * on_rail);
 			list.circle(column_x, icon_y, 16.0f, fill);
 			const std::string count = progress.active > 9 ? "9+" : std::to_string(progress.active);
 			hui::ui::text(list, fonts.semibold, count, column_x, base(icon_y, 24.0f), 24.0f, mix(k.accent_text, k.accent, under * on_rail), Align::center);

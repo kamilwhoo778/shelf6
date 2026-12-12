@@ -6,6 +6,7 @@
 #include <string>
 
 #include "icons.hpp"
+#include "downloads_section.hpp"
 #include "library_section.hpp"
 #include "theme.hpp"
 
@@ -121,6 +122,8 @@ std::vector<std::unique_ptr<Section>> make_sections(SectionContext &context) {
 		const SectionId id = static_cast<SectionId>(i);
 		if (is_provider(id))
 			sections.push_back(make_library_section(context, id, library));
+		else if (id == SectionId::Downloads)
+			sections.push_back(make_downloads_section(context));   // debrid-manager: Task 7
 		else
 			sections.push_back(std::make_unique<PlaceholderSection>(context, id));
 	}

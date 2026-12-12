@@ -7,6 +7,7 @@
 #pragma once
 
 #include "app/concept.hpp"
+#include "../core/downloads_monitor.hpp"
 #include "../core/focus_depth.hpp"
 #include "../core/mark_geometry.hpp"
 #include "../core/pngdecode.hpp"
@@ -98,6 +99,7 @@ private:
 	std::shared_ptr<const Snapshot> snapshot_;
 	ResultRouter results_{*source_};   // debrid-manager: Task 6, the one taker of the worker's answers
 	Navigation navigation_;
+	DownloadsMonitor monitor_;        // debrid-manager: Task 7, the transfers' items, speed history and state changes
 	SectionContext section_context_;
 	std::vector<std::unique_ptr<Section>> sections_;
 	ToastQueue toasts_;
@@ -122,6 +124,7 @@ private:
 	hui::ui::SpringRect pill_;
 	FocusDepth rail_depth_{kSectionCount}; // the rail items' focus depth (core/focus_depth.hpp)
 	hui::tween::Spring ring_;      // the Downloads ring's value
+	float ring_phase_ = 0.0f;      // how far the ring's shimmer has travelled, in radians (Task 7)
 	float rail_focus_ = 1.0f;      // 1: the rail has the pad, 0: the content has it
 	float light_x_ = 960.0f, light_y_ = 540.0f;
 	float tab_pulse_ = 0.0f;

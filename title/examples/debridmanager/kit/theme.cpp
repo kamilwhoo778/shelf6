@@ -90,4 +90,16 @@ const hui::ui::Theme &graphite_amber_glass() {
 	return theme;
 }
 
+hui::ui::Theme keyboard_theme(const hui::ui::Theme &base) {
+	const Tokens &k = tokens();
+	hui::ui::Theme t = base;
+	t.style = hui::ui::SurfaceStyle::flat;
+	t.secondary = k.raised;
+	t.on_secondary = k.text;
+	t.outline = k.line;
+	t.border = 1.0f;
+	t.button_border = 1.0f;
+	return t;
+}
+
 } // namespace dm::ui

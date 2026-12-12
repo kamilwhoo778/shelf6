@@ -20,6 +20,8 @@
 
 #include "../core/fixture_service.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <functional>
 #include <fstream>
@@ -165,6 +167,120 @@ SceneSetup library_partial(const SceneEnv &env) {
 	return library(env, SectionId::TorBox, true, [](FixtureService &s) { s.fail("list?kind=usenet", "usenet is unavailable right now"); });
 }
 
+// ---- Downloads (Task 7): the fixtures' jobs and streams, and a minute of speed history for the focused job ----
+
+// A connected, signed-in snapshot whose jobs (and Stream Installs) come from fixtures; at_ms is when the answer "arrived"
+Snapshot downloads_snapshot(const SceneEnv &env, const char *jobs_file, const char *streams_file, int64_t at_ms) {
+	Snapshot s = library_snapshot(env, true);
+	s.jobs.value = parse(env.read_fixture(jobs_file).c_str());
+	s.jobs.at_ms = at_ms;
+	if (streams_file) {
+		s.streams.value = parse(env.read_fixture(streams_file).c_str());
+		s.streams.at_ms = at_ms;
+	}
+	s.summary = summarize_jobs(s.jobs.value, s.streams.value);
+	return s;
+}
+
+// A copy of a job object with some members replaced
+json::Value changed(const json::Value &object, const std::vector<std::pair<std::string, json::Value>> &changes) {
+	std::vector<std::string> keys;
+	std::vector<json::Value> values;
+	for (size_t i = 0; i < object.size(); i++) {
+		keys.push_back(object.key_at(i));
+		json::Value v = object.value_at(i);
+		for (const auto &c : changes)
+			if (c.first == keys.back())
+				v = c.second;
+		values.push_back(std::move(v));
+	}
+	return json::Value::make_object(std::move(keys), std::move(values));
+}
+
+// The jobs document as it stood `behind` seconds before the fixture's moment: the downloading jobs slower or faster by
+// a gentle curve (a slow start, ripples, a dip) and with that much less done. behind 0 is the fixture exactly.
+json::Value jobs_behind(const json::Value &doc, int behind, int steps) {
+	std::vector<json::Value> jobs;
+	for (const json::Value &job : doc["jobs"].items()) {
+		if (behind == 0 || job.str("state") != "downloading") {
+			jobs.push_back(job);
+			continue;
+		}
+		const double k = static_cast<double>(steps - 1 - behind);   // 0 at the start of the run
+		const double id = static_cast<double>(job.integer("id"));
+		const double ramp = std::pow(std::clamp(k / 7.0, 0.0, 1.0), 0.7);
+		const double f = std::max(0.05, ramp * (0.80 + 0.17 * std::sin(0.33 * k + id) + 0.07 * std::sin(1.9 * k + id * 2.0)));
+		const double speed = job.number("speed") * f;
+		const double done = std::max(0.0, job.number("done") - job.number("speed") * 0.82 * behind);
+		jobs.push_back(changed(job, {{"speed", json::Value::make_integer(static_cast<int64_t>(speed))},
+		                              {"done", json::Value::make_integer(static_cast<int64_t>(done))}}));
+	}
+	std::vector<std::string> keys;
+	std::vector<json::Value> values;
+	for (size_t i = 0; i < doc.size(); i++) {
+		keys.push_back(doc.key_at(i));
+		values.push_back(keys.back() == "jobs" ? json::Value::make_array(jobs) : doc.value_at(i));
+	}
+	return json::Value::make_object(std::move(keys), std::move(values));
+}
+
+// The fixtures as the final answer, preceded by `steps` one-second answers: a minute of history for the sparkline, played
+// in the first seconds of the run (two frames apart, so no answer is skipped)
+SceneSetup downloads_history(const SceneEnv &env, const char *jobs_file, const char *streams_file, bool reduced = false, int steps = 70) {
+	const Snapshot last = downloads_snapshot(env, jobs_file, streams_file, 10000 + (steps - 1) * 1000);
+	const auto at = [&](int k) {
+		Snapshot s = last;
+		s.seq = static_cast<uint64_t>(k) + 1;
+		s.jobs.at_ms = 10000 + k * 1000;
+		if (streams_file)
+			s.streams.at_ms = s.jobs.at_ms;
+		s.jobs.value = jobs_behind(last.jobs.value, steps - 1 - k, steps);
+		return s;
+	};
+	auto source = std::make_shared<FixedSource>(at(0));
+	for (int k = 1; k < steps; k++)
+		source->at(0.034 * k, at(k));
+	SceneSetup setup;
+	setup.source = source;
+	setup.section = SectionId::Downloads;
+	setup.reduced_motion = reduced;
+	return setup;
+}
+
+SceneSetup downloads_active(const SceneEnv &env) { return downloads_history(env, "jobs-active.json", nullptr); }
+SceneSetup downloads_mixed(const SceneEnv &env) { return downloads_history(env, "jobs-mixed.json", nullptr); }
+SceneSetup downloads_full(const SceneEnv &env) { return downloads_history(env, "jobs-full.json", "streams-mixed.json"); }
+SceneSetup downloads_reduced(const SceneEnv &env) { return downloads_history(env, "jobs-active.json", nullptr, true); }
+
+// A download finishes 1 s in: its toast is on screen at the default frame
+SceneSetup downloads_toast(const SceneEnv &env) {
+	Snapshot first = downloads_snapshot(env, "jobs-active.json", nullptr, 10000);
+	auto source = std::make_shared<FixedSource>(first);
+	Snapshot later = first;
+	later.seq = 2;
+	later.jobs.at_ms = 11000;
+	std::vector<json::Value> jobs;
+	for (const json::Value &job : first.jobs.value["jobs"].items())
+		jobs.push_back(job.integer("id") == 12 ? changed(job, {{"state", json::Value::make_string("done")}, {"complete", json::Value::make_bool(true)},
+		                                                         {"speed", json::Value::make_integer(0)}, {"done", json::Value::make_number(job.number("total"))}})
+		                                       : job);
+	later.jobs.value = json::Value::make_object({"parallel", "connections", "jobs"}, {json::Value::make_integer(2), json::Value::make_integer(4), json::Value::make_array(jobs)});
+	later.summary = summarize_jobs(later.jobs.value, later.streams.value);
+	source->at(1.0, later);
+	SceneSetup setup;
+	setup.source = source;
+	setup.section = SectionId::Downloads;
+	return setup;
+}
+
+SceneSetup downloads_empty(const SceneEnv &env) {
+	Snapshot s = library_snapshot(env, true);
+	SceneSetup setup;
+	setup.source = std::make_shared<FixedSource>(s);
+	setup.section = SectionId::Downloads;
+	return setup;
+}
+
 #define DM_SCENES \
 	DM_SCENE("startup-connecting", "The mark orbits while the service starts", "", startup_connecting) \
 	DM_SCENE("startup-converging", "The service answered: the strands merge into the emblem", "", startup_converging) \
@@ -185,7 +301,17 @@ SceneSetup library_partial(const SceneEnv &env) {
 	DM_SCENE("library-confirm", "Download all asks first: files, size, destination folder and free space", "cross,down,down,right,cross,cross", library_torbox) \
 	DM_SCENE("library-install", "Stream Install of a pkg file asks first, with what the install does", "cross,down,down,right,cross,down,triangle", library_torbox) \
 	DM_SCENE("library-sort", "The Sort menu (square): six orders, the current one marked", "cross,square,down", library_torbox) \
-	DM_SCENE("library-filters", "The quick filters PS5 and PKG on: the list narrows, the count reads N of M entries", "cross,up,right,cross,right,right,cross", library_torbox)
+	DM_SCENE("library-filters", "The quick filters PS5 and PKG on: the list narrows, the count reads N of M entries", "cross,up,right,cross,right,right,cross", library_torbox) \
+	DM_SCENE("downloads-active", "Downloads with three running transfers: amber filaments, speed, ETA and the 60 s sparkline of the focused one", "cross", downloads_active) \
+	DM_SCENE("downloads-mixed", "Downloads: waiting, failed with its error (focused), password needed, done and paused", "cross,down", downloads_mixed) \
+	DM_SCENE("downloads-full", "Downloads with every state and the Stream Installs: sweep, unpacking, storage, waiting for parts", "cross,down,down,down", downloads_full) \
+	DM_SCENE("downloads-confirm", "Cancel asks first: the actions menu, then the web page's question with the safe choice focused", "cross,square,down,cross", downloads_active) \
+	DM_SCENE("downloads-password", "A job that needs a password: Enter password opens the keyboard", "cross,down,down,cross", downloads_mixed) \
+	DM_SCENE("downloads-shimmer-a", "The shimmer of downloads-active at frame 196 (compare with downloads-shimmer-b)", "cross", downloads_active) \
+	DM_SCENE("downloads-shimmer-b", "The same scene 12 frames later: the shimmer has moved", "cross,up,down", downloads_active) \
+	DM_SCENE("downloads-reduced", "Downloads with Reduce motion on: still filaments, no shimmer", "cross", downloads_reduced) \
+	DM_SCENE("downloads-toast", "A download finishes: its toast slides in at the top right", "", downloads_toast) \
+	DM_SCENE("downloads-empty", "Nothing downloaded yet: the empty state", "", downloads_empty)
 
 const std::vector<Scene> registry = {
 #define DM_SCENE(name, description, input, factory) { name, description, input, factory },

@@ -33,6 +33,11 @@ const hui::ui::Theme &graphite_amber();
 // details panel). Draw them on the overlay list with the frame's glass copy.
 const hui::ui::Theme &graphite_amber_glass();
 
+// The keyboard's keys: the raised graphite surface with a one pixel line and the text colour; amber stays with
+// the focused key and Done (the kit takes a key's look from the theme's secondary and outline colours).
+// (debrid-manager: Task 7: moved here from library_section.cpp so Downloads' password dialog shares it.)
+hui::ui::Theme keyboard_theme(const hui::ui::Theme &base);
+
 constexpr float kSpringOmega = 18.0f;
 constexpr float kSpringDamping = 0.9f;
 

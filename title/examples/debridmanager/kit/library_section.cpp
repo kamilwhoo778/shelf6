@@ -144,19 +144,7 @@ std::vector<std::string> wrap_name(const hui::ui::FontRef &font, const std::stri
 	return lines;
 }
 
-// The keyboard's keys: the raised graphite surface with a one pixel line and the text colour; amber stays with
-// the focused key and Done (the kit takes a key's look from the theme's secondary and outline colours)
-hui::ui::Theme keyboard_theme(const hui::ui::Theme &base) {
-	const Tokens &k = tokens();
-	hui::ui::Theme t = base;
-	t.style = hui::ui::SurfaceStyle::flat;
-	t.secondary = k.raised;
-	t.on_secondary = k.text;
-	t.outline = k.line;
-	t.border = 1.0f;
-	t.button_border = 1.0f;
-	return t;
-}
+// debrid-manager: Task 7. keyboard_theme() moved to theme.hpp: the password dialog of Downloads uses it too.
 
 // A floating panel on the overlay list: frosted glass, then graphite over it so what lies behind (the cards' icons,
 // blurred) does not show through as blobs
