@@ -127,6 +127,30 @@ TEST(worker_snapshots_are_immutable) {
 	CHECK(s1.get() != s2.get());
 }
 
+// debrid-manager: Task 7. Stream Installs are polled with the jobs and counted in the summary.
+TEST(worker_polls_stream_installs_with_the_jobs) {
+	Rig rig;
+	rig.worker->step();
+	rig.transport->routes["GET streams"] = answer(200, "{\"ok\":true,\"streams\":[{\"id\":\"ab12\",\"install\":\"installing\",\"size\":1000,\"served\":250,\"speed\":4000,\"speed_ok\":true,\"name\":\"X.pkg\"},{\"id\":\"cd34\",\"install\":\"\",\"name\":\"idle\"}]}");
+	rig.advance(1000);
+	auto s = rig.worker->snapshot();
+	CHECK(s->streams.has());
+	CHECK_EQ(s->streams.value["streams"].size(), (size_t)2);
+	CHECK_EQ(s->streams.at_ms, s->jobs.at_ms);              // one poll: the same time
+	CHECK_EQ(s->summary.active, 3);                         // downloading, queued and the installing stream
+	CHECK_EQ(s->summary.speed, (int64_t)2004000);
+	int before = rig.transport->count("GET streams");
+	rig.advance(1000);
+	CHECK_EQ(rig.transport->count("GET streams"), before + 1);   // every jobs poll brings one
+	// a failed answer keeps the last good list and says so
+	rig.transport->routes["GET streams"] = answer(500, "{\"ok\":false,\"error\":\"no\"}");
+	rig.advance(1000);
+	s = rig.worker->snapshot();
+	CHECK_EQ(s->streams.value["streams"].size(), (size_t)2);
+	CHECK(!s->streams.error.empty());
+	CHECK(s->jobs.error.empty());
+}
+
 TEST(worker_nothing_changed_publishes_nothing) {
 	Rig rig;
 	rig.worker->step();

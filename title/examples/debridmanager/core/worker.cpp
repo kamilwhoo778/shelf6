@@ -164,10 +164,9 @@ void Worker::run_actions(int64_t now) {
 	}
 }
 
-void Worker::summarize() {
+JobsSummary summarize_jobs(const json::Value &jobs, const json::Value &streams) {
 	JobsSummary s;
-	const json::Value &list = work_.jobs.value["jobs"];
-	for (const json::Value &job : list.items()) {
+	for (const json::Value &job : jobs["jobs"].items()) {
 		s.total++;
 		std::string state = job.str("state");
 		if (active_state(state))
@@ -175,7 +174,21 @@ void Worker::summarize() {
 		if (state == "downloading")
 			s.speed += static_cast<int64_t>(job.number("speed"));
 	}
-	work_.summary = s;
+	// debrid-manager: Task 7. A Stream Install that is starting or installing is an active transfer too (the web
+	// page's badge counts it), and its measured speed adds to the total
+	for (const json::Value &stream : streams["streams"].items()) {
+		const std::string install = stream.str("install");
+		if (install == "starting" || install == "installing") {
+			s.active++;
+			if (stream.flag("speed_ok"))
+				s.speed += static_cast<int64_t>(stream.number("speed"));
+		}
+	}
+	return s;
+}
+
+void Worker::summarize() {
+	work_.summary = summarize_jobs(work_.jobs.value, work_.streams.value);
 }
 
 void Worker::poll_jobs(int64_t now) {
@@ -194,6 +207,17 @@ void Worker::poll_jobs(int64_t now) {
 		summarize();
 	} else {
 		work_.jobs.error = r.error;
+	}
+	// debrid-manager: Task 7. Stream Installs come with the jobs, as on the web page (pollJobs). A failed answer keeps
+	// the last good list (the page shows none): a blank for one poll would make every install look new afterwards.
+	Reply installs = run_one(api::streams());
+	if (installs.ok) {
+		work_.streams.value = std::move(installs.json);
+		work_.streams.at_ms = now ? now : 1;
+		work_.streams.error.clear();
+		summarize();
+	} else {
+		work_.streams.error = installs.error;
 	}
 	bool fast = open || work_.summary.active > 0;
 	next_jobs_ = clock_.now_ms() + (fast ? intervals_.jobs_active_ms : intervals_.jobs_idle_ms);

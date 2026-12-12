@@ -1,0 +1,538 @@
+// The Downloads model: jobs and Stream Installs as items (words, order, filters, counts, actions and the requests
+// they send), the filament's rate, the 60 s speed history and its gaps, and the toasts for state changes.
+#include "check.hpp"
+#include "downloads_monitor.hpp"
+
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+
+using namespace dm;
+
+namespace {
+
+std::string fixture(const std::string &name) {
+	const char *dir = std::getenv("DM_FIXTURES");
+	std::ifstream file(std::string(dir ? dir : ".") + "/" + name, std::ios::binary);
+	std::ostringstream text;
+	text << file.rdbuf();
+	return text.str();
+}
+
+json::Value parse(const std::string &text) {
+	json::ParseResult r = json::parse(text);
+	if (!r.ok) {
+		std::printf("  bad JSON: %s\n", r.error.c_str());
+		check::failures()++;
+	}
+	return r.value;
+}
+
+Snapshot snapshot(const std::string &jobs_file, const std::string &streams_file, int64_t at_ms) {
+	Snapshot s;
+	s.seq = 1;
+	s.daemon.state = DaemonState::Connected;
+	s.jobs.value = parse(fixture(jobs_file));
+	s.jobs.at_ms = at_ms;
+	if (!streams_file.empty()) {
+		s.streams.value = parse(fixture(streams_file));
+		s.streams.at_ms = at_ms;
+	}
+	return s;
+}
+
+// One job, as GET jobs writes it (the fields the model reads)
+std::string job_json(int id, const char *state, const char *name, int64_t total, int64_t done, int64_t speed, const char *extra = "") {
+	std::ostringstream o;
+	o << "{\"id\":" << id << ",\"kind\":\"url\",\"state\":\"" << state << "\",\"name\":" << json::quote(name) << ",\"total\":" << total
+	  << ",\"done\":" << done << ",\"speed\":" << speed << ",\"complete\":" << (std::string(state) == "done" ? "true" : "false")
+	  << ",\"err\":\"\",\"note\":\"\",\"nospace\":false,\"needpass\":false,\"waiting_parts\":false,\"x_done\":0,\"x_total\":0" << extra << "}";
+	return o.str();
+}
+
+json::Value jobs_value(const std::vector<std::string> &jobs) {
+	std::string text = "{\"parallel\":2,\"connections\":4,\"jobs\":[";
+	for (size_t i = 0; i < jobs.size(); i++)
+		text += (i ? "," : "") + jobs[i];
+	return parse(text + "]}");
+}
+
+Snapshot snap_of(const std::vector<std::string> &jobs, int64_t at_ms) {
+	Snapshot s;
+	s.daemon.state = DaemonState::Connected;
+	s.jobs.value = jobs_value(jobs);
+	s.jobs.at_ms = at_ms;
+	return s;
+}
+
+const dl::Item *find(const std::vector<dl::Item> &items, int id) {
+	for (const dl::Item &it : items)
+		if (!it.install && it.id == id)
+			return &it;
+	return nullptr;
+}
+
+constexpr int64_t kMB = 1024 * 1024, kGB = 1024 * kMB;
+
+} // namespace
+
+// ---------- items: the words of web jobModel ----------
+
+TEST(a_downloading_job_has_its_numbers_and_words) {
+	const std::vector<dl::Item> items = dl::items_of(snapshot("jobs-active.json", "", 1000));
+	CHECK_EQ(items.size(), (size_t)4);
+	const dl::Item &it = items[0];
+	CHECK_EQ(it.key, std::string("job:11"));
+	CHECK_EQ(it.label, std::string("Downloading"));
+	CHECK(it.look == dl::Look::Active && it.phase == dl::Phase::Running);
+	CHECK(it.running && it.busy && !it.failed);
+	CHECK_EQ(it.source, std::string("TorBox"));
+	CHECK_EQ(it.total, 15 * kGB);
+	CHECK_EQ(it.metrics, format_bytes(it.done) + " / " + format_bytes(it.total));
+	CHECK(it.percent > 45.0 && it.percent < 47.0);
+	CHECK_EQ(it.eta, (it.total - it.done + it.speed - 1) / it.speed);
+	CHECK_EQ(it.pace, format_speed(it.speed) + " \xC2\xB7 " + format_eta(it.eta) + " left");
+	CHECK(it.tone == Tone::Busy);
+	CHECK_EQ(items[1].source, std::string("Real-Debrid"));
+	CHECK_EQ(items[2].source, std::string("Premiumize"));
+	CHECK_EQ(items[3].source, std::string("Direct link"));
+	CHECK(items[3].look == dl::Look::Waiting && items[3].label == "Queued" && items[3].pace.empty());
+}
+
+TEST(the_labels_and_looks_of_every_state) {
+	const std::vector<dl::Item> items = dl::items_of(snapshot("jobs-full.json", "", 1000));
+	const auto word = [&](int id) { return find(items, id)->label; };
+	CHECK_EQ(word(21), std::string("Queued"));
+	CHECK_EQ(word(22), std::string("Failed"));
+	CHECK_EQ(word(23), std::string("Needs password"));   // the flag speaks before the state does
+	CHECK_EQ(word(24), std::string("Complete"));
+	CHECK_EQ(word(25), std::string("Paused"));
+	CHECK_EQ(word(27), std::string("Unpacking"));
+	CHECK_EQ(word(28), std::string("Moving"));
+	CHECK_EQ(word(29), std::string("Needs storage"));
+	CHECK_EQ(word(30), std::string("Waiting for archive parts"));
+	CHECK_EQ(word(31), std::string("Cancelled"));
+	CHECK_EQ(word(32), std::string("Starting"));
+	CHECK(find(items, 21)->look == dl::Look::Waiting);
+	CHECK(find(items, 22)->look == dl::Look::Failed && find(items, 22)->tone == Tone::Bad);
+	CHECK(find(items, 23)->look == dl::Look::Failed && find(items, 23)->needpass);
+	CHECK(find(items, 24)->look == dl::Look::Done && find(items, 24)->tone == Tone::Good);
+	CHECK(find(items, 25)->look == dl::Look::Paused);
+	CHECK(find(items, 27)->look == dl::Look::Active);        // unpacking with a size: a bar that fills
+	CHECK(find(items, 28)->look == dl::Look::Indeterminate); // moving with no size: a sweep
+	CHECK(find(items, 29)->look == dl::Look::Failed && find(items, 29)->nospace);
+	CHECK(find(items, 30)->look == dl::Look::Waiting);
+	CHECK(find(items, 31)->look == dl::Look::Paused);
+	// unpacking measures x_done of x_total, not the download's
+	CHECK_EQ(find(items, 27)->total, 9 * kGB);
+	CHECK(find(items, 27)->post && find(items, 27)->percent > 30.0 && find(items, 27)->percent < 34.0);
+	CHECK(find(items, 27)->metrics.find("\xC2\xB7 32%") != std::string::npos);
+	CHECK_EQ(find(items, 28)->metrics, std::string("Starting..."));
+	CHECK_EQ(find(items, 31)->metrics, std::string("Size unavailable"));
+	CHECK_EQ(find(items, 22)->note, std::string("The server closed the connection after 3 tries (HTTP 503)"));
+}
+
+TEST(stream_installs_show_as_the_web_page_shows_them) {
+	const std::vector<dl::Item> items = dl::items_of(snapshot("jobs-active.json", "streams-mixed.json", 1000));
+	// four jobs, then the three streams that have an install state (the fourth has none and is not listed)
+	CHECK_EQ(items.size(), (size_t)7);
+	const dl::Item &a = items[4], &b = items[5], &c = items[6];
+	CHECK(a.install && a.key == "install:a1b2c3d4" && a.sid == "a1b2c3d4");
+	CHECK_EQ(a.label, std::string("Installing"));
+	CHECK(a.look == dl::Look::Active && a.running && a.speed > 0);   // speed_ok: the measured speed is used
+	CHECK(a.pace.compare(0, 14, "Stream Install") == 0 && a.pace.find(" left") != std::string::npos);
+	CHECK_EQ(a.note, std::string("The PS5 installer sets the pace."));
+	CHECK_EQ(a.source, std::string("Stream Install"));
+	CHECK_EQ(b.label, std::string("Package delivered"));
+	CHECK(b.look == dl::Look::Done);
+	CHECK(b.note.find("Check the PS5 download list") != std::string::npos);
+	CHECK_EQ(c.label, std::string("Install failed"));
+	CHECK(c.look == dl::Look::Failed && c.failed);
+	CHECK_EQ(c.note, std::string("The PS5 installer refused the package"));
+	// without speed_ok the speed is 0 (web: speed_ok ? speed : 0)
+	Snapshot s = snapshot("jobs-active.json", "", 1000);
+	s.streams.value = parse("{\"streams\":[{\"id\":\"x\",\"install\":\"installing\",\"size\":100,\"served\":10,\"speed\":5000,\"speed_ok\":false,\"name\":\"n\"}]}");
+	CHECK_EQ(dl::items_of(s)[4].speed, (int64_t)0);
+}
+
+TEST(the_order_is_the_web_pages) {
+	const std::vector<dl::Item> items = dl::ordered(dl::items_of(snapshot("jobs-full.json", "streams-mixed.json", 1000)));
+	// running first (the installing stream, then downloading, unpacking, moving, starting jobs in list order),
+	// then the other jobs, then the other installs, then the paused
+	std::vector<std::string> keys;
+	for (const dl::Item &it : items)
+		keys.push_back(it.key);
+	const std::vector<std::string> want = {"install:a1b2c3d4", "job:26", "job:27", "job:28", "job:32", "job:21", "job:22", "job:23", "job:24",
+	                                       "job:29", "job:30", "job:31", "install:e5f6a7b8", "install:c9d0e1f2", "job:25"};
+	CHECK_EQ(keys.size(), want.size());
+	for (size_t i = 0; i < want.size() && i < keys.size(); i++)
+		CHECK_EQ(keys[i], want[i]);
+}
+
+TEST(filters_and_counts) {
+	const std::vector<dl::Item> items = dl::items_of(snapshot("jobs-full.json", "streams-mixed.json", 1000));
+	const dl::Counts c = dl::counts_of(items);
+	CHECK_EQ(c.total, 15);
+	CHECK_EQ(c.running, 5);      // downloading 26, unpacking 27, moving 28, starting 32, installing a1b2c3d4
+	CHECK_EQ(c.queued, 1);
+	CHECK_EQ(c.attention, 4);    // failed jobs 22, 23, 29 and the failed install
+	CHECK_EQ(c.finished, 1);     // 24 is done and complete; 30 is done but waiting for parts
+	CHECK_EQ(c.speed, (int64_t)(47.6 * kMB));
+	int active = 0, attention = 0;
+	for (const dl::Item &it : items) {
+		active += dl::matches(it, dl::Filter::Active);
+		attention += dl::matches(it, dl::Filter::Attention);
+		CHECK(dl::matches(it, dl::Filter::All));
+	}
+	CHECK_EQ(active, 6);         // the five running and the queued one (web BUSY includes queued)
+	CHECK_EQ(attention, 4);
+}
+
+// ---------- actions (web jobButtons) ----------
+
+namespace {
+std::vector<std::string> labels(const std::vector<dl::Action> &actions) {
+	std::vector<std::string> out;
+	for (const dl::Action &a : actions)
+		out.push_back(a.label);
+	return out;
+}
+}
+
+TEST(each_state_offers_the_actions_the_web_page_does) {
+	const std::vector<dl::Item> items = dl::items_of(snapshot("jobs-full.json", "streams-mixed.json", 1000));
+	const auto of = [&](int id, bool picker = false) { return labels(dl::actions_for(*find(items, id), picker)); };
+	using V = std::vector<std::string>;
+	CHECK(of(26) == (V{"Pause", "Cancel"}));                                     // downloading
+	CHECK(of(21) == (V{"Pause", "Cancel"}));                                     // queued
+	CHECK(of(27) == (V{"Cancel"}));                                              // unpacking: no pause
+	CHECK(of(25) == (V{"Resume", "Cancel", "Remove from list"}));                // paused
+	CHECK(of(25, true) == (V{"Choose another folder", "Resume", "Cancel", "Remove from list"}));
+	CHECK(of(22) == (V{"Retry", "Cancel", "Remove from list"}));                 // failed
+	CHECK(of(23) == (V{"Enter password", "Cancel", "Remove from list"}));         // password: no Retry
+	CHECK(of(29) == (V{"Retry", "Cancel", "Remove from list"}));                 // needs storage: Move hidden for now
+	CHECK(of(29, true) == (V{"Choose another folder", "Retry", "Cancel", "Remove from list"}));
+	CHECK(of(24) == (V{"Remove from list"}));                                    // done
+	CHECK(of(31) == (V{"Resume", "Remove from list"}));                          // cancelled
+	// installs: Stop while running, Remove from list otherwise
+	for (const dl::Item &it : items) {
+		if (!it.install)
+			continue;
+		const std::vector<dl::Action> a = dl::actions_for(it, false);
+		CHECK_EQ(a.size(), (size_t)1);
+		CHECK_EQ(a[0].label, std::string(it.busy ? "Stop" : "Remove from list"));
+		CHECK_EQ(a[0].confirm, it.busy);
+	}
+}
+
+TEST(the_card_has_one_main_action) {
+	const std::vector<dl::Item> items = dl::items_of(snapshot("jobs-full.json", "streams-mixed.json", 1000));
+	const auto main_of = [&](int id) {
+		const std::vector<dl::Action> a = dl::actions_for(*find(items, id), false);
+		const dl::Action *p = dl::primary_action(a);
+		return p ? p->label : std::string("-");
+	};
+	CHECK_EQ(main_of(26), std::string("Pause"));
+	CHECK_EQ(main_of(25), std::string("Resume"));
+	CHECK_EQ(main_of(22), std::string("Retry"));
+	CHECK_EQ(main_of(23), std::string("Enter password"));
+	CHECK_EQ(main_of(24), std::string("Remove from list"));
+	CHECK_EQ(main_of(27), std::string("-"));     // unpacking: only Cancel, which is never the main action
+}
+
+TEST(cancel_and_stop_ask_first_and_remove_does_not) {
+	const std::vector<dl::Item> items = dl::items_of(snapshot("jobs-full.json", "streams-mixed.json", 1000));
+	for (int id : {26, 27, 25, 22}) {
+		for (const dl::Action &a : dl::actions_for(*find(items, id), true)) {
+			const bool asks = a.kind == dl::ActionKind::Cancel;
+			CHECK_EQ(a.confirm, asks);
+			CHECK_EQ(a.danger, asks);
+			if (asks)
+				CHECK(!a.heading.empty() && !a.body.empty() && !a.yes.empty() && !a.no.empty());
+		}
+	}
+	// the web page's two questions: stopping unpacking or moving keeps what was done; a running download deletes the partial file
+	CHECK_EQ(dl::actions_for(*find(items, 27), false)[0].heading, std::string("Stop this operation?"));
+	CHECK(dl::actions_for(*find(items, 27), false)[0].body.find("kept") != std::string::npos);
+	CHECK_EQ(dl::actions_for(*find(items, 26), false)[1].heading, std::string("Cancel this download?"));
+	CHECK(dl::actions_for(*find(items, 26), false)[1].body.find("partial") != std::string::npos);
+}
+
+TEST(actions_send_the_web_pages_requests) {
+	const std::vector<dl::Item> items = dl::items_of(snapshot("jobs-full.json", "streams-mixed.json", 1000));
+	const dl::Item &job = *find(items, 26);
+	const auto expect = [&](const Request &r, bool post, const std::string &path, const std::string &form) {
+		CHECK_EQ(r.post, post);
+		CHECK_EQ(r.path, path);
+		CHECK_EQ(encode_form(r.form), form);
+	};
+	expect(dl::request_for(job, dl::ActionKind::Pause), true, "jobs/pause", "id=26");
+	expect(dl::request_for(job, dl::ActionKind::Resume), true, "jobs/resume", "id=26");
+	expect(dl::request_for(job, dl::ActionKind::Cancel), true, "jobs/cancel", "id=26");
+	expect(dl::request_for(job, dl::ActionKind::Remove), true, "jobs/remove", "id=26");
+	expect(dl::request_for(job, dl::ActionKind::Password, "p@ss word"), true, "jobs/password", "id=26&password=p%40ss+word");
+	expect(dl::request_for(job, dl::ActionKind::Move, "/data/other"), true, "jobs/move", "id=26&folder=%2Fdata%2Fother");
+	expect(dl::clear_request(), true, "jobs/clear", "id=0");
+	const dl::Item &stream = items[items.size() - 3];
+	CHECK(stream.install);
+	expect(dl::request_for(stream, dl::ActionKind::Stop), true, "stream/remove", "id=a1b2c3d4&force=1");
+	expect(dl::request_for(stream, dl::ActionKind::Remove), true, "stream/remove", "id=a1b2c3d4");
+}
+
+TEST(the_shimmer_is_tied_to_the_rate) {
+	CHECK_EQ(dl::shimmer_speed(0), 0.0f);
+	CHECK_EQ(dl::shimmer_speed(-5), 0.0f);
+	CHECK(dl::shimmer_speed(50 * 1024) >= 36.0f && dl::shimmer_speed(50 * 1024) < 40.0f);   // a trickle still moves
+	float last = 0.0f;
+	for (int64_t bps : {int64_t(100000), int64_t(1000000), 5 * kMB, 20 * kMB, 50 * kMB, 150 * kMB}) {
+		const float v = dl::shimmer_speed(bps);
+		CHECK(v > last);
+		last = v;
+	}
+	CHECK(std::fabs(dl::shimmer_speed(150 * 1000 * 1000) - 400.0f) < 1.0f);
+	CHECK_EQ(dl::shimmer_speed(100 * kGB), 400.0f);   // capped
+	CHECK(dl::rate_class(35 * kMB) > dl::rate_class(2 * kMB));
+	CHECK_EQ(dl::rate_class(0), 0.0f);
+	CHECK(dl::rate_class(100 * kGB) <= 1.0f);
+}
+
+TEST(the_chart_scale_is_a_round_number_above_the_peak) {
+	CHECK_EQ(dl::chart_ceiling(0.0), 1.0e6);              // never below 1 MB/s
+	CHECK_EQ(dl::chart_ceiling(500.0), 1.0e6);
+	CHECK(dl::chart_ceiling(1.2e6) == 1.5e6);
+	CHECK(dl::chart_ceiling(36.7e6) == 50e6);
+	CHECK(dl::chart_ceiling(50e6) == 50e6);
+	CHECK(dl::chart_ceiling(50.1e6) == 75e6);
+	CHECK(dl::chart_ceiling(76e6) == 100e6);
+	for (double v = 1.0e6; v < 4.0e9; v *= 1.37)
+		CHECK(dl::chart_ceiling(v) >= v);
+}
+
+// ---------- the speed history ----------
+
+namespace {
+std::vector<std::pair<std::string, double>> speeds(double a, double b = -1) {
+	std::vector<std::pair<std::string, double>> v = {{"job:1", a}};
+	if (b >= 0)
+		v.push_back({"job:2", b});
+	return v;
+}
+}
+
+TEST(a_minute_of_one_second_polls_is_about_sixty_samples) {
+	SpeedHistory h;
+	for (int i = 0; i < 90; i++)
+		CHECK(h.record(10000 + i * 1000, speeds(1000.0 + i)));
+	const std::vector<SparkPoint> s = h.series("job:1");
+	// ages 0 .. 60 s: 61 samples inside the window, the interpolated edge point is the 60 s one
+	CHECK(s.size() >= 60 && s.size() <= 62);
+	CHECK_EQ(s.back().age_s, 0.0f);
+	CHECK_EQ(s.back().bps, 1089.0);
+	CHECK_EQ(s.front().age_s, 60.0f);
+	for (size_t i = 1; i < s.size(); i++) {
+		CHECK(s[i].age_s < s[i - 1].age_s);           // oldest first
+		CHECK(!s[i].gap_before);
+	}
+	CHECK(h.samples("job:1") <= 62);                  // nothing older is kept
+	CHECK_EQ(h.newest_ms(), (int64_t)(10000 + 89 * 1000));
+}
+
+TEST(a_missed_poll_makes_no_spike_and_a_long_gap_breaks_the_line) {
+	SpeedHistory h;
+	h.record(1000, speeds(10e6));
+	h.record(2000, speeds(10e6));
+	h.record(4000, speeds(10e6));        // one poll missed: 2 s apart, joined
+	h.record(9000, speeds(10e6));        // five missed: a gap
+	h.record(10000, speeds(10e6));
+	const std::vector<SparkPoint> s = h.series("job:1");
+	CHECK_EQ(s.size(), (size_t)5);
+	CHECK(!s[2].gap_before);             // 2 s: no break
+	CHECK(s[3].gap_before);              // 5 s: break before it
+	CHECK(!s[4].gap_before);
+	// nothing was invented: five samples, every one the service's own number, no zero between
+	for (const SparkPoint &p : s)
+		CHECK_EQ(p.bps, 10e6);
+	CHECK_EQ(h.peak("job:1"), 10e6);
+}
+
+TEST(old_answers_and_repeats_are_ignored_and_gone_items_are_forgotten) {
+	SpeedHistory h;
+	CHECK(h.record(5000, speeds(1, 2)));
+	CHECK(!h.record(5000, speeds(9, 9)));    // the same answer again
+	CHECK(!h.record(4000, speeds(9, 9)));    // an older one
+	CHECK_EQ(h.latest("job:1"), 1.0);
+	CHECK(h.record(6000, speeds(3)));         // job 2 is gone
+	CHECK_EQ(h.samples("job:2"), (size_t)0);
+	CHECK(h.series("job:2").empty());
+	CHECK_EQ(h.latest("job:1"), 3.0);
+	CHECK_EQ(h.samples("job:1"), (size_t)2);
+	CHECK(h.series("job:never").empty());
+}
+
+TEST(the_line_enters_the_window_from_its_edge) {
+	SpeedHistory h;
+	h.record(1000, speeds(0.0));
+	h.record(1500, speeds(100.0));
+	h.record(62000, speeds(100.0));          // 60 s later: only the newest is inside the window (a gap lies between)
+	std::vector<SparkPoint> s = h.series("job:1");
+	CHECK_EQ(s.size(), (size_t)1);           // the sample before is 60 s older: a gap, so no edge point
+	SpeedHistory g;
+	for (int i = 0; i <= 61; i++)
+		g.record(1000 + i * 1000, speeds(i * 10.0));
+	g.record(63300, speeds(620.0));            // the window's edge, 3300, falls between the samples at 3000 and 4000
+	s = g.series("job:1");
+	CHECK_EQ(s.front().age_s, 60.0f);
+	CHECK(std::fabs(s.front().bps - 23.0) < 0.01);   // 30% of the way from 20 to 30: on the line between two real samples
+}
+
+TEST(a_stream_has_its_own_history_next_to_the_jobs) {
+	DownloadsMonitor m;
+	Snapshot s = snapshot("jobs-active.json", "streams-mixed.json", 1000);
+	m.observe(s);
+	s.jobs.at_ms = s.streams.at_ms = 2000;
+	m.observe(s);
+	CHECK_EQ(m.history().samples("install:a1b2c3d4"), (size_t)2);
+	CHECK_EQ(m.history().samples("job:11"), (size_t)2);
+	CHECK(m.history().latest("job:11") > 0.0);
+	CHECK_EQ(m.history().latest("job:14"), 0.0);         // queued: no speed
+}
+
+// ---------- state changes become toasts ----------
+
+TEST(nothing_is_announced_on_the_first_snapshot) {
+	DownloadsMonitor m;
+	const Snapshot s = snapshot("jobs-full.json", "streams-mixed.json", 1000);   // done, failed, delivered ones are all in it
+	CHECK(m.observe(s).empty());
+	CHECK(m.observe(s).empty());          // and the same answer again says nothing either
+	Snapshot later = s;
+	later.jobs.at_ms = later.streams.at_ms = 2000;
+	CHECK(m.observe(later).empty());      // a newer answer with the same states: still nothing
+}
+
+TEST(a_job_that_finishes_is_announced_once) {
+	DownloadsMonitor m;
+	CHECK(m.observe(snap_of({job_json(1, "downloading", "Game.pkg", 1000, 500, 100)}, 1000)).empty());
+	CHECK(m.observe(snap_of({job_json(1, "downloading", "Game.pkg", 1000, 900, 100)}, 2000)).empty());
+	std::vector<Event> e = m.observe(snap_of({job_json(1, "done", "Game.pkg", 1000, 1000, 0)}, 3000));
+	CHECK_EQ(e.size(), (size_t)1);
+	CHECK(e[0].outcome == Outcome::Finished && e[0].kind == ToastKind::Success);
+	CHECK_EQ(e[0].text, std::string("Game.pkg finished downloading."));
+	CHECK_EQ(e[0].key, std::string("job:1"));
+	CHECK(m.observe(snap_of({job_json(1, "done", "Game.pkg", 1000, 1000, 0)}, 4000)).empty());   // still done: no repeat
+	CHECK(m.observe(snap_of({job_json(1, "done", "Game.pkg", 1000, 1000, 0)}, 4000)).empty());   // the same answer: no repeat
+}
+
+TEST(a_failure_is_announced_with_its_reason_and_again_after_a_retry) {
+	DownloadsMonitor m;
+	m.observe(snap_of({job_json(1, "downloading", "A.pkg", 1000, 100, 50)}, 1000));
+	std::vector<Event> e = m.observe(snap_of({job_json(1, "failed", "A.pkg", 1000, 100, 0, ",\"err\":\"Connection reset\"")}, 2000));
+	CHECK_EQ(e.size(), (size_t)1);
+	CHECK(e[0].outcome == Outcome::Failed && e[0].kind == ToastKind::Error);
+	CHECK_EQ(e[0].text, std::string("A.pkg failed: Connection reset"));
+	// the error text changes while it stays failed: not a new transition
+	CHECK(m.observe(snap_of({job_json(1, "failed", "A.pkg", 1000, 100, 0, ",\"err\":\"Connection reset again\"")}, 3000)).empty());
+	// a retry, then it fails again: announced again
+	CHECK(m.observe(snap_of({job_json(1, "downloading", "A.pkg", 1000, 100, 50)}, 4000)).empty());
+	CHECK_EQ(m.observe(snap_of({job_json(1, "failed", "A.pkg", 1000, 120, 0)}, 5000)).size(), (size_t)1);
+}
+
+TEST(passwords_and_storage_are_announced_as_what_they_need) {
+	DownloadsMonitor m;
+	m.observe(snap_of({job_json(1, "downloading", "B.rar", 1000, 100, 50), job_json(2, "downloading", "C.pkg", 1000, 100, 50)}, 1000));
+	std::vector<Event> e = m.observe(snap_of({job_json(1, "failed", "B.rar", 1000, 1000, 0, ",\"err\":\"needs a password\",\"needpass\":true"),
+	                                          job_json(2, "failed", "C.pkg", 1000, 100, 0, ",\"err\":\"no room\",\"nospace\":true")}, 2000));
+	CHECK_EQ(e.size(), (size_t)2);
+	CHECK(e[0].outcome == Outcome::NeedsPassword && e[0].kind == ToastKind::Warning);
+	CHECK_EQ(e[0].text, std::string("B.rar needs a password. Open Downloads to enter it."));
+	CHECK(e[1].outcome == Outcome::NeedsStorage);
+	CHECK_EQ(e[1].text, std::string("C.pkg needs more free space."));
+}
+
+TEST(a_job_that_appears_already_finished_is_announced_but_one_that_is_still_going_is_not) {
+	DownloadsMonitor m;
+	m.observe(snap_of({job_json(1, "downloading", "A.pkg", 1000, 100, 50)}, 1000));
+	std::vector<Event> e = m.observe(snap_of({job_json(1, "downloading", "A.pkg", 1000, 200, 50), job_json(2, "done", "Quick.pkg", 10, 10, 0),
+	                                          job_json(3, "queued", "Later.pkg", 10, 0, 0)}, 2000));
+	CHECK_EQ(e.size(), (size_t)1);       // added and finished between two polls
+	CHECK_EQ(e[0].key, std::string("job:2"));
+}
+
+TEST(waiting_for_parts_is_not_finished_and_user_choices_are_not_announced) {
+	DownloadsMonitor m;
+	m.observe(snap_of({job_json(1, "downloading", "A.rar", 10, 5, 1), job_json(2, "downloading", "B.pkg", 10, 5, 1)}, 1000));
+	std::vector<Event> e = m.observe(snap_of({job_json(1, "done", "A.rar", 10, 10, 0, ",\"waiting_parts\":true,\"complete\":false"),
+	                                          job_json(2, "paused", "B.pkg", 10, 5, 0)}, 2000));
+	CHECK(e.empty());
+	CHECK(m.observe(snap_of({job_json(1, "done", "A.rar", 10, 10, 0), job_json(2, "cancelled", "B.pkg", 10, 5, 0)}, 3000)).size() == 1);   // now complete
+	// removing an entry says nothing
+	CHECK(m.observe(snap_of({}, 4000)).empty());
+}
+
+TEST(stream_installs_announce_delivery_and_failure) {
+	DownloadsMonitor m;
+	const auto streams = [](const char *state, const char *error) {
+		return std::string("{\"streams\":[{\"id\":\"ab12\",\"install\":\"") + state + "\",\"size\":100,\"served\":50,\"speed\":0,\"speed_ok\":false,\"name\":\"Astro.pkg\",\"error\":\"" + error + "\"}]}";
+	};
+	Snapshot s = snap_of({}, 1000);
+	s.streams.value = parse(streams("installing", ""));
+	s.streams.at_ms = 1000;
+	CHECK(m.observe(s).empty());
+	s.jobs.at_ms = s.streams.at_ms = 2000;
+	s.streams.value = parse(streams("installed", ""));
+	std::vector<Event> e = m.observe(s);
+	CHECK_EQ(e.size(), (size_t)1);
+	CHECK(e[0].outcome == Outcome::Installed && e[0].kind == ToastKind::Success);
+	CHECK(e[0].text.find("Astro.pkg was sent to the PS5") == 0);
+	s.jobs.at_ms = s.streams.at_ms = 3000;
+	s.streams.value = parse(streams("failed", "refused"));
+	e = m.observe(s);
+	CHECK_EQ(e.size(), (size_t)1);
+	CHECK(e[0].outcome == Outcome::InstallFailed && e[0].kind == ToastKind::Error);
+	CHECK_EQ(e[0].text, std::string("Installing Astro.pkg failed: refused"));
+}
+
+TEST(a_long_name_is_cut_for_a_toast) {
+	CHECK_EQ(short_name("short.pkg"), std::string("short.pkg"));
+	const std::string cut = short_name(std::string(100, 'a'));
+	CHECK_EQ(cut.size(), (size_t)44);
+	CHECK(cut.compare(41, 3, "...") == 0);
+	// UTF-8 is cut between characters, never inside one
+	const std::string utf = short_name(std::string("\xC3\xA9") + std::string(60, 'e') + "\xC3\xA9", 10);
+	CHECK_EQ(utf, std::string("\xC3\xA9") + "eeeeee" + "...");   // seven characters, then "..."
+}
+
+TEST(the_monitor_does_its_work_only_for_a_new_answer) {
+	DownloadsMonitor m;
+	CHECK_EQ(m.revision(), (uint64_t)0);
+	CHECK(m.observe(Snapshot()).empty());   // nothing fetched yet
+	CHECK_EQ(m.revision(), (uint64_t)0);
+	Snapshot s = snap_of({job_json(1, "downloading", "A.pkg", 1000, 100, 50)}, 1000);
+	m.observe(s);
+	CHECK_EQ(m.revision(), (uint64_t)1);
+	CHECK_EQ(m.items().size(), (size_t)1);
+	m.observe(s);
+	CHECK_EQ(m.revision(), (uint64_t)1);
+	s.jobs.at_ms = 2000;
+	m.observe(s);
+	CHECK_EQ(m.revision(), (uint64_t)2);
+}
+
+// ---------- the totals the rail and the strip show ----------
+
+TEST(a_stream_install_counts_in_the_summary_and_the_ring) {
+	Snapshot s = snapshot("jobs-active.json", "streams-mixed.json", 1000);
+	const JobsSummary sum = summarize_jobs(s.jobs.value, s.streams.value);
+	CHECK_EQ(sum.total, 4);
+	CHECK_EQ(sum.active, 3 + 1 + 1);   // three downloading, the queued one, and the installing stream
+	CHECK_EQ(sum.speed, (int64_t)(35 * kMB + 12 * kMB + (int64_t)(6.5 * kMB) + 41 * kMB));
+	s.summary = sum;
+	const Progress p = aggregate_progress(s);
+	CHECK_EQ(p.active, 5);
+	CHECK(p.known && p.fraction > 0.0 && p.fraction < 1.0);
+	// the same snapshot without the streams has one fewer active and a different total
+	Snapshot t = snapshot("jobs-active.json", "", 1000);
+	CHECK_EQ(aggregate_progress(t).active, 4);
+}
+
+TEST_MAIN()

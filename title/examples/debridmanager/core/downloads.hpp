@@ -1,0 +1,132 @@
+// The Downloads screen's model, with no GPU and no kit: the service's jobs (GET jobs) and Stream Installs
+// (GET streams) as one list of items, in the order, with the words, and offering the actions of the web page
+// (web/app.js jobModel, jobButtons, matchesQueueFilter, renderJobs; web/library.js orderDownloads).
+// The screen (kit/downloads_section.cpp) draws from this; title/tests/test_downloads.cpp tests it.
+#pragma once
+
+#include "client.hpp"
+#include "shell_model.hpp"
+#include "worker.hpp"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace dm::dl {
+
+// What a progress filament looks like: one treatment per kind of state
+enum class Look {
+	Active,         // moving: amber filament, bloom, bright head, a shimmer at a speed tied to the rate
+	Waiting,        // queued, starting, waiting for archive parts: dashes on the track, one slow pulse
+	Paused,         // paused, cancelled, stopped: a dull filament, no glow, no shimmer
+	Failed,         // failed, needs a password, needs storage: danger colour, how far it got, a break
+	Done,           // complete: success colour, settles into a solid line
+	Indeterminate,  // unpacking or moving with no size: a short filament sweeping back and forth
+};
+
+enum class Phase { Queued, Starting, Running, Unpacking, Moving, Done, Paused, Failed, Cancelled, Stopped, Installed };
+
+// One row of the list: a download job, or a Stream Install
+struct Item {
+	std::string key;        // "job:12" or "install:ab12cd34": what a sparkline and a toast are keyed by
+	bool install = false;
+	int id = 0;             // jobs: the id the job routes take
+	std::string sid;        // stream installs: the id stream/remove takes
+	std::string name;
+	std::string raw;        // the service's own state word
+	Phase phase = Phase::Queued;
+	Look look = Look::Waiting;
+	std::string label;      // "Downloading", "Needs password", ...
+	Tone tone = Tone::Busy; // the label's colour: Good (complete), Bad (failed), Busy
+	std::string source;     // "TorBox", "Real-Debrid", "Premiumize", "Direct link", "Stream Install"
+	int64_t total = 0, done = 0;
+	double percent = 0.0;   // 0..100
+	int64_t speed = 0;      // bytes per second
+	int64_t eta = -1;       // seconds, -1 when not known
+	std::string metrics;    // "2.4 GB / 7.8 GB", "Size unavailable"
+	std::string pace;       // "36.7 MB/s · 2m 10s left"
+	std::string note;       // the error or note text under the bar
+	std::string path;       // where the file goes
+	std::string details;    // connections and so on, for the side panel
+	bool needpass = false, nospace = false, waiting_parts = false, complete = false;
+	bool post = false;      // unpacking or moving
+	bool busy = false;      // queued, starting, downloading, unpacking or moving (web BUSY)
+	bool running = false;   // downloading, or installing: the states that have a speed and an ETA
+	bool failed = false;    // "failed" (jobs) or "failed" (installs)
+	bool indeterminate = false;
+
+	bool has_total() const { return total > 0; }
+	double fraction() const { return total > 0 ? std::min(1.0, static_cast<double>(done) / static_cast<double>(total)) : 0.0; }
+};
+
+// The items of a snapshot: its jobs, then its Stream Installs (an entry of GET streams that has an install state),
+// in the service's order
+std::vector<Item> items_of(const Snapshot &snapshot);
+Item job_item(const json::Value &job);
+Item install_item(const json::Value &stream);
+
+// The order of the list: running ones first (installs, then jobs), then the rest of the jobs, then the other
+// installs, then the paused ones (web/library.js orderDownloads)
+std::vector<Item> ordered(const std::vector<Item> &items);
+
+enum class Filter { All, Active, Attention };
+bool matches(const Item &item, Filter filter);
+
+// What the header says, from every item (a filter does not change it)
+struct Counts {
+	int running = 0;     // starting, downloading, unpacking, moving jobs and starting, installing installs
+	int queued = 0;
+	int attention = 0;   // failed jobs and failed installs
+	int finished = 0;    // done and complete: what Clear finished removes
+	int total = 0;
+	int64_t speed = 0;   // bytes per second over the downloading jobs
+};
+Counts counts_of(const std::vector<Item> &items);
+
+// ---------- actions (web jobButtons) ----------
+
+enum class ActionKind {
+	Password,  // Enter password
+	Move,      // Choose another folder (needs the folder picker, Task 8)
+	Pause,
+	Resume,    // Resume, or Retry when the job failed
+	Cancel,    // asks first
+	Remove,    // Remove from list: saved files stay
+	Stop,      // a running Stream Install: asks first
+};
+
+struct Action {
+	ActionKind kind = ActionKind::Remove;
+	std::string label;
+	bool primary = false;   // the one ✕ does on the card itself
+	bool danger = false;
+	bool confirm = false;   // a dialog first, with the web page's own words
+	// the dialog, when confirm is set
+	std::string heading, body, yes, no;
+};
+
+// The actions an item offers, in the web page's order. The Move action is left out unless `folder_picker` is true:
+// it needs Task 8's folder browser, and a button that does nothing is worse than none.
+std::vector<Action> actions_for(const Item &item, bool folder_picker);
+// The action ✕ does on the card: Enter password, else Resume/Retry, else Pause, else Remove, else Stop; none when empty
+const Action *primary_action(const std::vector<Action> &actions);
+
+// The request an action sends (the routes and parameters of web/app.js): jobs/pause|resume|cancel|remove with the
+// id, stream/remove with the stream id (force=1 while it runs), jobs/password and jobs/move.
+Request request_for(const Item &item, ActionKind kind, const std::string &text = std::string());
+// Clear finished: jobs/clear with id 0, as the web page sends it
+Request clear_request();
+
+// ---------- the filament's rate ----------
+
+// 0..1 from a speed in bytes per second, on a log scale (100 KB/s ~ 0, 150 MB/s ~ 1)
+float rate_class(int64_t bytes_per_second);
+// How fast the shimmer travels along the filament, in pixels per second: 0 when nothing moves, 36 at a trickle,
+// 400 at full speed
+float shimmer_speed(int64_t bytes_per_second);
+
+// A "nice" top for a speed chart: the smallest of 1, 1.5, 2, 3, 5, 7.5 times a power of ten that is at least
+// `value`, and at least 1,000,000 (1 MB/s)
+double chart_ceiling(double value);
+
+} // namespace dm::dl

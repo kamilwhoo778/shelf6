@@ -204,6 +204,19 @@ Progress aggregate_progress(const Snapshot &snapshot) {
 			done += std::clamp(job.number("done"), 0.0, t);
 		}
 	}
+	// debrid-manager: Task 7. A Stream Install that is starting or installing counts too (served of size), as the web
+	// page's badge does
+	for (const json::Value &stream : snapshot.streams.value["streams"].items()) {
+		const std::string install = stream.str("install");
+		if (install != "starting" && install != "installing")
+			continue;
+		p.active++;
+		const double t = stream.number("size");
+		if (t > 0.0) {
+			total += t;
+			done += std::clamp(stream.number("served"), 0.0, t);
+		}
+	}
 	if (total > 0.0) {
 		p.known = true;
 		p.fraction = std::clamp(done / total, 0.0, 1.0);

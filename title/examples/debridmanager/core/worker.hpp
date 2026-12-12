@@ -29,8 +29,11 @@ struct Fetched {
 struct JobsSummary {
 	int total = 0;
 	int active = 0;       // queued, starting, downloading, unpacking, moving
-	int64_t speed = 0;    // bytes per second over the downloading jobs
+	int64_t speed = 0;    // bytes per second over the downloading jobs (and the Stream Installs that report one)
 };
+
+// What the lists add up to (the Worker keeps it in the Snapshot; the preview's scenes build theirs with it)
+JobsSummary summarize_jobs(const json::Value &jobs, const json::Value &streams);
 
 struct Snapshot {
 	uint64_t seq = 0;       // grows with each published snapshot
@@ -38,6 +41,7 @@ struct Snapshot {
 	DaemonStatus daemon;
 	Fetched status;         // GET status: providers, default folder
 	Fetched jobs;           // GET jobs
+	Fetched streams;        // GET streams: the Stream Installs (debrid-manager: Task 7, polled with the jobs)
 	Fetched space;          // GET space for the download folder
 	std::string space_folder;
 	JobsSummary summary;

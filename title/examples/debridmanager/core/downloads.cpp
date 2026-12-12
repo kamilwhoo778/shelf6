@@ -1,0 +1,379 @@
+#include "downloads.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace dm::dl {
+
+namespace {
+
+bool one_of(const std::string &s, std::initializer_list<const char *> words) {
+	for (const char *w : words)
+		if (s == w)
+			return true;
+	return false;
+}
+
+// "A · B", leaving out the empty parts
+std::string joined(const std::vector<std::string> &parts) {
+	std::string out;
+	for (const std::string &p : parts) {
+		if (p.empty())
+			continue;
+		if (!out.empty())
+			out += " \xC2\xB7 ";
+		out += p;
+	}
+	return out;
+}
+
+std::string source_of(const std::string &kind) {
+	if (kind == "rd")
+		return "Real-Debrid";
+	if (kind.compare(0, 2, "pm") == 0)
+		return "Premiumize";
+	if (kind == "url")
+		return "Direct link";
+	return "TorBox";
+}
+
+// "2m 10s left" for what remains at this speed, empty when it cannot be said
+int64_t eta_of(int64_t total, int64_t done, int64_t speed, bool running) {
+	if (!running || speed <= 0 || total <= done)
+		return -1;
+	return (total - done + speed - 1) / speed;
+}
+
+std::string left_text(int64_t eta) {
+	const std::string t = eta >= 0 ? format_eta(eta) : std::string();
+	return t.empty() ? t : t + " left";
+}
+
+} // namespace
+
+Item job_item(const json::Value &j) {
+	Item it;
+	it.id = static_cast<int>(j.integer("id"));
+	it.key = "job:" + std::to_string(it.id);
+	it.name = j.str("name");
+	it.raw = j.str("state");
+	it.source = source_of(j.str("kind"));
+	it.needpass = j.flag("needpass");
+	it.nospace = j.flag("nospace");
+	it.waiting_parts = j.flag("waiting_parts");
+	it.complete = j.flag("complete");
+	it.path = j.str("path");
+	const std::string &s = it.raw;
+	it.post = s == "unpacking" || s == "moving";
+	it.busy = one_of(s, {"queued", "starting", "downloading", "unpacking", "moving"});
+	it.running = s == "downloading";
+	it.failed = s == "failed";
+	it.total = static_cast<int64_t>(j.number(it.post ? "x_total" : "total"));
+	it.done = static_cast<int64_t>(j.number(it.post ? "x_done" : "done"));
+	it.speed = static_cast<int64_t>(j.number("speed"));
+	it.percent = it.total > 0 ? std::min(100.0, static_cast<double>(it.done) / static_cast<double>(it.total) * 100.0) : 0.0;
+
+	// the words (web jobModel): the three flags speak before the state does
+	if (it.waiting_parts)
+		it.label = "Waiting for archive parts";
+	else if (it.needpass)
+		it.label = "Needs password";
+	else if (it.nospace)
+		it.label = "Needs storage";
+	else if (s == "done")
+		it.label = it.complete ? "Complete" : "Waiting";
+	else if (s == "downloading")
+		it.label = "Downloading";
+	else if (s == "unpacking")
+		it.label = "Unpacking";
+	else if (s == "moving")
+		it.label = "Moving";
+	else if (s == "queued")
+		it.label = "Queued";
+	else if (s == "paused")
+		it.label = "Paused";
+	else if (s == "failed")
+		it.label = "Failed";
+	else if (s == "cancelled")
+		it.label = "Cancelled";
+	else if (s == "starting")
+		it.label = "Starting";
+	else
+		it.label = s;
+	it.tone = it.complete ? Tone::Good : (it.failed || it.needpass || it.nospace) ? Tone::Bad : Tone::Busy;
+	it.indeterminate = it.post && it.total <= 0;
+
+	if (s == "queued")
+		it.phase = Phase::Queued;
+	else if (s == "starting")
+		it.phase = Phase::Starting;
+	else if (s == "downloading")
+		it.phase = Phase::Running;
+	else if (s == "unpacking")
+		it.phase = Phase::Unpacking;
+	else if (s == "moving")
+		it.phase = Phase::Moving;
+	else if (s == "done")
+		it.phase = Phase::Done;
+	else if (s == "paused")
+		it.phase = Phase::Paused;
+	else if (s == "failed")
+		it.phase = Phase::Failed;
+	else
+		it.phase = Phase::Cancelled;
+
+	// which treatment the bar gets
+	if (it.needpass || it.nospace || it.failed)
+		it.look = Look::Failed;
+	else if (it.waiting_parts)
+		it.look = Look::Waiting;
+	else if (s == "downloading")
+		it.look = Look::Active;
+	else if (it.post)
+		it.look = it.indeterminate ? Look::Indeterminate : Look::Active;
+	else if (s == "done")
+		it.look = it.complete ? Look::Done : Look::Waiting;
+	else if (s == "paused" || s == "cancelled")
+		it.look = Look::Paused;
+	else
+		it.look = Look::Waiting;
+
+	it.eta = eta_of(it.total, it.done, it.speed, it.running);
+	it.metrics = (it.total > 0 ? format_bytes(it.done) + " / " + format_bytes(it.total)
+	              : it.done > 0 ? format_bytes(it.done)
+	              : it.post     ? std::string("Starting...")
+	                            : std::string("Size unavailable")) +
+	             (it.post && it.total > 0 ? " \xC2\xB7 " + std::to_string(static_cast<int>(std::floor(it.percent))) + "%" : std::string());
+	if (it.running && it.speed > 0)
+		it.pace = format_speed(it.speed) + (it.eta >= 0 ? " \xC2\xB7 " + left_text(it.eta) : std::string());
+	const std::string err = j.str("err"), note = j.str("note");
+	it.note = !err.empty() ? err : note;
+
+	const int win = static_cast<int>(j.integer("win")), conns = static_cast<int>(j.integer("conns"));
+	const int slots = win > 0 ? win : conns > 0 ? conns : 1;
+	it.details = joined({std::to_string(j.integer("active")) + " of " + std::to_string(slots) + (slots == 1 ? " connection" : " connections") + " active",
+	                     j.str("cdn"), j.str("http_ver").empty() ? std::string() : "HTTP/" + j.str("http_ver"),
+	                     j.flag("usb_mode") ? std::string("USB sequential writes") : std::string()});
+	return it;
+}
+
+Item install_item(const json::Value &j) {
+	Item it;
+	it.install = true;
+	it.sid = j.str("id");
+	it.key = "install:" + it.sid;
+	it.name = j.str("name");
+	it.raw = j.str("install");
+	it.source = "Stream Install";
+	const std::string &s = it.raw;
+	it.busy = s == "starting" || s == "installing";
+	it.running = s == "installing";
+	it.failed = s == "failed";
+	it.total = static_cast<int64_t>(j.number("size"));
+	it.done = static_cast<int64_t>(j.number("served"));
+	it.speed = j.flag("speed_ok") ? static_cast<int64_t>(j.number("speed")) : 0;
+	it.percent = it.total > 0 ? std::min(100.0, static_cast<double>(it.done) / static_cast<double>(it.total) * 100.0) : 0.0;
+	if (s == "starting")
+		it.label = "Starting installer";
+	else if (s == "installing")
+		it.label = "Installing";
+	else if (s == "installed")
+		it.label = "Package delivered";
+	else if (s == "failed")
+		it.label = "Install failed";
+	else if (s == "stopped")
+		it.label = "Stopped";
+	else
+		it.label = s;
+	// the web page paints a delivered package as "busy" (delivery is not proof of installation); here it is a
+	// finished step, so it is green, and the note below still says to check the PS5's list
+	it.tone = s == "installed" ? Tone::Good : (s == "failed" || s == "stopped") ? Tone::Bad : Tone::Busy;
+	it.phase = s == "starting" ? Phase::Starting : s == "installing" ? Phase::Running : s == "installed" ? Phase::Installed
+	         : s == "failed"   ? Phase::Failed   : Phase::Stopped;
+	it.look = s == "installing" ? Look::Active : s == "installed" ? Look::Done : s == "failed" ? Look::Failed : s == "stopped" ? Look::Paused : Look::Waiting;
+	it.eta = eta_of(it.total, it.done, it.speed, it.running);
+	it.metrics = it.total > 0 ? format_bytes(it.done) + " / " + format_bytes(it.total) : it.done > 0 ? format_bytes(it.done) : std::string("Size unavailable");
+	it.pace = joined({"Stream Install", it.eta >= 0 ? left_text(it.eta) : std::string()});
+	const std::string error = j.str("error");
+	it.note = !error.empty() ? error
+	          : s == "installed" ? "Package sent. Check the PS5 download list to confirm installation."
+	                             : "The PS5 installer sets the pace.";
+	it.details = joined({j.str("content_id"), j.integer("report_age_s") > 60 ? "Last installer request " + format_eta(j.integer("report_age_s")) + " ago" : std::string()});
+	return it;
+}
+
+std::vector<Item> items_of(const Snapshot &snapshot) {
+	std::vector<Item> items;
+	for (const json::Value &job : snapshot.jobs.value["jobs"].items())
+		items.push_back(job_item(job));
+	for (const json::Value &stream : snapshot.streams.value["streams"].items())
+		if (!stream.str("install").empty())  // the web page lists only entries that have an install state
+			items.push_back(install_item(stream));
+	return items;
+}
+
+std::vector<Item> ordered(const std::vector<Item> &items) {
+	std::vector<Item> active, other_jobs, other_installs, paused;
+	for (const Item &it : items)
+		if (it.install)
+			(it.raw == "starting" || it.raw == "installing" ? active : other_installs).push_back(it);
+	for (const Item &it : items) {
+		if (it.install)
+			continue;
+		if (one_of(it.raw, {"starting", "downloading", "unpacking", "moving"}))
+			active.push_back(it);
+		else if (it.raw == "paused")
+			paused.push_back(it);
+		else
+			other_jobs.push_back(it);
+	}
+	std::vector<Item> out = std::move(active);
+	out.insert(out.end(), other_jobs.begin(), other_jobs.end());
+	out.insert(out.end(), other_installs.begin(), other_installs.end());
+	out.insert(out.end(), paused.begin(), paused.end());
+	return out;
+}
+
+bool matches(const Item &item, Filter filter) {
+	switch (filter) {
+	case Filter::Active: return item.busy;  // jobs: queued to moving; installs: starting and installing
+	case Filter::Attention: return item.failed;
+	case Filter::All: break;
+	}
+	return true;
+}
+
+Counts counts_of(const std::vector<Item> &items) {
+	Counts c;
+	for (const Item &it : items) {
+		c.total++;
+		if (it.install) {
+			if (it.busy)
+				c.running++;
+		} else if (one_of(it.raw, {"starting", "downloading", "unpacking", "moving"})) {
+			c.running++;
+		} else if (it.raw == "queued") {
+			c.queued++;
+		}
+		if (it.failed)
+			c.attention++;
+		if (!it.install && it.raw == "done" && it.complete)
+			c.finished++;
+		if (!it.install && it.raw == "downloading")
+			c.speed += it.speed;
+	}
+	return c;
+}
+
+// ---------- actions ----------
+
+namespace {
+Action make(ActionKind kind, const char *label, bool danger = false) {
+	Action a;
+	a.kind = kind;
+	a.label = label;
+	a.danger = danger;
+	return a;
+}
+} // namespace
+
+std::vector<Action> actions_for(const Item &item, bool folder_picker) {
+	std::vector<Action> out;
+	if (item.install) {
+		if (item.busy) {
+			Action a = make(ActionKind::Stop, "Stop", true);
+			a.confirm = true;
+			a.heading = "Stop this install?";
+			a.body = "The PS5 stops getting this package. Its unfinished installation must be removed on the console.";
+			a.yes = "Stop";
+			a.no = "Keep going";
+			out.push_back(a);
+		} else {
+			out.push_back(make(ActionKind::Remove, "Remove from list"));
+		}
+	} else {
+		if (item.needpass)
+			out.push_back(make(ActionKind::Password, "Enter password"));
+		if (folder_picker && (item.nospace || item.raw == "paused"))
+			out.push_back(make(ActionKind::Move, "Choose another folder"));
+		if (item.busy && !item.post)
+			out.push_back(make(ActionKind::Pause, "Pause"));
+		if (one_of(item.raw, {"paused", "failed", "cancelled"}) && !item.needpass)
+			out.push_back(make(ActionKind::Resume, item.raw == "failed" ? "Retry" : "Resume"));
+		if (item.busy || item.raw == "paused" || item.raw == "failed") {
+			Action a = make(ActionKind::Cancel, "Cancel", true);
+			a.confirm = true;
+			if (item.post) {
+				a.heading = "Stop this operation?";
+				a.body = "Files already extracted or moved are kept. The current partial download is removed.";
+				a.yes = "Stop it";
+				a.no = "Keep going";
+			} else {
+				a.heading = "Cancel this download?";
+				a.body = "The partial file is deleted.";
+				a.yes = "Cancel download";
+				a.no = "Keep it";
+			}
+			out.push_back(a);
+		}
+		if (!item.busy)
+			out.push_back(make(ActionKind::Remove, "Remove from list"));
+	}
+	// ✕ on the card: password first, then Resume or Retry, then Pause, then Remove, then Stop
+	for (ActionKind want : {ActionKind::Password, ActionKind::Resume, ActionKind::Pause, ActionKind::Remove, ActionKind::Stop}) {
+		auto it = std::find_if(out.begin(), out.end(), [&](const Action &a) { return a.kind == want; });
+		if (it != out.end()) {
+			it->primary = true;
+			break;
+		}
+	}
+	return out;
+}
+
+const Action *primary_action(const std::vector<Action> &actions) {
+	for (const Action &a : actions)
+		if (a.primary)
+			return &a;
+	return nullptr;
+}
+
+Request request_for(const Item &item, ActionKind kind, const std::string &text) {
+	switch (kind) {
+	case ActionKind::Pause: return api::job_action("pause", item.id);
+	case ActionKind::Resume: return api::job_action("resume", item.id);
+	case ActionKind::Cancel: return api::job_action("cancel", item.id);
+	case ActionKind::Password: return api::job_password(item.id, text);
+	case ActionKind::Move: return api::job_move(item.id, text);
+	case ActionKind::Stop: return api::stream_remove(item.sid, true);
+	case ActionKind::Remove: break;
+	}
+	return item.install ? api::stream_remove(item.sid, false) : api::job_action("remove", item.id);
+}
+
+Request clear_request() { return api::job_action("clear", 0); }
+
+// ---------- rate ----------
+
+float rate_class(int64_t bytes_per_second) {
+	if (bytes_per_second <= 0)
+		return 0.0f;
+	const double t = (std::log10(static_cast<double>(bytes_per_second)) - std::log10(1.0e5)) / (std::log10(1.5e8) - std::log10(1.0e5));
+	return static_cast<float>(std::clamp(t, 0.0, 1.0));
+}
+
+float shimmer_speed(int64_t bytes_per_second) {
+	if (bytes_per_second <= 0)
+		return 0.0f;
+	return 36.0f + 364.0f * rate_class(bytes_per_second);
+}
+
+double chart_ceiling(double value) {
+	const double v = std::max(value, 1.0e6);
+	const double base = std::pow(10.0, std::floor(std::log10(v)));
+	for (double m : {1.0, 1.5, 2.0, 3.0, 5.0, 7.5, 10.0})
+		if (m * base >= v * 0.9999999)
+			return m * base;
+	return 10.0 * base;
+}
+
+} // namespace dm::dl
