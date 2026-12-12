@@ -103,6 +103,62 @@ TEST(settings_are_read_with_defaults_for_what_is_missing) {
 	CHECK_EQ(parse_download_settings(json::parse("{\"date_order\":7}").value).date_order, 0);   // only 1 means month first, as the web page
 }
 
+// debrid-manager: Task 10b. Installing finished downloads: the service's auto_install and delete_after_install
+TEST(install_settings_are_read_and_written_as_the_service_names_them) {
+	const DownloadSettings s = parse_download_settings(json::parse("{\"auto_install\":true,\"delete_after_install\":false,\"install_destination\":\"/mnt/usb0/homebrew\"}").value);
+	CHECK(s.auto_install);
+	CHECK(!s.delete_after_install);
+	CHECK_EQ(s.install_destination, "/mnt/usb0/homebrew");
+	const DownloadSettings none = parse_download_settings(json::parse("{}").value);
+	CHECK(!none.auto_install && !none.delete_after_install);
+
+	auto source = std::make_shared<FixedSource>(Snapshot());
+	ResultRouter router{*source};
+	SettingsStore store{router};
+	bool auto_install = false, delete_after = false;
+	std::vector<FormFields> posts;
+	source->respond([&](const Request &r) -> std::optional<FixedSource::Answer> {
+		if (r.path != "settings")
+			return std::nullopt;
+		if (r.post) {
+			posts.push_back(r.form);
+			for (const auto &f : r.form) {
+				if (f.first == "auto_install") auto_install = f.second == "1";
+				if (f.first == "delete_after_install") delete_after = f.second == "1";
+			}
+		}
+		return reply(200, std::string("{\"ok\":true,\"folder\":\"/data/x\",\"auto_install\":") + (auto_install ? "true" : "false") + ",\"delete_after_install\":" +
+		                      (delete_after ? "true" : "false") + ",\"install_destination\":\"/data/homebrew\"}", 0.0);
+	});
+	store.load();
+	for (int i = 0; i < 10; i++) {
+		source->tick(0.1);
+		router.pump();
+	}
+	CHECK(!store.value().auto_install);
+	store.set_auto_install(true);
+	CHECK(store.value().auto_install);   // at once
+	store.set_delete_after_install(true);
+	for (int i = 0; i < 10; i++) {
+		source->tick(0.1);
+		router.pump();
+	}
+	CHECK_EQ(posts.size(), static_cast<size_t>(2));
+	CHECK_EQ(posts[0].size(), static_cast<size_t>(1));
+	CHECK_EQ(field(posts[0], "auto_install"), "1");
+	CHECK_EQ(field(posts[1], "delete_after_install"), "1");
+	CHECK(store.value().auto_install && store.value().delete_after_install);
+	CHECK_EQ(store.value().install_destination, "/data/homebrew");
+	store.set_auto_install(false);
+	for (int i = 0; i < 10; i++) {
+		source->tick(0.1);
+		router.pump();
+	}
+	CHECK_EQ(field(posts[2], "auto_install"), "0");
+	CHECK(!store.value().auto_install);
+	CHECK(store.value().delete_after_install);
+}
+
 TEST(steppers_walk_the_pages_options) {
 	const std::vector<int> &c = connection_options();
 	CHECK_EQ(c.front(), 0);

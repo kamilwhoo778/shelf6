@@ -17,6 +17,9 @@ DownloadSettings parse_download_settings(const json::Value &doc) {
 	s.connections = static_cast<int>(doc.integer("connections", 0));
 	s.date_order = doc.integer("date_order") == 1 ? 1 : 0;
 	s.free = doc.has("free") ? doc.integer("free", -1) : -1;
+	s.auto_install = doc.flag("auto_install");
+	s.delete_after_install = doc.flag("delete_after_install");
+	s.install_destination = doc.str("install_destination");
 	return s;
 }
 
@@ -102,6 +105,10 @@ void SettingsStore::apply_locally(const SettingsChange &c) {
 		value_.auto_remove = c.auto_remove_completed != 0;
 	if (c.date_order >= 0)
 		value_.date_order = c.date_order;
+	if (c.auto_install >= 0)
+		value_.auto_install = c.auto_install != 0;
+	if (c.delete_after_install >= 0)
+		value_.delete_after_install = c.delete_after_install != 0;
 }
 
 void SettingsStore::change(const SettingsChange &c) {
@@ -157,6 +164,16 @@ void SettingsStore::set_connections(int n) {
 void SettingsStore::set_date_order(int order) {
 	SettingsChange c;
 	c.date_order = order == 1 ? 1 : 0;
+	change(c);
+}
+void SettingsStore::set_auto_install(bool on) {
+	SettingsChange c;
+	c.auto_install = on ? 1 : 0;
+	change(c);
+}
+void SettingsStore::set_delete_after_install(bool on) {
+	SettingsChange c;
+	c.delete_after_install = on ? 1 : 0;
 	change(c);
 }
 void SettingsStore::set_folder(const std::string &folder) {

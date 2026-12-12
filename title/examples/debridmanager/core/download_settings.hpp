@@ -19,6 +19,10 @@ struct DownloadSettings {
 	int connections = 0;         // per file, 0 = automatic
 	int date_order = 0;          // 0: DD/MM/YY, 1: MM/DD/YY
 	int64_t free = -1;           // free bytes in the folder, -1 unknown
+	// debrid-manager: Task 10b. Installing finished downloads (the service's auto_install, delete_after_install, install_destination)
+	bool auto_install = false;           // install what finishes by itself, with the title closed too
+	bool delete_after_install = false;   // remove the files once the installation is confirmed
+	std::string install_destination;
 };
 DownloadSettings parse_download_settings(const json::Value &doc);
 
@@ -58,6 +62,8 @@ public:
 	void set_parallel(int n);
 	void set_connections(int n);
 	void set_date_order(int order);
+	void set_auto_install(bool on);
+	void set_delete_after_install(bool on);
 	void set_folder(const std::string &folder);
 
 private:

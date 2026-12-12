@@ -22,6 +22,9 @@ public:
 	virtual uint64_t submit(Request request) = 0;
 	virtual std::vector<ActionResult> take_results() = 0;
 	virtual void set_downloads_open(bool open) {}
+	// debrid-manager: Task 10b. The Install section, or a finished download's Install button, is on screen (or a finished download is being
+	// looked at for its "Ready to install"): GET installs is polled while this is true
+	virtual void set_installs_wanted(bool wanted) {}
 	virtual void refresh() {}
 	// After a failure: look for the service again
 	virtual void retry() {}
@@ -37,6 +40,7 @@ public:
 	uint64_t submit(Request request) override { return worker_.submit(std::move(request)); }
 	std::vector<ActionResult> take_results() override { return worker_.take_results(); }
 	void set_downloads_open(bool open) override { worker_.set_downloads_open(open); }
+	void set_installs_wanted(bool wanted) override { worker_.set_installs_wanted(wanted); }
 	void refresh() override { worker_.refresh(); }
 	void retry() override { worker_.retry(); }
 
@@ -74,11 +78,13 @@ public:
 	uint64_t submit(Request request) override;
 	std::vector<ActionResult> take_results() override;
 	void set_downloads_open(bool open) override { downloads_open = open; }
+	void set_installs_wanted(bool wanted) override { installs_wanted = wanted; }
 	void refresh() override { refreshes++; }
 	void retry() override { retries++; }
 
 	std::vector<Request> submitted;
 	bool downloads_open = false;
+	bool installs_wanted = false;
 	int refreshes = 0;
 	int retries = 0;
 

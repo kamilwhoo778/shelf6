@@ -1,0 +1,943 @@
+// The Install section's model: the service's answer as items, the words and the buttons, the order and the counts, the
+// ShadowMountPlus banner, the drives and their room, "Ready to install" once per download, the refusals (a confirmation, the base
+// game first, a plain message) and the flow that answers them, and the picture cache (decoding, uploading, revisions, limits).
+#include "check.hpp"
+#include "fixture_service.hpp"
+#include "image_cache.hpp"
+#include "installs.hpp"
+
+#include <chrono>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <thread>
+
+using namespace dm;
+using namespace dm::inst;
+
+namespace {
+
+std::string fixture_dir() {
+	const char *dir = std::getenv("DM_FIXTURES");
+	return dir ? dir : ".";
+}
+
+std::string fixture(const std::string &name) {
+	std::ifstream file(fixture_dir() + "/" + name, std::ios::binary);
+	std::ostringstream text;
+	text << file.rdbuf();
+	return text.str();
+}
+
+json::Value parse(const std::string &text) {
+	json::ParseResult r = json::parse(text);
+	if (!r.ok) {
+		std::printf("  bad JSON: %s\n", r.error.c_str());
+		check::failures()++;
+	}
+	return r.value;
+}
+
+Installs ready() { return parse_installs(parse(fixture("installs-ready.json"))); }
+
+const Item *find(const Installs &installs, const std::string &name) {
+	for (const Item &it : installs.items)
+		if (it.name == name)
+			return &it;
+	return nullptr;
+}
+
+Reply refusal_reply(int status, const std::string &body) {
+	HttpResponse r;
+	r.status = status;
+	r.body = body;
+	r.connected = true;
+	return interpret(r);
+}
+
+} // namespace
+
+TEST(parses_the_services_installs_answer) {
+	const Installs in = ready();
+	CHECK(in.known);
+	CHECK_EQ(in.items.size(), 9u);
+	CHECK(in.smp.known && in.smp.available && in.smp.pkg_install && in.smp.install_game_source);
+	CHECK_EQ(in.smp.version, "1.7");
+	CHECK(in.settings.delete_after_install);
+	CHECK(!in.settings.auto_install);
+	CHECK_EQ(in.settings.install_destination, "/data/homebrew");
+	// queue and current are null until the service has asked ShadowMountPlus
+	CHECK(!in.queue.known);
+	CHECK(!in.current.known);
+	const Item *tidal = find(in, "Tidal.Vault");
+	CHECK(tidal != nullptr);
+	if (tidal) {
+		CHECK(tidal->source == Source::Folder);
+		CHECK(tidal->kind == Kind::Base);
+		CHECK_EQ(tidal->title_id, "PPSA90102");
+		CHECK_EQ(tidal->title_name, "Tidal Vault");
+		CHECK(tidal->has_icon);
+		CHECK(tidal->state == State::Ready);
+		CHECK(tidal->can_install);
+		CHECK_EQ(tidal->job_id, 21);
+	}
+	const Item *dlc = find(in, "Lantern.Keeper.Frost.Pack.pkg");
+	CHECK(dlc && dlc->kind == Kind::Dlc && dlc->base_missing && !dlc->base_path.empty());
+	CHECK(find(in, "Paper.Comet.exfat")->source == Source::Image);
+	// the queue and the current job of a running install
+	const Installs run = parse_installs(parse(fixture("installs-progress.json")));
+	CHECK(run.queue.known && run.queue.running);
+	CHECK_EQ(run.queue.entries.size(), 3u);
+	CHECK_EQ(run.queue.total, 3);
+	CHECK(run.current.known && run.current.active && run.current.cancellable);
+	CHECK_EQ(run.current.percent, 42);
+	CHECK_EQ(run.installing, 1);
+	// not an object: nothing known
+	CHECK(!parse_installs(json::Value()).known);
+}
+
+TEST(a_missing_can_install_means_it_can_be_installed) {
+	const Installs in = parse_installs(parse("{\"ok\":true,\"items\":[{\"path\":\"/a/b.pkg\",\"name\":\"b.pkg\",\"source_type\":\"pkg\",\"state\":\"ready\"}]}"));
+	CHECK_EQ(in.items.size(), 1u);
+	CHECK(in.items[0].can_install);
+	CHECK(in.items[0].kind == Kind::Unknown);
+}
+
+TEST(titles_and_labels) {
+	const Installs in = ready();
+	CHECK_EQ(title_of(*find(in, "Tidal.Vault")), "Tidal Vault");
+	// an image has no title: its file name, without the extension, with spaces for dots
+	CHECK_EQ(title_of(*find(in, "Paper.Comet.exfat")), "Paper Comet");
+	CHECK_EQ(kind_label(*find(in, "Lantern.Keeper.pkg")), "Base game");
+	CHECK_EQ(kind_label(*find(in, "Lantern.Keeper.Update.pkg")), "Patch");
+	CHECK_EQ(kind_label(*find(in, "Lantern.Keeper.Frost.Pack.pkg")), "DLC");
+	CHECK_EQ(kind_label(*find(in, "Paper.Comet.exfat")), "Disk image");
+	CHECK_EQ(kind_label(*find(in, "Tidal.Vault")), "Game folder");
+	Item unknown;
+	unknown.name = "x.pkg";
+	CHECK_EQ(kind_label(unknown), "Package");
+	CHECK_EQ(meta_line(*find(in, "Lantern.Keeper.pkg")), "Base game  \xC2\xB7  01.000.000  \xC2\xB7  18.6 GB");
+	CHECK_EQ(meta_line(unknown), "Package");
+}
+
+TEST(the_words_for_each_state) {
+	const Installs in = ready();
+	Words w = words_of(*find(in, "Lantern.Keeper.pkg"), -1.0);
+	CHECK_EQ(w.chip, "Ready");
+	CHECK_EQ(w.detail, "Ready to install");
+	w = words_of(*find(in, "Tidal.Vault"), -1.0);
+	CHECK_EQ(w.detail, "Ready to add to your library");
+	// already installed
+	w = words_of(*find(in, "Ember.Frontier.pkg"), -1.0);
+	CHECK_EQ(w.chip, "Installed");
+	CHECK(w.tone == Tone::Good);
+	CHECK_EQ(w.detail, "Version 01.003.000 is already installed");
+	// failed: the service's own sentence
+	w = words_of(*find(in, "Hollow.Crown.pkg"), -1.0);
+	CHECK_EQ(w.chip, "Failed");
+	CHECK(w.tone == Tone::Bad);
+	CHECK_EQ(w.detail, "The console's installer could not read the package.");
+	CHECK(!w.hint.empty());
+	// cleaned up, and kept with the reason
+	w = words_of(*find(in, "Nightfall.Loop.pkg"), -1.0);
+	CHECK_EQ(w.chip, "Cleaned up");
+	CHECK_EQ(w.detail, "Installed and cleaned up");
+	w = words_of(*find(in, "Neon.District"), -1.0);
+	CHECK_EQ(w.chip, "Installed");
+	CHECK_EQ(w.detail, "Installed, files kept: ShadowMountPlus runs it from the downloaded files.");
+	// a patch or DLC without its base
+	w = words_of(*find(in, "Lantern.Keeper.Frost.Pack.pkg"), -1.0);
+	CHECK_EQ(w.chip, "Needs the base game");
+	CHECK(w.tone == Tone::Warning);
+	CHECK_EQ(w.detail, "The base game is not installed.");
+	// running: with and without a percent
+	Item running = *find(in, "Lantern.Keeper.pkg");
+	running.state = State::Installing;
+	CHECK_EQ(words_of(running, 0.42).chip, "Installing 42%");
+	CHECK_EQ(words_of(running, -1.0).chip, "Installing");
+	running.state = State::Queued;
+	CHECK_EQ(words_of(running, -1.0).chip, "Waiting");
+	running.state = State::Starting;
+	CHECK_EQ(words_of(running, -1.0).chip, "Starting");
+	// cleanup pending / kept without a reason
+	Item pending = *find(in, "Ember.Frontier.pkg");
+	pending.state = State::Installed;
+	pending.cleanup = Cleanup::Pending;
+	CHECK_EQ(words_of(pending, -1.0).detail, "Installed. Checking before the files are removed");
+	pending.cleanup = Cleanup::Kept;
+	pending.kept_reason.clear();
+	CHECK_EQ(words_of(pending, -1.0).detail, "Installed, files kept");
+}
+
+TEST(without_shadowmountplus_a_folder_says_what_it_needs) {
+	const Installs in = parse_installs(parse(fixture("installs-no-smp.json")));
+	const Item *folder = find(in, "Tidal.Vault");
+	CHECK(folder && !folder->can_install);
+	const Words w = words_of(*folder, -1.0);
+	CHECK_EQ(w.chip, "Needs ShadowMountPlus");
+	CHECK_EQ(w.detail, "Installing game folders and images needs ShadowMountPlus.");
+	const Action a = action_for(*folder);
+	CHECK(!a.enabled);
+	CHECK_EQ(a.reason, "Installing game folders and images needs ShadowMountPlus.");
+	// a package without ShadowMountPlus goes through the console's installer: it can be installed
+	const Item *pkg = find(in, "Lantern.Keeper.pkg");
+	CHECK(pkg && pkg->can_install && pkg->kind == Kind::Unknown);
+	CHECK(action_for(*pkg).enabled);
+}
+
+TEST(what_the_button_does) {
+	const Installs in = ready();
+	Action a = action_for(*find(in, "Lantern.Keeper.pkg"));
+	CHECK(a.kind == ActionKind::Install);
+	CHECK_EQ(a.label, "Install");
+	CHECK(!a.needs_destination());
+	a = action_for(*find(in, "Tidal.Vault"));
+	CHECK(a.kind == ActionKind::AddToLibrary);
+	CHECK_EQ(a.label, "Add to library");
+	CHECK(a.needs_destination());
+	a = action_for(*find(in, "Paper.Comet.exfat"));
+	CHECK(a.kind == ActionKind::AddToLibrary);
+	// installed: again (the service asks to confirm)
+	a = action_for(*find(in, "Ember.Frontier.pkg"));
+	CHECK(a.kind == ActionKind::InstallAgain);
+	CHECK_EQ(a.label, "Install again");
+	a = action_for(*find(in, "Neon.District"));
+	CHECK(a.kind == ActionKind::AddAgain);
+	CHECK(a.needs_destination());
+	// failed: retry
+	a = action_for(*find(in, "Hollow.Crown.pkg"));
+	CHECK(a.kind == ActionKind::Retry);
+	CHECK_EQ(a.label, "Retry");
+	// cleaned up: nothing, and why
+	a = action_for(*find(in, "Nightfall.Loop.pkg"));
+	CHECK(a.kind == ActionKind::None);
+	CHECK(!a.reason.empty());
+	// running: cancel
+	Item q = *find(in, "Lantern.Keeper.pkg");
+	q.state = State::Queued;
+	a = action_for(q);
+	CHECK(a.kind == ActionKind::Cancel);
+	CHECK_EQ(a.label, "Cancel install");
+	q.state = State::Installing;
+	CHECK(action_for(q).kind == ActionKind::Cancel);
+}
+
+TEST(a_removed_item_is_cleaned_up_and_cannot_be_installed_again) {
+	Item it;
+	it.name = "x.pkg";
+	it.state = State::Installed;
+	it.deleted_after_install = true;
+	CHECK(it.removed());
+	CHECK(action_for(it).kind == ActionKind::None);
+	CHECK_EQ(words_of(it, -1.0).detail, "Installed and cleaned up");
+	Item by_cleanup;
+	by_cleanup.cleanup = Cleanup::Deleted;
+	CHECK(by_cleanup.removed());
+}
+
+TEST(the_list_is_ordered_for_the_screen_and_counted) {
+	const Installs in = parse_installs(parse(fixture("installs-progress.json")));
+	const std::vector<Item> list = ordered(in.items);
+	CHECK_EQ(list.size(), 6u);
+	CHECK(list[0].state == State::Installing);
+	CHECK(list[1].state == State::Queued && list[2].state == State::Queued);
+	CHECK(list[3].state == State::Ready && list[4].state == State::Ready);
+	CHECK(list.back().removed());   // cleaned up last
+	const Counts c = counts_of(in.items);
+	CHECK_EQ(c.total, 6);
+	CHECK_EQ(c.busy, 3);
+	CHECK_EQ(c.ready, 2);
+	CHECK_EQ(c.installed, 1);
+	CHECK_EQ(c.failed, 0);
+	CHECK_EQ(status_line(c), "2 ready to install  \xC2\xB7  3 installing");
+
+	// everything the service listed: the folder, the base, the patch, the DLC (it can go in with its base first) and the image are
+	// ready; one failed; the installed one, the cleaned-up one and the one kept in place are installed
+	const Installs all = ready();
+	const Counts a = counts_of(all.items);
+	CHECK_EQ(a.total, 9);
+	CHECK_EQ(a.ready, 5);
+	CHECK_EQ(a.failed, 1);
+	CHECK_EQ(a.installed, 3);
+	CHECK_EQ(a.busy, 0);
+}
+
+TEST(the_status_line_in_each_case) {
+	Counts c;
+	CHECK_EQ(status_line(c), "Nothing to install");
+	c.installed = 2;
+	CHECK_EQ(status_line(c), "Everything is installed");
+	c.failed = 1;
+	CHECK_EQ(status_line(c), "1 failed");
+	c.ready = 3;
+	c.busy = 1;
+	CHECK_EQ(status_line(c), "3 ready to install  \xC2\xB7  1 installing  \xC2\xB7  1 failed");
+}
+
+TEST(the_progress_of_an_install) {
+	Installs in = parse_installs(parse(fixture("installs-progress.json")));
+	const Item &running = in.items[0];
+	CHECK(running.state == State::Installing);
+	// the item's own progress
+	const double f = fraction_of(in, running);
+	CHECK(f > 0.41 && f < 0.43);
+	// without it: the service's current job when it is this one
+	Item bare = running;
+	bare.done = bare.total = 0;
+	const double g = fraction_of(in, bare);
+	CHECK(g > 0.419 && g < 0.421);
+	in.current.title_id = "PPSA90999";
+	CHECK(fraction_of(in, bare) < 0.0);
+	// not running: no fraction
+	Item idle = running;
+	idle.state = State::Ready;
+	CHECK(fraction_of(in, idle) < 0.0);
+}
+
+TEST(the_shadowmountplus_banner) {
+	Installs in = ready();
+	CHECK(!banner_of(in.smp, true).show);
+	// missing: provisional on the first answer, said once settled
+	const Installs none = parse_installs(parse(fixture("installs-no-smp.json")));
+	CHECK(!banner_of(none.smp, false).show);
+	Banner b = banner_of(none.smp, true);
+	CHECK(b.show && b.problem);
+	CHECK_EQ(b.title, "ShadowMountPlus was not found");
+	CHECK(b.body.find("console's installer") != std::string::npos);
+	CHECK(b.body.find("game folders and images") != std::string::npos || b.body.find("Game folders and images") != std::string::npos);
+	// limited: what is missing
+	Smp limited = in.smp;
+	limited.pkg_install = false;
+	b = banner_of(limited, false);
+	CHECK(b.show && !b.problem);
+	CHECK_EQ(b.title, "This ShadowMountPlus cannot install packages");
+	CHECK(b.body.find("Version 1.7") != std::string::npos);
+	limited.pkg_install = true;
+	limited.install_game_source = false;
+	CHECK_EQ(banner_of(limited, true).title, "This ShadowMountPlus cannot add game folders and images");
+	limited.pkg_install = false;
+	CHECK_EQ(banner_of(limited, true).title, "This ShadowMountPlus cannot install anything from here");
+	// nothing known yet: nothing said
+	CHECK(!banner_of(Smp(), true).show);
+}
+
+TEST(the_drives_and_their_room) {
+	const Destinations d = parse_destinations(parse(fixture("installs-destinations.json")));
+	CHECK(d.known && d.available);
+	CHECK_EQ(d.drives.size(), 3u);
+	CHECK_EQ(d.drives[0].label, "Internal storage");
+	CHECK_EQ(d.drives[0].path, "/data/homebrew");
+	CHECK(d.drives[1].exists);
+	CHECK(!d.drives[2].exists);
+	// the last choice is preselected
+	CHECK_EQ(d.selected, "/mnt/usb0/homebrew");
+	CHECK_EQ(selected_index(d), 1);
+	Destinations gone = d;
+	gone.selected = "/mnt/usb7/homebrew";
+	CHECK_EQ(selected_index(gone), 0);
+	// the service's rule: size, 5 % more and 1 GiB
+	const int64_t gib = int64_t(1) << 30;
+	CHECK_EQ(room_needed(20 * gib), 20 * gib + gib + gib);
+	CHECK(fits(d.drives[1], 36 * gib));
+	CHECK(!fits(d.drives[2], 36 * gib));   // 23 GB free
+	CHECK(fits(d.drives[2], 20 * gib));
+	Drive ro = d.drives[0];
+	ro.read_only = true;
+	CHECK(!fits(ro, 1));
+	CHECK(!parse_destinations(json::Value()).known);
+}
+
+TEST(ready_to_install_is_said_once_per_download) {
+	ReadyWatcher w;
+	Installs in = ready();
+	// a download nobody expected says nothing
+	CHECK(w.observe(in, 1000).empty());
+	w.expect(22, 1000);
+	CHECK(w.waiting());
+	// its items are not there yet: still waiting
+	Installs empty;
+	empty.known = true;
+	CHECK(w.observe(empty, 2000).empty());
+	CHECK(w.waiting());
+	// they came: one message, and no more
+	std::vector<std::string> said = w.observe(in, 3000);
+	CHECK_EQ(said.size(), 1u);
+	if (!said.empty())
+		CHECK_EQ(said[0], "Lantern Keeper and 2 more are ready to install.");
+	CHECK(!w.waiting());
+	CHECK(w.observe(in, 4000).empty());
+	w.expect(22, 5000);   // the same download again: told already
+	CHECK(!w.waiting());
+	// one item: its title
+	w.expect(21, 5000);
+	said = w.observe(in, 6000);
+	CHECK_EQ(said.size(), 1u);
+	if (!said.empty())
+		CHECK_EQ(said[0], "Tidal Vault is ready to install.");
+	// a download whose items are installed or being installed already says nothing
+	w.expect(24, 7000);
+	CHECK(w.observe(in, 8000).empty());
+	CHECK(!w.waiting());
+	// one with no items at all gives up after the wait
+	w.expect(99, 10000);
+	CHECK(w.observe(in, 11000).empty());
+	CHECK(w.waiting());
+	CHECK(w.observe(in, 10000 + ReadyWatcher::kWaitMs).empty());
+	CHECK(!w.waiting());
+}
+
+TEST(the_installs_monitor_parses_once_per_answer) {
+	InstallsMonitor m;
+	Snapshot s;
+	CHECK(!m.observe(s));
+	s.installs.value = parse(fixture("installs-ready.json"));
+	s.installs.at_ms = 5000;
+	s.installs_answers = 1;
+	CHECK(m.observe(s));
+	CHECK_EQ(m.value().items.size(), 9u);
+	CHECK_EQ(m.revision(), 1u);
+	CHECK(!m.observe(s));   // the same answer
+	s.installs.at_ms = 6000;
+	s.installs_answers = 2;
+	CHECK(m.observe(s));
+	CHECK_EQ(m.revision(), 2u);
+	CHECK_EQ(m.items_of_job(22).size(), 3u);
+	CHECK(m.job_installable(22));
+	CHECK(!m.job_installable(27));   // cleaned up
+	CHECK(!m.job_installable(1000));
+}
+
+TEST(a_refusal_is_read_from_the_services_answer) {
+	Reply ok;
+	ok.ok = true;
+	CHECK(refusal_of(ok).kind == Refusal::Kind::None);
+
+	Refusal r = refusal_of(refusal_reply(409, "{\"ok\":false,\"error\":\"Already installed.\",\"code\":\"already_installed\",\"needs_confirmation\":true,\"offer_base_first\":false,\"base_path\":\"\"}"));
+	CHECK(r.kind == Refusal::Kind::Confirm);
+	CHECK_EQ(r.sentence, "Already installed.");
+	CHECK_EQ(r.code, "already_installed");
+
+	r = refusal_of(refusal_reply(409, "{\"ok\":false,\"error\":\"The base game is not installed.\",\"code\":\"base_missing\",\"needs_confirmation\":false,\"offer_base_first\":true,\"base_path\":\"/data/x/base.pkg\"}"));
+	CHECK(r.kind == Refusal::Kind::BaseFirst);
+	CHECK_EQ(r.base_path, "/data/x/base.pkg");
+
+	r = refusal_of(refusal_reply(507, "{\"ok\":false,\"error\":\"There is not enough room on the console to install this. It needs about 3.0 GB and 2.1 GB is free.\",\"code\":\"space\",\"needs_confirmation\":false,\"offer_base_first\":false}"));
+	CHECK(r.kind == Refusal::Kind::Message);
+	CHECK_EQ(r.code, "space");
+	CHECK(r.sentence.find("It needs about 3.0 GB") != std::string::npos);
+
+	// an answer that is not JSON still gives a sentence
+	r = refusal_of(refusal_reply(502, "<html>"));
+	CHECK(r.kind == Refusal::Kind::Message);
+	CHECK(!r.sentence.empty());
+
+	// nobody answered
+	Reply down;
+	down.unreachable = true;
+	r = refusal_of(down);
+	CHECK_EQ(r.sentence, "The Debrid Manager service did not answer.");
+}
+
+namespace {
+
+struct Rig {
+	std::shared_ptr<FixtureService> service = std::make_shared<FixtureService>(fixture_dir());
+	std::shared_ptr<FixedSource> source;
+	std::unique_ptr<ResultRouter> router;
+	ToastQueue toasts;
+	std::unique_ptr<InstallFlow> flow;
+
+	Rig() {
+		Snapshot s;
+		s.seq = 1;
+		s.daemon.state = DaemonState::Connected;
+		source = std::make_shared<FixedSource>(s);
+		auto svc = service;
+		source->respond([svc](const Request &r) { return (*svc)(r); });
+		router = std::make_unique<ResultRouter>(*source);
+		flow = std::make_unique<InstallFlow>(*router, toasts);
+	}
+	void settle(int steps = 6) {
+		for (int i = 0; i < steps; i++) {
+			source->tick(0.2);
+			router->pump();
+		}
+	}
+	// the form of the n-th request to this route, as "a=b&c=d"
+	std::string form_of(const std::string &route, size_t n = 0) const {
+		size_t seen = 0;
+		for (const Request &r : source->submitted)
+			if (r.path == route && seen++ == n)
+				return encode_form(r.form);
+		return "(none)";
+	}
+	size_t count(const std::string &route) const {
+		size_t n = 0;
+		for (const Request &r : source->submitted)
+			if (r.path == route)
+				n++;
+		return n;
+	}
+};
+
+const char *kConfirmBody = "{\"ok\":false,\"error\":\"A newer version 01.010.000 is already installed. Installing this older one needs your confirmation.\","
+                           "\"code\":\"older\",\"needs_confirmation\":true,\"offer_base_first\":false,\"base_path\":\"\"}";
+const char *kBaseBody = "{\"ok\":false,\"error\":\"The base game is not installed.\",\"code\":\"base_missing\",\"needs_confirmation\":false,"
+                        "\"offer_base_first\":true,\"base_path\":\"/data/debrid-manager/downloads/Lantern.Keeper/Lantern.Keeper.pkg\"}";
+
+} // namespace
+
+TEST(an_accepted_install_sends_the_path_and_the_destination_for_a_folder) {
+	Rig rig;
+	const Installs in = ready();
+	rig.flow->add(*find(in, "Tidal.Vault"), "/mnt/usb0/homebrew");
+	rig.settle();
+	CHECK_EQ(rig.count("installs/add"), 1u);
+	CHECK_EQ(rig.form_of("installs/add"), "path=%2Fdata%2Fdebrid-manager%2Fdownloads%2FTidal.Vault.Rift.Keeper%2FTidal.Vault&destination=%2Fmnt%2Fusb0%2Fhomebrew");
+	CHECK(rig.flow->take_accepted());
+	CHECK(!rig.flow->take_accepted());
+	CHECK(!rig.flow->prompt().open);
+	CHECK(rig.toasts.empty());
+	// a package carries no destination
+	rig.flow->add(*find(in, "Lantern.Keeper.pkg"), "/mnt/usb0/homebrew");
+	rig.settle();
+	CHECK_EQ(rig.form_of("installs/add", 1), "path=%2Fdata%2Fdebrid-manager%2Fdownloads%2FLantern.Keeper%2FLantern.Keeper.pkg");
+}
+
+TEST(a_guard_that_wants_confirmation_asks_and_resends_with_confirm) {
+	Rig rig;
+	rig.service->body("installs/add", kConfirmBody, 409);
+	const Installs in = ready();
+	rig.flow->add(*find(in, "Ember.Frontier.pkg"), "");
+	rig.settle();
+	CHECK(rig.flow->prompt().open);
+	CHECK_EQ(rig.flow->prompt().heading, "Install an older version?");
+	CHECK_EQ(rig.flow->prompt().body, "A newer version 01.010.000 is already installed. Installing this older one needs your confirmation.");
+	CHECK_EQ(rig.flow->prompt().yes, "Install");
+	CHECK_EQ(rig.flow->prompt().no, "Cancel");
+	CHECK(rig.toasts.empty());   // a question, not a toast
+	CHECK(!rig.flow->take_accepted());
+	// yes: the same request again with confirm=1
+	rig.service = std::make_shared<FixtureService>(fixture_dir());   // (the next answer is the plain one)
+	auto svc = rig.service;
+	rig.source->respond([svc](const Request &r) { return (*svc)(r); });
+	rig.flow->answer(true);
+	rig.settle();
+	CHECK(!rig.flow->prompt().open);
+	CHECK_EQ(rig.count("installs/add"), 2u);
+	CHECK_EQ(rig.form_of("installs/add", 1), "path=%2Fdata%2Fdebrid-manager%2Fdownloads%2FEmber.Frontier%2FEmber.Frontier.pkg&confirm=1");
+	CHECK(rig.flow->take_accepted());
+}
+
+TEST(saying_no_to_the_question_sends_nothing) {
+	Rig rig;
+	rig.service->body("installs/add", kConfirmBody, 409);
+	const Installs in = ready();
+	rig.flow->add(*find(in, "Ember.Frontier.pkg"), "");
+	rig.settle();
+	CHECK(rig.flow->prompt().open);
+	rig.flow->answer(false);
+	rig.settle();
+	CHECK(!rig.flow->prompt().open);
+	CHECK_EQ(rig.count("installs/add"), 1u);
+	CHECK(!rig.flow->take_accepted());
+}
+
+TEST(already_installed_asks_in_its_own_words) {
+	Rig rig;
+	rig.service->body("installs/add", "{\"ok\":false,\"error\":\"Already installed.\",\"code\":\"already_installed\",\"needs_confirmation\":true,\"offer_base_first\":false,\"base_path\":\"\"}", 409);
+	const Installs in = ready();
+	rig.flow->add(*find(in, "Ember.Frontier.pkg"), "");
+	rig.settle();
+	CHECK_EQ(rig.flow->prompt().heading, "Install it again?");
+	CHECK_EQ(rig.flow->prompt().body, "Already installed.");
+}
+
+TEST(a_patch_without_its_base_offers_the_base_first) {
+	Rig rig;
+	rig.service->body("installs/add", kBaseBody, 409);
+	const Installs in = ready();
+	rig.flow->add(*find(in, "Lantern.Keeper.Frost.Pack.pkg"), "");
+	rig.settle();
+	CHECK(rig.flow->prompt().open);
+	CHECK_EQ(rig.flow->prompt().heading, "The base game is not installed.");
+	CHECK_EQ(rig.flow->prompt().yes, "Install the base game first");
+	CHECK(rig.toasts.empty());
+	rig.service = std::make_shared<FixtureService>(fixture_dir());
+	auto svc = rig.service;
+	rig.source->respond([svc](const Request &r) { return (*svc)(r); });
+	rig.flow->answer(true);
+	rig.settle();
+	CHECK_EQ(rig.form_of("installs/add", 1), "path=%2Fdata%2Fdebrid-manager%2Fdownloads%2FLantern.Keeper%2FLantern.Keeper.Frost.Pack.pkg&base_first=1");
+	CHECK(rig.flow->take_accepted());
+}
+
+TEST(a_confirmation_then_the_base_keeps_both_flags) {
+	// older version AND missing base: after the confirmation the next refusal offers the base, and the answer sends both
+	Rig rig;
+	rig.service->body("installs/add", kConfirmBody, 409);
+	const Installs in = ready();
+	rig.flow->add(*find(in, "Lantern.Keeper.Update.pkg"), "");
+	rig.settle();
+	rig.service = std::make_shared<FixtureService>(fixture_dir());
+	rig.service->body("installs/add", kBaseBody, 409);
+	auto svc = rig.service;
+	rig.source->respond([svc](const Request &r) { return (*svc)(r); });
+	rig.flow->answer(true);
+	rig.settle();
+	CHECK(rig.flow->prompt().open);
+	CHECK_EQ(rig.flow->prompt().yes, "Install the base game first");
+	rig.service = std::make_shared<FixtureService>(fixture_dir());
+	auto svc2 = rig.service;
+	rig.source->respond([svc2](const Request &r) { return (*svc2)(r); });
+	rig.flow->answer(true);
+	rig.settle();
+	CHECK_EQ(rig.form_of("installs/add", 2), "path=%2Fdata%2Fdebrid-manager%2Fdownloads%2FLantern.Keeper%2FLantern.Keeper.Update.pkg&confirm=1&base_first=1");
+}
+
+TEST(any_other_refusal_is_a_toast_in_the_services_sentence) {
+	Rig rig;
+	rig.service->body("installs/add",
+	                  "{\"ok\":false,\"error\":\"There is not enough room on USB drive 1 to install this. It needs about 3.0 GB and 2.1 GB is free.\",\"code\":\"space\","
+	                  "\"needs_confirmation\":false,\"offer_base_first\":false}",
+	                  507);
+	const Installs in = ready();
+	rig.flow->add(*find(in, "Tidal.Vault"), "/mnt/usb0/homebrew");
+	rig.settle();
+	CHECK(!rig.flow->prompt().open);
+	CHECK_EQ(rig.toasts.items().size(), 1u);
+	if (!rig.toasts.items().empty()) {
+		CHECK_EQ(rig.toasts.items()[0].text, "There is not enough room on USB drive 1 to install this. It needs about 3.0 GB and 2.1 GB is free.");
+		CHECK(rig.toasts.items()[0].kind == ToastKind::Error);
+	}
+	CHECK(!rig.flow->take_accepted());
+	// the removed item: the daemon's 409 says so
+	rig.service = std::make_shared<FixtureService>(fixture_dir());
+	rig.service->body("installs/add", "{\"ok\":false,\"error\":\"This was installed and its files were removed.\",\"code\":\"removed\"}", 409);
+	auto svc = rig.service;
+	rig.source->respond([svc](const Request &r) { return (*svc)(r); });
+	rig.flow->add(*find(in, "Nightfall.Loop.pkg"), "");
+	rig.settle();
+	CHECK_EQ(rig.toasts.items().back().text, "This was installed and its files were removed.");
+}
+
+TEST(cancel_and_rescan_requests) {
+	Rig rig;
+	const Installs in = parse_installs(parse(fixture("installs-progress.json")));
+	rig.flow->cancel(in.items[0]);
+	rig.flow->cancel_all();
+	rig.flow->rescan();
+	rig.settle();
+	CHECK_EQ(rig.form_of("installs/cancel", 0), "path=%2Fdata%2Fdebrid-manager%2Fdownloads%2FLantern.Keeper%2FLantern.Keeper.pkg");
+	CHECK_EQ(rig.form_of("installs/cancel", 1), "");
+	CHECK_EQ(rig.count("installs/rescan"), 1u);
+	CHECK(rig.flow->take_accepted());
+	// a cancel the service refuses is a toast
+	rig.service->body("installs/cancel", "{\"ok\":false,\"error\":\"That is not something being installed.\"}", 404);
+	rig.flow->cancel(in.items[1]);
+	rig.settle();
+	CHECK_EQ(rig.toasts.items().back().text, "That is not something being installed.");
+}
+
+TEST(install_requests_are_what_the_service_takes) {
+	Request r = api::installs();
+	CHECK(!r.post);
+	CHECK_EQ(r.path, "installs");
+	r = api::installs_rescan();
+	CHECK(r.post);
+	CHECK_EQ(r.path, "installs/rescan");
+	r = api::installs_destinations();
+	CHECK_EQ(r.path, "installs/destinations");
+	r = api::installs_icon("/data/a b/x.pkg");
+	CHECK(r.binary);
+	CHECK(!r.post);
+	CHECK_EQ(r.path, "installs/icon?path=%2Fdata%2Fa%20b%2Fx.pkg");
+	r = api::installs_art("/data/g", "pic1");
+	CHECK(r.binary);
+	CHECK_EQ(r.path, "installs/art?path=%2Fdata%2Fg&kind=pic1");
+	r = api::installs_add("/p", "/d", true, true);
+	CHECK(r.post);
+	CHECK_EQ(encode_form(r.form), "path=%2Fp&destination=%2Fd&confirm=1&base_first=1");
+	CHECK_EQ(encode_form(api::installs_add("/p", "", false, false).form), "path=%2Fp");
+}
+
+TEST(a_file_answer_is_bytes_a_404_is_a_sentence) {
+	HttpResponse r;
+	r.status = 200;
+	r.body = "\x89PNG";
+	r.connected = true;
+	Reply ok = interpret_file(r);
+	CHECK(ok.ok);
+	CHECK_EQ(ok.body, "\x89PNG");
+	r.status = 404;
+	Reply none = interpret_file(r);
+	CHECK(!none.ok);
+	CHECK_EQ(none.status, 404);
+	CHECK(!none.error.empty());
+	r.status = 200;
+	r.body.clear();
+	CHECK(!interpret_file(r).ok);   // an empty picture is none
+	HttpResponse down;
+	down.error = "did not answer";
+	CHECK(interpret_file(down).unreachable);
+}
+
+// ---------- the pictures ----------
+
+namespace {
+
+struct FakeHost : TextureHost {
+	std::uint32_t next = 100;
+	std::vector<std::uint32_t> created, destroyed;
+	std::vector<std::pair<int, int>> sizes;
+	std::uint32_t create(int w, int h, const std::uint8_t *rgba) override {
+		(void)rgba;
+		created.push_back(next);
+		sizes.emplace_back(w, h);
+		return next++;
+	}
+	void destroy(std::uint32_t t) override { destroyed.push_back(t); }
+};
+
+struct PictureRig {
+	std::shared_ptr<FixtureService> service = std::make_shared<FixtureService>(fixture_dir());
+	std::shared_ptr<FixedSource> source;
+	std::unique_ptr<ResultRouter> router;
+	FakeHost host;
+	std::unique_ptr<ImageCache> cache;
+
+	PictureRig() {
+		Snapshot s;
+		s.daemon.state = DaemonState::Connected;
+		source = std::make_shared<FixedSource>(s);
+		auto svc = service;
+		source->respond([svc](const Request &r) { return (*svc)(r); });
+		router = std::make_unique<ResultRouter>(*source);
+		cache = std::make_unique<ImageCache>(*router, &host);
+	}
+	void frame() {
+		source->tick(0.05);
+		router->pump();
+		cache->update(0.05f);
+	}
+	// frames until `done` holds, with the decoding thread given real time
+	template <class F> bool wait(F done) {
+		for (int i = 0; i < 400; i++) {
+			frame();
+			if (done())
+				return true;
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		return false;
+	}
+};
+
+const char *kTidal = "/data/debrid-manager/downloads/Tidal.Vault.Rift.Keeper/Tidal.Vault";
+const char *kLanternPkg = "/data/debrid-manager/downloads/Lantern.Keeper/Lantern.Keeper.pkg";
+
+} // namespace
+
+TEST(downscaling_keeps_small_pictures_and_averages_big_ones) {
+	Image small;
+	small.width = 4;
+	small.height = 2;
+	small.rgba.assign(32, 200);
+	const Image kept = downscale_box(small, 256, 256);
+	CHECK_EQ(kept.width, 4);
+	CHECK_EQ(kept.rgba.size(), 32u);
+
+	// 512 x 512 to fit 256: a factor of 2, each pixel the mean of four
+	Image big;
+	big.width = big.height = 512;
+	big.rgba.resize(512u * 512u * 4);
+	for (int y = 0; y < 512; y++)
+		for (int x = 0; x < 512; x++) {
+			uint8_t *p = &big.rgba[(static_cast<size_t>(y) * 512 + static_cast<size_t>(x)) * 4];
+			p[0] = (x % 2 == 0) ? 0 : 200;   // alternating columns: the mean is 100
+			p[1] = 50;
+			p[2] = 50;
+			p[3] = 255;
+		}
+	const Image half = downscale_box(big, 256, 256);
+	CHECK_EQ(half.width, 256);
+	CHECK_EQ(half.height, 256);
+	CHECK_EQ(half.rgba[0], 100);
+	CHECK_EQ(half.rgba[1], 50);
+	CHECK_EQ(half.rgba[3], 255);
+
+	// 1920 x 1080 into 960 x 540: exactly 2
+	Image art;
+	art.width = 1920;
+	art.height = 1080;
+	art.rgba.assign(1920u * 1080u * 4, 255);
+	const Image fit = downscale_box(art, 960, 540);
+	CHECK_EQ(fit.width, 960);
+	CHECK_EQ(fit.height, 540);
+
+	// a transparent pixel does not bleed its colour into the mean
+	Image edge;
+	edge.width = edge.height = 2;
+	edge.rgba = {255, 0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0};
+	const Image one = downscale_box(edge, 1, 1);
+	CHECK_EQ(one.rgba[0], 255);
+	CHECK_EQ(one.rgba[1], 0);
+	CHECK_EQ(one.rgba[3], 63);
+}
+
+TEST(an_icon_is_fetched_decoded_smaller_and_uploaded_once) {
+	PictureRig rig;
+	Picture p = rig.cache->icon(kLanternPkg, "r1");
+	CHECK(p.loading);
+	CHECK_EQ(p.texture, 0u);
+	CHECK(rig.wait([&] { return rig.cache->icon(kLanternPkg, "r1").texture != 0; }));
+	p = rig.cache->icon(kLanternPkg, "r1");
+	CHECK(p.texture != 0);
+	CHECK(!p.loading);
+	CHECK_EQ(p.width, 256);   // the fixture is 256 x 256: it fits as it is
+	CHECK_EQ(rig.host.created.size(), 1u);
+	// asked for again: the same texture, no new request
+	const size_t asked = rig.source->submitted.size();
+	for (int i = 0; i < 5; i++) {
+		rig.frame();
+		CHECK_EQ(rig.cache->icon(kLanternPkg, "r1").texture, p.texture);
+	}
+	CHECK_EQ(rig.source->submitted.size(), asked);
+	CHECK_EQ(rig.host.created.size(), 1u);
+	// it went to the right route
+	CHECK_EQ(rig.source->submitted[0].path, "installs/icon?path=%2Fdata%2Fdebrid-manager%2Fdownloads%2FLantern.Keeper%2FLantern.Keeper.pkg");
+}
+
+TEST(a_new_revision_fetches_again_and_frees_the_old_picture) {
+	PictureRig rig;
+	rig.cache->icon(kLanternPkg, "r1");
+	CHECK(rig.wait([&] { return rig.cache->icon(kLanternPkg, "r1").texture != 0; }));
+	const std::uint32_t first = rig.cache->icon(kLanternPkg, "r1").texture;
+	Picture p = rig.cache->icon(kLanternPkg, "r2");
+	CHECK(p.loading);
+	CHECK_EQ(rig.host.destroyed.size(), 1u);
+	CHECK_EQ(rig.host.destroyed[0], first);
+	CHECK(rig.wait([&] { return rig.cache->icon(kLanternPkg, "r2").texture != 0; }));
+	CHECK(rig.cache->icon(kLanternPkg, "r2").texture != first);
+}
+
+TEST(a_missing_icon_is_none_and_not_asked_again) {
+	PictureRig rig;
+	const char *nothing = "/data/debrid-manager/downloads/No.Such/Thing.pkg";
+	rig.cache->icon(nothing, "r1");
+	for (int i = 0; i < 10; i++)
+		rig.frame();
+	const Picture p = rig.cache->icon(nothing, "r1");
+	CHECK_EQ(p.texture, 0u);
+	CHECK(!p.loading);
+	const size_t asked = rig.source->submitted.size();
+	for (int i = 0; i < 20; i++) {
+		rig.frame();
+		rig.cache->icon(nothing, "r1");
+	}
+	CHECK_EQ(rig.source->submitted.size(), asked);
+}
+
+TEST(art_is_pic1_and_falls_back_to_pic0) {
+	PictureRig rig;
+	// Tidal Vault has both: pic1 is what is shown
+	rig.cache->art(kTidal);
+	CHECK(rig.wait([&] { return rig.cache->art(kTidal).texture != 0; }));
+	CHECK_EQ(rig.source->submitted.size(), 1u);
+	CHECK(rig.source->submitted[0].path.find("kind=pic1") != std::string::npos);
+	CHECK_EQ(rig.cache->art(kTidal).width, 960);
+	CHECK_EQ(rig.cache->art(kTidal).height, 540);
+	// Neon District has only pic0
+	const char *neon = "/data/debrid-manager/downloads/Neon.District.PS5/Neon.District";
+	rig.cache->art(neon);
+	CHECK(rig.wait([&] { return rig.cache->art(neon).texture != 0; }));
+	bool tried_pic1 = false, tried_pic0 = false;
+	for (const Request &r : rig.source->submitted) {
+		if (r.path.find("Neon.District") == std::string::npos)
+			continue;
+		tried_pic1 |= r.path.find("kind=pic1") != std::string::npos;
+		tried_pic0 |= r.path.find("kind=pic0") != std::string::npos;
+	}
+	CHECK(tried_pic1 && tried_pic0);
+	// none at all: no picture, no more asking
+	const char *bare = "/data/debrid-manager/downloads/Bare/Bare";
+	rig.cache->art(bare);
+	for (int i = 0; i < 10; i++)
+		rig.frame();
+	CHECK_EQ(rig.cache->art(bare).texture, 0u);
+	CHECK(!rig.cache->art(bare).loading);
+}
+
+TEST(at_most_two_requests_are_in_flight) {
+	PictureRig rig;
+	rig.service->slow("installs/icon", 1.0);
+	const char *paths[] = {"/d/a/Lantern.Keeper.pkg", "/d/b/Lantern.Keeper.Update.pkg", "/d/c/Hollow.Crown.pkg", "/d/d/Ember.Frontier.pkg"};
+	for (const char *path : paths)
+		rig.cache->icon(path, "r1");
+	CHECK_EQ(rig.source->submitted.size(), 2u);
+	CHECK_EQ(rig.cache->in_flight(), 2);
+	// they finish; the others are asked for when they are looked at again
+	CHECK(rig.wait([&] { return rig.cache->in_flight() == 0; }));
+	for (const char *path : paths)
+		rig.cache->icon(path, "r1");
+	CHECK(rig.source->submitted.size() > 2u);
+}
+
+TEST(the_cache_frees_the_pictures_asked_for_longest_ago) {
+	PictureRig rig;
+	// five art pictures: only kMaxArt stay
+	const char *names[] = {"/d/Tidal.Vault", "/d/Neon.District", "/d/Tidal.Vault", "/e/Tidal.Vault", "/f/Tidal.Vault", "/g/Tidal.Vault"};
+	(void)names;
+	for (int k = 0; k < 5; k++) {
+		const std::string path = "/x" + std::to_string(k) + "/Tidal.Vault";
+		rig.cache->art(path);
+		CHECK(rig.wait([&] { return rig.cache->art(path).texture != 0; }));
+		for (int i = 0; i < 3; i++)
+			rig.frame();   // not asked for any more: it ages
+	}
+	CHECK(rig.cache->textures() <= static_cast<size_t>(ImageCache::kMaxArt));
+	CHECK(rig.host.destroyed.size() >= 2u);
+}
+
+TEST(a_picture_that_is_not_a_png_is_none) {
+	PictureRig rig;
+	// the fixture icon-Broken.pkg.png holds text: the service sends it, the decoder refuses it, the card keeps its glyph
+	rig.cache->icon("/d/Broken.pkg", "r1");
+	for (int i = 0; i < 40; i++) {
+		rig.frame();
+		std::this_thread::sleep_for(std::chrono::milliseconds(3));
+	}
+	const Picture p = rig.cache->icon("/d/Broken.pkg", "r1");
+	CHECK_EQ(p.texture, 0u);
+	CHECK(!p.loading);
+	CHECK(rig.host.created.empty());
+	const size_t asked = rig.source->submitted.size();
+	for (int i = 0; i < 20; i++) {
+		rig.frame();
+		rig.cache->icon("/d/Broken.pkg", "r1");
+	}
+	CHECK_EQ(rig.source->submitted.size(), asked);
+}
+
+TEST(a_destroyed_cache_gives_its_textures_back) {
+	FakeHost host;
+	{
+		std::shared_ptr<FixtureService> service = std::make_shared<FixtureService>(fixture_dir());
+		Snapshot s;
+		s.daemon.state = DaemonState::Connected;
+		auto source = std::make_shared<FixedSource>(s);
+		source->respond([service](const Request &r) { return (*service)(r); });
+		ResultRouter router(*source);
+		ImageCache cache(router, &host);
+		cache.icon(kLanternPkg, "r1");
+		for (int i = 0; i < 400 && cache.icon(kLanternPkg, "r1").texture == 0; i++) {
+			source->tick(0.05);
+			router.pump();
+			cache.update(0.05f);
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		CHECK_EQ(host.created.size(), 1u);
+	}
+	CHECK_EQ(host.destroyed.size(), 1u);
+}
+
+TEST_MAIN()

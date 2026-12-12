@@ -81,6 +81,16 @@ void Worker::set_downloads_open(bool open) {
 	wake_.notify_all();
 }
 
+void Worker::set_installs_wanted(bool wanted) {
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (installs_wanted_ == wanted)
+			return;
+		installs_wanted_ = wanted;
+	}
+	wake_.notify_all();
+}
+
 void Worker::set_space_folder(const std::string &folder) {
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
@@ -165,6 +175,7 @@ void Worker::run_actions(int64_t now) {
 		// Whatever the action changed shows in the next poll
 		next_jobs_ = 0;
 		next_space_ = 0;
+		next_installs_ = 0;
 		dirty_ = true;
 	}
 }
@@ -273,6 +284,49 @@ void Worker::poll_space(int64_t now) {
 	dirty_ = true;
 }
 
+// debrid-manager: Task 10b. Install state only while something shows it. The first request of a stretch of wanting is
+// the rescan (the downloads' installed marks change while the title is away), then the poll.
+void Worker::poll_installs(int64_t now) {
+	bool wanted;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		wanted = installs_wanted_;
+	}
+	if (!wanted) {
+		installs_rescanned_ = false;
+		next_installs_ = 0;
+		return;
+	}
+	if (now < next_installs_)
+		return;
+	if (!installs_rescanned_) {
+		installs_rescanned_ = true;
+		run_one(api::installs_rescan());   // its answer does not matter: the next list shows the result
+	}
+	Reply r = run_one(api::installs());
+	if (r.ok) {
+		work_.installs.value = std::move(r.json);
+		work_.installs.at_ms = now ? now : 1;
+		work_.installs.error.clear();
+		work_.installs_answers++;
+	} else {
+		work_.installs.error = r.error;
+	}
+	// Quick while something is on its way in, calm otherwise
+	const json::Value &doc = work_.installs.value;
+	bool busy = doc["queue"]["running"].as_bool() || doc["current"]["active"].as_bool() || doc.integer("installing") > 0;
+	if (!busy)
+		for (const json::Value &item : doc["items"].items()) {
+			const std::string state = item.str("state");
+			if (state == "starting" || state == "queued" || state == "installing") {
+				busy = true;
+				break;
+			}
+		}
+	next_installs_ = clock_.now_ms() + (busy ? intervals_.installs_active_ms : intervals_.installs_idle_ms);
+	dirty_ = true;
+}
+
 int Worker::step() {
 	bool do_refresh, do_retry;
 	{
@@ -285,7 +339,7 @@ int Worker::step() {
 	if (do_retry)
 		supervisor_.retry();
 	if (do_refresh) {
-		next_jobs_ = next_status_ = next_space_ = 0;
+		next_jobs_ = next_status_ = next_space_ = next_installs_ = 0;
 		dirty_ = true;
 	}
 
@@ -317,8 +371,10 @@ int Worker::step() {
 		poll_status(now);
 		poll_jobs(now);
 		poll_space(now);
+		poll_installs(now);
 	} else {
 		was_connected_ = false;
+		installs_rescanned_ = false;
 	}
 
 	if (dirty_)
@@ -330,6 +386,13 @@ int Worker::step() {
 		next = std::min(next, next_jobs_);
 		next = std::min(next, next_status_);
 		next = std::min(next, next_space_);
+		bool wanted;
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			wanted = installs_wanted_;
+		}
+		if (wanted)
+			next = std::min(next, next_installs_);
 	}
 	int64_t delay = next - now;
 	return delay <= 0 ? 0 : static_cast<int>(std::min<int64_t>(delay, 60000));

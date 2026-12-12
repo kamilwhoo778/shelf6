@@ -13,6 +13,9 @@
 //   (Task 8) signin?provider= -> signin-idle.json, POST signin -> signin-waiting.json, update[?fresh=1] -> update-current.json,
 //   POST update -> update-started.json, POST settings -> settings.json, dirs?path=/a/b -> dirs-a_b.json (the path with / as _),
 //   dirs (no path) -> dirs-data.json, POST mkdir -> {"ok":true}
+//   (Task 10b) installs -> installs-ready.json, installs/destinations -> installs-destinations.json,
+//   installs/icon?path=/a/b/Name -> icon-Name.png, installs/art?path=/a/b/Name&kind=pic1 -> art-Name-pic1.png (binary answers;
+//   a missing file is a 404), POST installs/* -> {"ok":true}
 //
 // Overrides, checked first: fail(prefix, text) answers a route with an error; hold(prefix) never answers;
 // slow(prefix, seconds) delays the answer; a missing file is a 404 ("not logged in" for a provider route).
@@ -44,6 +47,11 @@ public:
 		rules_.push_back({std::move(prefix), Rule::Slow, 0, std::string(), seconds});
 		return *this;
 	}
+	// Answers the route `path` (exactly, query included) from this fixture file: installs -> "installs-progress.json"
+	FixtureService &file(std::string path, std::string name) {
+		rules_.push_back({std::move(path), Rule::File, 200, std::move(name), 0.0});
+		return *this;
+	}
 	// Answers with this body instead of a file
 	FixtureService &body(std::string prefix, std::string json, int status = 200) {
 		rules_.push_back({std::move(prefix), Rule::Body, status, std::move(json), 0.0});
@@ -54,15 +62,21 @@ public:
 		requests.push_back(request);
 		double delay = 0.0;
 		for (const Rule &rule : rules_) {
-			if (request.path.compare(0, rule.prefix.size(), rule.prefix) != 0)
+			if (rule.kind == Rule::File ? request.path != rule.prefix : request.path.compare(0, rule.prefix.size(), rule.prefix) != 0)
 				continue;
 			switch (rule.kind) {
+			case Rule::File: {
+				const std::string text = read(rule.text);
+				return answer(text.empty() ? 404 : 200, text.empty() ? "{\"ok\":false,\"error\":\"unknown API call\"}" : text, delay);
+			}
 			case Rule::Hold: return std::nullopt;
 			case Rule::Slow: delay = rule.seconds; break;
 			case Rule::Fail: return answer(rule.status, "{\"ok\":false,\"error\":" + json::quote(rule.text) + "}", delay);
 			case Rule::Body: return answer(rule.status, rule.text, delay);
 			}
 		}
+		if (request.binary)
+			return binary(request, delay);
 		const std::string file = route(request);
 		if (file.empty())
 			return answer(200, "{\"ok\":true}", delay);
@@ -77,11 +91,30 @@ public:
 private:
 	struct Rule {
 		std::string prefix;
-		enum Kind { Fail, Hold, Slow, Body } kind;
+		enum Kind { Fail, Hold, Slow, Body, File } kind;
 		int status;
 		std::string text;
 		double seconds;
 	};
+
+	// icon-<last part of the path>.png, art-<last part>-<kind>.png
+	std::optional<FixedSource::Answer> binary(const Request &r, double delay) const {
+		std::string path = decode(query(r.path, "path"));
+		while (path.size() > 1 && path.back() == '/')
+			path.pop_back();
+		const size_t slash = path.find_last_of('/');
+		const std::string last = slash == std::string::npos ? path : path.substr(slash + 1);
+		const std::string file = r.path.compare(0, 13, "installs/art?") == 0 ? "art-" + last + "-" + decode(query(r.path, "kind")) + ".png" : "icon-" + last + ".png";
+		const std::string bytes = read(file);
+		FixedSource::Answer a;
+		HttpResponse response;
+		response.status = bytes.empty() ? 404 : 200;
+		response.body = bytes;
+		response.connected = true;
+		a.reply = interpret_file(response);
+		a.delay = delay;
+		return a;
+	}
 
 	static std::optional<FixedSource::Answer> answer(int status, const std::string &body, double delay) {
 		HttpResponse response;
@@ -180,6 +213,10 @@ private:
 		}
 		if (starts("pm/transfers"))
 			return "pm-transfers.json";
+		if (starts("installs/destinations"))
+			return "installs-destinations.json";
+		if (starts("installs"))
+			return "installs-ready.json";
 		if (starts("settings"))
 			return "settings.json";
 		if (starts("space"))

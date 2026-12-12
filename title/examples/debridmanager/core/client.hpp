@@ -17,6 +17,8 @@ struct Request {
 	std::string path; // after /api/, with the query for a GET: "list?kind=torrents&limit=50"
 	FormFields form;  // a POST's fields
 	int total_ms = kDefaultTotalMs;
+	// debrid-manager: Task 10b. The answer is a file (an icon, a picture), not JSON: Reply::body holds its bytes
+	bool binary = false;
 };
 
 struct Reply {
@@ -26,6 +28,7 @@ struct Reply {
 	std::string error;      // plain language, empty when ok
 	bool nospace = false;   // download: the folder cannot hold it (json has need and free)
 	bool unreachable = false; // no answer at all (as opposed to an answer that says no)
+	std::string body;       // debrid-manager: Task 10b. A binary request's bytes (ok: a 2xx answer); empty otherwise
 };
 
 // What goes over the wire. LoopbackTransport talks to 127.0.0.1:port; the tests bring their own.
@@ -49,6 +52,8 @@ private:
 
 // Reads an answer the way the web page did: errors come from error (when ok is false) or detail, else "HTTP n".
 Reply interpret(const HttpResponse &response);
+// debrid-manager: Task 10b. A file answer (Request::binary): ok for a non-empty 2xx, the bytes in Reply::body
+Reply interpret_file(const HttpResponse &response);
 Reply call(Transport &transport, const Request &request);
 
 class Client {
@@ -91,6 +96,9 @@ struct SettingsChange {
 	int connections = -1;
 	int auto_remove_completed = -1;
 	int date_order = -1;
+	// debrid-manager: Task 10b. Installing finished downloads (the service's auto_install and delete_after_install)
+	int auto_install = -1;
+	int delete_after_install = -1;
 };
 
 namespace api {
@@ -128,6 +136,15 @@ Request settings_change(const SettingsChange &change);
 Request space(const std::string &folder, int64_t need, int64_t archive);
 Request dirs(const std::string &path);
 Request mkdir(const std::string &path);
+
+// debrid-manager: Task 10b. Installing finished downloads (src/smp.c, docs/TECHNICAL.md "Installs")
+Request installs();                                  // GET installs: the items, the queue, what ShadowMountPlus can do
+Request installs_rescan();                           // POST installs/rescan: list the downloads again
+Request installs_destinations();                     // GET installs/destinations: the drives and their free space
+Request installs_add(const std::string &path, const std::string &destination, bool confirm, bool base_first);
+Request installs_cancel(const std::string &path);    // empty path: everything
+Request installs_icon(const std::string &path);      // binary: the icon0 picture
+Request installs_art(const std::string &path, const std::string &kind);  // binary: pic0 or pic1 of a game folder
 
 } // namespace api
 } // namespace dm

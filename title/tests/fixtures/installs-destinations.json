@@ -1,0 +1,34 @@
+{
+ "ok": true,
+ "available": true,
+ "selected": "/mnt/usb0/homebrew",
+ "destinations": [
+  {
+   "id": "/data",
+   "label": "Internal storage",
+   "path": "/data/homebrew",
+   "exists": true,
+   "free": 442381631488,
+   "total": 825000000000,
+   "read_only": false
+  },
+  {
+   "id": "/mnt/usb0",
+   "label": "USB drive 1",
+   "path": "/mnt/usb0/homebrew",
+   "exists": true,
+   "free": 1992294400000,
+   "total": 2000000000000,
+   "read_only": false
+  },
+  {
+   "id": "/mnt/usb1",
+   "label": "USB drive 2",
+   "path": "/mnt/usb1/homebrew",
+   "exists": false,
+   "free": 24696061952,
+   "total": 64000000000,
+   "read_only": false
+  }
+ ]
+}

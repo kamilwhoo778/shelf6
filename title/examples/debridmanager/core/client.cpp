@@ -48,10 +48,28 @@ Reply interpret(const HttpResponse &response) {
 	return r;
 }
 
+// debrid-manager: Task 10b. A file answer: ok for a 2xx, the bytes in body; a 404 says so in words
+Reply interpret_file(const HttpResponse &response) {
+	Reply r;
+	r.status = response.status;
+	if (!response.error.empty()) {
+		r.error = response.error;
+		r.unreachable = true;
+		return r;
+	}
+	if (response.status >= 200 && response.status < 300 && !response.body.empty()) {
+		r.ok = true;
+		r.body = response.body;
+		return r;
+	}
+	r.error = response.status == 404 ? "There is no picture for it" : "The service answered with an error (HTTP " + std::to_string(response.status) + ")";
+	return r;
+}
+
 Reply call(Transport &transport, const Request &request) {
 	HttpResponse response = request.post ? transport.post_form(request.path, request.form, request.total_ms)
 	                                     : transport.get(request.path, request.total_ms);
-	return interpret(response);
+	return request.binary ? interpret_file(response) : interpret(response);
 }
 
 namespace api {
@@ -172,6 +190,8 @@ Request settings_change(const SettingsChange &change) {
 	add_int(form, "connections", change.connections);
 	add_int(form, "auto_remove_completed", change.auto_remove_completed);
 	add_int(form, "date_order", change.date_order);
+	add_int(form, "auto_install", change.auto_install);
+	add_int(form, "delete_after_install", change.delete_after_install);
 	return post_request("settings", std::move(form));
 }
 
@@ -181,6 +201,38 @@ Request space(const std::string &folder, int64_t need, int64_t archive) {
 
 Request dirs(const std::string &path) { return get_request("dirs?path=" + encode_component(path), 10000); }
 Request mkdir(const std::string &path) { return post_request("mkdir", {{"path", path}}); }
+
+Request installs() { return get_request("installs"); }
+Request installs_rescan() { return post_request("installs/rescan", {}, kLongTotalMs); }
+Request installs_destinations() { return get_request("installs/destinations", kLongTotalMs); }
+
+Request installs_add(const std::string &path, const std::string &destination, bool confirm, bool base_first) {
+	FormFields form{{"path", path}};
+	add(form, "destination", destination);
+	if (confirm)
+		form.emplace_back("confirm", "1");
+	if (base_first)
+		form.emplace_back("base_first", "1");
+	return post_request("installs/add", std::move(form), kLongTotalMs);
+}
+
+Request installs_cancel(const std::string &path) {
+	FormFields form;
+	add(form, "path", path);
+	return post_request("installs/cancel", std::move(form), kLongTotalMs);
+}
+
+Request installs_icon(const std::string &path) {
+	Request r = get_request("installs/icon?path=" + encode_component(path), kLongTotalMs);
+	r.binary = true;
+	return r;
+}
+
+Request installs_art(const std::string &path, const std::string &kind) {
+	Request r = get_request("installs/art?path=" + encode_component(path) + "&kind=" + encode_component(kind), kLongTotalMs);
+	r.binary = true;
+	return r;
+}
 
 } // namespace api
 } // namespace dm

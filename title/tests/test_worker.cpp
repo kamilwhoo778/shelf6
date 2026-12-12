@@ -152,6 +152,70 @@ TEST(worker_polls_stream_installs_with_the_jobs) {
 	CHECK(s->jobs.error.empty());
 }
 
+// debrid-manager: Task 10b. Installs are polled only while something wants them, after a rescan, every 3 s (every second while
+// one runs), and the answers are counted so a screen can tell a provisional first answer from a settled one.
+TEST(worker_asks_for_installs_only_while_they_are_wanted) {
+	Rig rig;
+	rig.advance(1000, 5);
+	CHECK_EQ(rig.transport->count("GET installs"), 0);
+	CHECK_EQ(rig.transport->count("POST installs/rescan"), 0);
+	CHECK(!rig.worker->snapshot()->installs.has());
+
+	rig.worker->set_installs_wanted(true);
+	rig.transport->routes["GET installs"] = answer(200, "{\"ok\":true,\"revision\":1,\"items\":[{\"path\":\"/a.pkg\",\"state\":\"ready\"}],\"installing\":0}");
+	rig.advance(100);
+	// the rescan comes first, once, then the list
+	CHECK_EQ(rig.transport->count("POST installs/rescan"), 1);
+	CHECK_EQ(rig.transport->count("GET installs"), 1);
+	auto s = rig.worker->snapshot();
+	CHECK(s->installs.has());
+	CHECK_EQ(s->installs.value["items"].size(), (size_t)1);
+	CHECK_EQ(s->installs_answers, 1u);
+
+	// idle: every 3 s
+	rig.advance(1000, 2);
+	CHECK_EQ(rig.transport->count("GET installs"), 1);
+	rig.advance(1000, 1);
+	CHECK_EQ(rig.transport->count("GET installs"), 2);
+	CHECK_EQ(rig.worker->snapshot()->installs_answers, 2u);
+	CHECK_EQ(rig.transport->count("POST installs/rescan"), 1);   // once per stretch of wanting
+
+	// an install running: every second
+	rig.transport->routes["GET installs"] = answer(200, "{\"ok\":true,\"items\":[{\"path\":\"/a.pkg\",\"state\":\"installing\"}],\"installing\":1}");
+	rig.advance(3000);
+	const int before = rig.transport->count("GET installs");
+	rig.advance(1000, 3);
+	CHECK_EQ(rig.transport->count("GET installs"), before + 3);
+
+	// off: nothing more; on again: a new rescan
+	rig.worker->set_installs_wanted(false);
+	rig.advance(1000, 5);
+	CHECK_EQ(rig.transport->count("GET installs"), before + 3);
+	rig.worker->set_installs_wanted(true);
+	rig.advance(100);
+	CHECK_EQ(rig.transport->count("POST installs/rescan"), 2);
+	CHECK_EQ(rig.transport->count("GET installs"), before + 4);
+}
+
+TEST(worker_a_failed_installs_poll_keeps_the_last_list_and_an_action_polls_again_at_once) {
+	Rig rig;
+	rig.worker->step();   // connects: the transport exists
+	rig.worker->set_installs_wanted(true);
+	rig.transport->routes["GET installs"] = answer(200, "{\"ok\":true,\"items\":[{\"path\":\"/a.pkg\",\"state\":\"ready\"}],\"installing\":0}");
+	rig.advance(100);
+	rig.transport->routes["GET installs"] = answer(500, "{\"ok\":false,\"error\":\"no\"}");
+	rig.advance(3000);
+	auto s = rig.worker->snapshot();
+	CHECK_EQ(s->installs.value["items"].size(), (size_t)1);
+	CHECK(!s->installs.error.empty());
+	CHECK_EQ(s->installs_answers, 1u);   // only the good one counts
+	// an install was sent: the list follows at once, not in 3 s
+	const int before = rig.transport->count("GET installs");
+	rig.worker->submit(api::installs_add("/a.pkg", "", false, false));
+	rig.advance(10);
+	CHECK(rig.transport->count("GET installs") > before);
+}
+
 TEST(worker_nothing_changed_publishes_nothing) {
 	Rig rig;
 	rig.worker->step();

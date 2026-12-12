@@ -50,6 +50,11 @@ struct Snapshot {
 	Fetched jobs;           // GET jobs
 	Fetched streams;        // GET streams: the Stream Installs (debrid-manager: Task 7, polled with the jobs)
 	Fetched space;          // GET space for the download folder
+	// debrid-manager: Task 10b. GET installs: what can be installed from the finished downloads. Polled only while something
+	// wants it (Worker::set_installs_wanted); `installs_answers` counts the answers since the title started, so a screen can tell
+	// a first, provisional answer from a settled one.
+	Fetched installs;
+	uint32_t installs_answers = 0;
 	std::string space_folder;
 	JobsSummary summary;
 	bool connected() const { return daemon.state == DaemonState::Connected; }
@@ -69,6 +74,8 @@ struct WorkerIntervals {
 	int jobs_idle_ms = 5000;
 	int status_ms = 10000;
 	int space_ms = 15000;
+	int installs_active_ms = 1000;   // installs while one is starting, queued or running (the service advises 1 s)
+	int installs_idle_ms = 3000;     // otherwise, while the Install section or a finished download's Install button is on screen
 };
 
 using TransportFactory = std::function<std::unique_ptr<Transport>(int port)>;
@@ -92,6 +99,9 @@ public:
 	std::vector<ActionResult> take_results();
 	void set_downloads_open(bool open);      // polls jobs every second while the Downloads screen is open
 	void set_space_folder(const std::string &folder); // the folder whose free space is shown (default: the service's)
+	// debrid-manager: Task 10b. Polls GET installs while true (every 3 s, every second while an install runs), and asks the service
+	// to list the downloads again (POST installs/rescan) when it turns true. Off: no install requests at all.
+	void set_installs_wanted(bool wanted);
 	void refresh();                          // poll everything again at once
 	void retry();                            // after a failure, look for the service again
 
@@ -108,6 +118,7 @@ private:
 	void poll_jobs(int64_t now);
 	void poll_status(int64_t now);
 	void poll_space(int64_t now);
+	void poll_installs(int64_t now);
 	Transport *transport();
 	void summarize();
 
@@ -120,7 +131,8 @@ private:
 	Snapshot work_;
 	std::unique_ptr<Transport> transport_;
 	int transport_port_ = 0;
-	int64_t next_tick_ = 0, next_jobs_ = 0, next_status_ = 0, next_space_ = 0;
+	int64_t next_tick_ = 0, next_jobs_ = 0, next_status_ = 0, next_space_ = 0, next_installs_ = 0;
+	bool installs_rescanned_ = false;   // the rescan of this stretch of wanting has been asked
 	bool was_connected_ = false;
 	bool dirty_ = true;
 
@@ -131,6 +143,7 @@ private:
 	std::vector<ActionResult> results_;
 	uint64_t next_id_ = 1;
 	bool downloads_open_ = false;
+	bool installs_wanted_ = false;
 	bool refresh_ = false;
 	bool retry_ = false;
 	std::string space_folder_;

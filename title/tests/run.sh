@@ -59,6 +59,8 @@ core_sources+=("$core"/qr.cpp "$out/qrcodegen.o" "$core"/accounts.cpp "$core"/si
     "$core"/folder_browser.cpp "$core"/preferences.cpp "$core"/amber_burst.cpp "$core"/service_update.cpp "$core"/text_doc.cpp)
 # debrid-manager: Task 9: the title's own update
 core_sources+=("$core"/title_update.cpp)
+# debrid-manager: Task 10b: the Install section's model, the requests it sends, and its picture cache
+core_sources+=("$core"/installs.cpp "$core"/image_cache.cpp)
 mkdir -p "$out/tmp"
 export DM_FIXTURES="$here/fixtures" DM_ART="$title/art" DM_TMP="$out/tmp" DM_REPO="$repo"
 status=0
