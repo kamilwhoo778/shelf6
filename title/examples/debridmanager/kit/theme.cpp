@@ -1,15 +1,19 @@
 #include "theme.hpp"
 
+#include "../core/contrast.hpp"
+
 namespace dm::ui {
 
 using hui::gfx::BackdropMode;
 using hui::gfx::Color;
 
 const Tokens &tokens() {
+	// The values are in core/contrast.hpp, where the host tests measure the pairs that are drawn
 	static const Tokens t{
-	    Color::rgb(0x101215), Color::rgb(0x191d23), Color::rgb(0x22272e), Color::rgb(0xf1f0eb),
-	    Color::rgb(0xa9b0ba), Color::rgb(0x343b45), Color::rgb(0x657180), Color::rgb(0xe8b86d),
-	    Color::rgb(0x17130d), Color::rgb(0xf0a29b), Color::rgb(0x97c9ac), Color::rgb(0xe8b86d),
+	    Color::rgb(kRgbPage),   Color::rgb(kRgbCard),   Color::rgb(kRgbRaised),   Color::rgb(kRgbText),
+	    Color::rgb(kRgbMuted),  Color::rgb(kRgbLine),   Color::rgb(kRgbControl),  Color::rgb(kRgbAccent),
+	    Color::rgb(kRgbAccentText), Color::rgb(kRgbDanger), Color::rgb(kRgbSuccess), Color::rgb(kRgbAccent),
+	    Color::rgb(kRgbControlFill),
 	};
 	return t;
 }
@@ -40,7 +44,7 @@ hui::ui::Theme make(hui::ui::SurfaceStyle style) {
 	t.text_muted = k.muted;
 	t.primary = k.accent;
 	t.on_primary = k.accent_text;
-	t.secondary = k.control;
+	t.secondary = k.control_fill;   // a secondary button's fill: its label (text) reads on it at 5:1
 	t.on_secondary = k.text;
 	t.accent = k.accent;
 	t.outline = k.line;

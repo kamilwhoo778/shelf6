@@ -8,6 +8,7 @@
 // Tints of the accent only, at low alpha: text colours stay as they are, and a sheen never lifts a surface by more than a few levels.
 #pragma once
 
+#include "../core/contrast.hpp"
 #include "../core/light.hpp"
 #include "gfx/draw_list.hpp"
 #include "theme.hpp"
@@ -51,6 +52,13 @@ inline void light_surface(hui::gfx::DrawList &list, const FocusLight &light, con
 		else
 			list.gradient_rect({r.x, r.y + r.h - depth, r.w, depth}, radius, none, lit);
 	}
+}
+
+// The fill of a chip (a state, a kind, a drive) behind its text, which is `ink`: the page's near-black first, then the ink's own tint
+// (core/contrast.hpp has the numbers and the host test that the text reads on it at 4.5:1 on the brightest surface a chip sits on)
+inline void chip_fill(hui::gfx::DrawList &list, const hui::gfx::Rect &r, float radius, hui::gfx::Color ink) {
+	list.rounded_rect(r, radius, tokens().page.with_alpha(static_cast<float>(kChipUnderlayAlpha)));
+	list.rounded_rect(r, radius, ink.with_alpha(static_cast<float>(kChipTintAlpha)));
 }
 
 // Under a focused button of a dialog (the button, its ring and its label are drawn after): the glow fills the gap round it

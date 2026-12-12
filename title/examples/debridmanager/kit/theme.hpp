@@ -23,6 +23,7 @@ struct Tokens {
 	hui::gfx::Color danger;      // #f0a29b
 	hui::gfx::Color success;     // #97c9ac
 	hui::gfx::Color warn;        // #e8b86d
+	hui::gfx::Color control_fill; // #5c6876 the fill of a secondary button (its label reads at 5:1; core/contrast.hpp)
 };
 const Tokens &tokens();
 

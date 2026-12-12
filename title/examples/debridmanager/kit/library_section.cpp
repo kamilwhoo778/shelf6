@@ -1120,7 +1120,7 @@ void LibrarySection::input_search(const SectionFrame &f) {
 float LibrarySection::draw_chip(DrawList &list, float x, float cy, const std::string &text, Color fg) const {
 	const hui::ui::FontRef &font = context_.fonts.semibold;
 	const float w = font.measure(text, 24.0f) + 30.0f;
-	list.rounded_rect({x, cy - 18.0f, w, 36.0f}, 18.0f, fg.with_alpha(0.16f));
+	chip_fill(list, {x, cy - 18.0f, w, 36.0f}, 18.0f, fg);
 	hui::ui::text(list, font, text, x + w / 2.0f, baseline(cy, 24.0f), 24.0f, fg, Align::center);
 	return w;
 }
