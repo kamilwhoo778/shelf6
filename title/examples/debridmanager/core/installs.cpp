@@ -349,10 +349,12 @@ Counts counts_of(const std::vector<Item> &items) {
 			c.installed++;
 		else if (it.state == State::Failed)
 			c.failed++;
-		else if (it.busy())
+		else if (it.busy()) {
 			c.busy++;
-		else if (ready_to_install(it))
-			c.ready++;
+			(it.state == State::Queued ? c.waiting : c.running)++;
+		} else if (ready_to_install(it)) {
+			(it.base_missing ? c.needs_base : c.ready)++;
+		}
 	}
 	return c;
 }
@@ -366,13 +368,24 @@ std::string status_line(const Counts &c) {
 	};
 	if (c.ready > 0)
 		add(std::to_string(c.ready) + " ready to install");
-	if (c.busy > 0)
-		add(std::to_string(c.busy) + " installing");
+	if (c.running > 0)
+		add(std::to_string(c.running) + " installing");
+	if (c.waiting > 0)
+		add(std::to_string(c.waiting) + " waiting");
+	if (c.needs_base > 0)
+		add(std::to_string(c.needs_base) + (c.needs_base == 1 ? " needs its base game" : " need their base game"));
 	if (c.failed > 0)
 		add(std::to_string(c.failed) + " failed");
 	if (out.empty())
 		out = c.installed > 0 ? "Everything is installed" : "Nothing to install";
 	return out;
+}
+
+InstallActivity activity_of(const Counts &c) {
+	InstallActivity a;
+	a.running = c.running;
+	a.waiting = c.waiting;
+	return a;
 }
 
 // ---------- ShadowMountPlus ----------

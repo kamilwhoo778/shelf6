@@ -174,7 +174,8 @@ void App::enter() {
 // debrid-manager: Task 10b. Installs are asked for only while something shows them: the Install section, a finished download's Install
 // button (Downloads with a finished job), and the few seconds after a download finishes while its items are looked for
 bool App::installs_wanted() const {
-	if (current() == SectionId::Install || ready_.waiting())
+	// (and while an install runs, whatever is on screen: the status strip says so, and finishing is noticed)
+	if (current() == SectionId::Install || ready_.waiting() || install_activity_.any())
 		return true;
 	if (current() == SectionId::Downloads)
 		for (const dl::Item &item : monitor_.items())
@@ -445,6 +446,7 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 	// section shows them), and the pictures get their frame's work
 	source_->set_installs_wanted(installs_wanted());
 	if (installs_.observe(*snapshot_)) {
+		install_activity_ = inst::activity_of(inst::counts_of(installs_.value().items));
 		for (const std::string &text : ready_.observe(installs_.value(), installs_.at_ms()))
 			if (current() != SectionId::Install) {
 				toasts_.push(text, ToastKind::Info, 6.0f);
@@ -725,7 +727,7 @@ void App::draw_strip(DrawList &list, float) const {
 	hui::ui::text(list, fonts.display, section_label(current()), strip.x + 30.0f, base(strip.cy(), 36.0f), 36.0f, k.text);
 
 	// the service, free space and the transfers, right to left
-	const StripText t = strip_text(*snapshot_);
+	const StripText t = strip_text(*snapshot_, install_activity_);
 	float x = strip.x + strip.w - 30.0f;
 	const float cy = strip.cy();
 	const auto separator = [&] {

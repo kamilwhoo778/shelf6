@@ -181,8 +181,31 @@ TEST(without_shadowmountplus_a_folder_says_what_it_needs) {
 	CHECK_EQ(a.reason, "Installing game folders and images needs ShadowMountPlus.");
 	// a package without ShadowMountPlus goes through the console's installer: it can be installed
 	const Item *pkg = find(in, "Lantern.Keeper.pkg");
-	CHECK(pkg && pkg->can_install && pkg->kind == Kind::Unknown);
+	CHECK(pkg && pkg->can_install && pkg->kind == Kind::Base);
 	CHECK(action_for(*pkg).enabled);
+}
+
+TEST(a_package_read_from_its_header_shows_its_kind_and_version_without_shadowmountplus) {
+	// the daemon reads the .pkg header itself (classified_by "package header"): title, kind and version are there with no ShadowMountPlus
+	const Installs in = parse_installs(parse(fixture("installs-no-smp.json")));
+	const Item *base = find(in, "Lantern.Keeper.pkg");
+	const Item *patch = find(in, "Lantern.Keeper.Update.pkg");
+	CHECK(base && patch);
+	CHECK_EQ(title_of(*patch), "Lantern Keeper");
+	CHECK_EQ(kind_label(*patch), "Patch");
+	CHECK_EQ(meta_line(*base), "Base game  \xC2\xB7  01.000.000  \xC2\xB7  18.6 GB");
+	CHECK_EQ(meta_line(*patch), "Patch  \xC2\xB7  01.002.000  \xC2\xB7  2.1 GB");
+	// the generic word is only for a package whose kind is not known (a file name was all there was)
+	Item bare = *base;
+	bare.kind = Kind::Unknown;
+	bare.version.clear();
+	CHECK_EQ(meta_line(bare), "Package  \xC2\xB7  18.6 GB");
+	Item no_size = bare;
+	no_size.size = 0;
+	CHECK_EQ(meta_line(no_size), "Package");
+	for (const Item &it : in.items)
+		if (it.source == Source::Pkg)
+			CHECK(it.kind != Kind::Unknown && !it.version.empty());
 }
 
 TEST(what_the_button_does) {
@@ -249,14 +272,17 @@ TEST(the_list_is_ordered_for_the_screen_and_counted) {
 	CHECK_EQ(c.ready, 2);
 	CHECK_EQ(c.installed, 1);
 	CHECK_EQ(c.failed, 0);
-	CHECK_EQ(status_line(c), "2 ready to install  \xC2\xB7  3 installing");
+	CHECK_EQ(c.running, 1);
+	CHECK_EQ(c.waiting, 2);
+	CHECK_EQ(status_line(c), "2 ready to install  \xC2\xB7  1 installing  \xC2\xB7  2 waiting");
 
 	// everything the service listed: the folder, the base, the patch, the DLC (it can go in with its base first) and the image are
 	// ready; one failed; the installed one, the cleaned-up one and the one kept in place are installed
 	const Installs all = ready();
 	const Counts a = counts_of(all.items);
 	CHECK_EQ(a.total, 9);
-	CHECK_EQ(a.ready, 5);
+	CHECK_EQ(a.ready, 4);
+	CHECK_EQ(a.needs_base, 1);   // the DLC: counted on its own, not as ready
 	CHECK_EQ(a.failed, 1);
 	CHECK_EQ(a.installed, 3);
 	CHECK_EQ(a.busy, 0);
@@ -270,8 +296,49 @@ TEST(the_status_line_in_each_case) {
 	c.failed = 1;
 	CHECK_EQ(status_line(c), "1 failed");
 	c.ready = 3;
-	c.busy = 1;
-	CHECK_EQ(status_line(c), "3 ready to install  \xC2\xB7  1 installing  \xC2\xB7  1 failed");
+	c.running = 1;
+	c.waiting = 2;
+	CHECK_EQ(status_line(c), "3 ready to install  \xC2\xB7  1 installing  \xC2\xB7  2 waiting  \xC2\xB7  1 failed");
+	c.needs_base = 1;
+	CHECK_EQ(status_line(c), "3 ready to install  \xC2\xB7  1 installing  \xC2\xB7  2 waiting  \xC2\xB7  1 needs its base game  \xC2\xB7  1 failed");
+	c.needs_base = 2;
+	CHECK(status_line(c).find("2 need their base game") != std::string::npos);
+}
+
+TEST(the_status_strip_and_the_sections_header_count_installs_the_same_way) {
+	const Installs in = parse_installs(parse(fixture("installs-progress.json")));
+	const Counts c = counts_of(in.items);
+	const InstallActivity act = activity_of(c);
+	CHECK_EQ(act.running, 1);
+	CHECK_EQ(act.waiting, 2);
+	CHECK_EQ(c.busy, act.running + act.waiting);
+	// the header says it one way, the strip another, from the same numbers
+	CHECK(status_line(c).find("1 installing  \xC2\xB7  2 waiting") != std::string::npos);
+	CHECK_EQ(install_activity_text(act), "Installing 1  \xC2\xB7  2 waiting");
+	// the strip: with no downloads it is the installs alone, never "No active transfers"
+	Snapshot s;
+	s.daemon.state = DaemonState::Connected;
+	StripText t = strip_text(s);
+	CHECK_EQ(t.transfers, "No active transfers");
+	CHECK(!t.transfers_active);
+	t = strip_text(s, act);
+	CHECK_EQ(t.transfers, "Installing 1  \xC2\xB7  2 waiting");
+	CHECK(t.transfers_active);
+	// only waiting, and only running
+	CHECK_EQ(strip_text(s, InstallActivity{0, 3}).transfers, "3 waiting");
+	CHECK_EQ(strip_text(s, InstallActivity{1, 0}).transfers, "Installing 1");
+	// together with downloads: the downloads' words first
+	s.summary.active = 2;
+	s.summary.speed = 50ll * 1024 * 1024;
+	CHECK_EQ(strip_text(s, act).transfers, "2 active, 50.0 MB/s  \xC2\xB7  Installing 1  \xC2\xB7  2 waiting");
+	// nothing installing: unchanged
+	CHECK_EQ(strip_text(s, InstallActivity{}).transfers, "2 active, 50.0 MB/s");
+	// an install that finished stops counting
+	Installs done = in;
+	for (Item &it : done.items)
+		if (it.busy())
+			it.state = State::Installed;
+	CHECK(!activity_of(counts_of(done.items)).any());
 }
 
 TEST(the_progress_of_an_install) {

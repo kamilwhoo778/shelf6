@@ -151,8 +151,11 @@ Action action_for(const Item &item);
 std::vector<Item> ordered(const std::vector<Item> &items);
 
 struct Counts {
-	int ready = 0;             // can be installed now: ready, installable, not installed already
-	int busy = 0;              // starting, queued or installing
+	int ready = 0;             // can be installed now: ready, installable, not installed already, and its base game is there
+	int needs_base = 0;        // a patch or DLC whose base game is not installed (it is not counted as ready)
+	int running = 0;           // installing or starting
+	int waiting = 0;           // in the install queue
+	int busy = 0;              // running + waiting
 	int failed = 0;
 	int installed = 0;
 	int total = 0;
@@ -160,6 +163,8 @@ struct Counts {
 Counts counts_of(const std::vector<Item> &items);
 // "2 ready to install  ·  1 installing", "Nothing to install"
 std::string status_line(const Counts &counts);
+// The same running and waiting numbers for the status strip (shell_model.hpp), so the strip and the header never disagree
+InstallActivity activity_of(const Counts &counts);
 
 // ---------- what the title keeps ----------
 

@@ -110,7 +110,16 @@ std::string format_eta(int64_t seconds) {
 	return buf;
 }
 
-StripText strip_text(const Snapshot &snapshot) {
+std::string install_activity_text(const InstallActivity &a) {
+	std::string out;
+	if (a.running > 0)
+		out = "Installing " + std::to_string(a.running);
+	if (a.waiting > 0)
+		out += std::string(out.empty() ? "" : "  \xC2\xB7  ") + std::to_string(a.waiting) + " waiting";
+	return out;
+}
+
+StripText strip_text(const Snapshot &snapshot, const InstallActivity &installs) {
 	StripText t;
 	switch (snapshot.daemon.state) {
 	case DaemonState::Connected:
@@ -145,8 +154,13 @@ StripText strip_text(const Snapshot &snapshot) {
 				t.transfers += ", " + format_speed(snapshot.summary.speed);
 		} else if (snapshot.summary.queued > 0) {
 			t.transfers = std::to_string(snapshot.summary.queued) + " queued";  // debrid-manager: Task 7
-		} else {
+		} else if (!installs.any()) {
 			t.transfers = "No active transfers";
+		}
+		// installs the console is running are transfers too: after the downloads' words when both are going
+		if (installs.any()) {
+			t.transfers += std::string(t.transfers.empty() ? "" : "  \xC2\xB7  ") + install_activity_text(installs);
+			t.transfers_active = true;
 		}
 	}
 	t.warning = snapshot.daemon.warning;

@@ -66,7 +66,16 @@ struct StripText {
 	bool transfers_active = false;
 	std::string warning;       // a failed replacement: the older service stays; empty otherwise
 };
-StripText strip_text(const Snapshot &snapshot);
+// debrid-manager: Task 10b. What the console's installer is doing, from the Install section's own count (inst::activity_of), so the
+// status strip and the section's header never disagree: `running` installing (or starting), `waiting` in the queue
+struct InstallActivity {
+	int running = 0;
+	int waiting = 0;
+	bool any() const { return running > 0 || waiting > 0; }
+};
+// "Installing 2  ·  1 waiting", "3 waiting", "Installing 1": the strip's words for it (empty when nothing installs)
+std::string install_activity_text(const InstallActivity &activity);
+StripText strip_text(const Snapshot &snapshot, const InstallActivity &installs = InstallActivity());
 
 // The startup screen, from the supervisor's state
 struct StartupText {

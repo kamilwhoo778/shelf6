@@ -434,7 +434,7 @@ void SettingsSection::build_rows(const Snapshot &snapshot) {
 		toggle(Id::DlUnpack, "Unpack ZIP and RAR archives", "Incomplete sets and password requests remain in Downloads.", s.unpack);
 		toggle(Id::DlDeleteArchives, "Delete archives after successful unpacking", "Only removes archives after their contents have been extracted.", s.delete_archives);
 		add_header("Installing");
-		toggle(Id::DlAutoInstall, "Install automatically after download", "Packages, game folders and images that finish downloading go straight to the installer, even with this title closed.", s.auto_install);
+		toggle(Id::DlAutoInstall, "Install automatically after download", "Packages that finish downloading go straight to the console's installer, even with this title closed. Game folders and images wait for you in Install.", s.auto_install);
 		toggle(Id::DlDeleteAfterInstall, "Delete after successful installation",
 		       "The downloaded files are removed only once the installation is confirmed. A failed or unconfirmed one keeps them.", s.delete_after_install);
 		add_header("Performance");

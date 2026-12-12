@@ -127,6 +127,7 @@ private:
 	ServiceTitleUpdater title_updater_{results_, kAppVersion};   // debrid-manager: Task 9. The title's own update, through the service
 	inst::InstallsMonitor installs_;        // debrid-manager: Task 10b, what the service lists as installable (parsed once per answer)
 	ImageCache images_{results_, res_.textures};   // the Install section's pictures
+	InstallActivity install_activity_;   // running and waiting installs, from the same count as the Install section's header
 	inst::ReadyWatcher ready_;        // "Ready to install", once per finished download
 	SectionContext section_context_;
 	std::vector<std::unique_ptr<Section>> sections_;

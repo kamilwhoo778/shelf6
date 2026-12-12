@@ -19,6 +19,7 @@
 #include "ui/motion.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <map>
 #include <set>
@@ -161,6 +162,7 @@ public:
 		in_strip_ = false;
 		scroll_.position.snap(0.0f);
 		rebuild();
+		fetch_destinations();
 	}
 	void leave() override { close_layers(); }
 
@@ -240,6 +242,8 @@ private:
 		art_shown_ = 0.0f;
 	}
 	void open_picker(const inst::Item &item);
+	void fetch_destinations();
+	std::string last_drive() const;
 	void build_hints();
 
 	void input_grid(const SectionFrame &f);
@@ -357,14 +361,9 @@ void InstallSection::rebuild() {
 
 // ---------- actions ----------
 
-void InstallSection::open_picker(const inst::Item &item) {
-	pick_open_ = true;
-	pick_key_ = item.path;
-	pick_focus_ = 0;
-	pick_top_ = 0;
-	dest_ = inst::Destinations();
-	dest_error_.clear();
-	dest_loading_ = true;
+// The drives and the one the service has saved as the last choice: asked when the section opens, again when the picker opens and
+// after an install is accepted, so the details panel and the picker always name the same drive
+void InstallSection::fetch_destinations() {
 	const uint64_t epoch = ++pick_epoch_;
 	context_.results.submit(api::installs_destinations(), [this, epoch](const ActionResult &r) {
 		if (epoch != pick_epoch_)
@@ -374,13 +373,38 @@ void InstallSection::open_picker(const inst::Item &item) {
 			dest_error_ = r.reply.unreachable ? "The Debrid Manager service did not answer." : r.reply.error.empty() ? "The drives could not be listed." : r.reply.error;
 			return;
 		}
+		dest_error_.clear();
 		dest_ = inst::parse_destinations(r.reply.json);
 		if (dest_.drives.empty())
 			dest_error_ = "No drive is available to install to.";
+		if (pick_open_) {
+			pick_focus_ = inst::selected_index(dest_);
+			pick_top_ = std::clamp(pick_focus_ - kDriveRows + 1, 0, std::max(0, static_cast<int>(dest_.drives.size()) - kDriveRows));
+			pick_pill_.snap(pick_row(pick_focus_ - pick_top_, static_cast<int>(dest_.drives.size())));
+		}
+	});
+}
+
+// The drive the last folder or image went to: the service's saved choice, else what GET installs says
+std::string InstallSection::last_drive() const {
+	if (dest_.known && !dest_.selected.empty())
+		return dest_.selected;
+	return context_.installs.value().settings.install_destination;
+}
+
+void InstallSection::open_picker(const inst::Item &item) {
+	pick_open_ = true;
+	pick_key_ = item.path;
+	pick_focus_ = 0;
+	pick_top_ = 0;
+	dest_error_.clear();
+	dest_loading_ = !dest_.known;
+	if (dest_.known) {
 		pick_focus_ = inst::selected_index(dest_);
 		pick_top_ = std::clamp(pick_focus_ - kDriveRows + 1, 0, std::max(0, static_cast<int>(dest_.drives.size()) - kDriveRows));
 		pick_pill_.snap(pick_row(pick_focus_ - pick_top_, static_cast<int>(dest_.drives.size())));
-	});
+	}
+	fetch_destinations();
 }
 
 void InstallSection::run_action(const inst::Item &item, hui::ui::Feedback &fb) {
@@ -467,6 +491,7 @@ void InstallSection::update(const SectionFrame &f) {
 		pick_open_ = false;
 		details_open_ = false;
 		context_.source.refresh();
+		fetch_destinations();   // a folder or image just went to a drive: that is the last one now
 	}
 	if (details_open_ && !find(details_key_))
 		details_open_ = false;
@@ -1031,13 +1056,27 @@ void InstallSection::draw_details(const SectionDraw &d) const {
 			hui::ui::text(list, regular, fitted(regular, second, 24.0f, tw), tx, my + 32.0f, 24.0f, k.muted);
 	}
 
-	// how it stands
+	// how it stands: a chip and the service's sentence, but not the same thing twice (Ready, then "Ready to add to your library")
 	y = P.y + 32.0f + 148.0f + 54.0f;
-	draw_chip(list, x, y - 8.0f, words.chip, tone);
-	y += 38.0f;
-	for (const std::string &line : lines_of(semibold, words.detail, 28.0f, w, 3)) {
-		hui::ui::text(list, semibold, line, x, y + 20.0f, 28.0f, tone);
-		y += 36.0f;
+	{
+		const auto lower = [](std::string t) {
+			for (char &c : t)
+				c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			return t;
+		};
+		const std::string word = lower(words.chip.substr(0, words.chip.find(' ')));
+		const bool repeats = item->removed() || lower(words.detail).compare(0, word.size(), word) == 0;
+		const bool show_chip = !repeats || item->busy();     // a running install keeps its chip: it carries the percentage
+		const bool show_detail = !repeats || !item->busy();
+		if (show_chip) {
+			draw_chip(list, x, y - 8.0f, words.chip, tone);
+			y += 38.0f;
+		}
+		if (show_detail)
+			for (const std::string &line : lines_of(semibold, words.detail, 28.0f, w, 3)) {
+				hui::ui::text(list, semibold, line, x, y + 20.0f, 28.0f, tone);
+				y += 36.0f;
+			}
 	}
 	y += 8.0f;
 	if (!words.hint.empty())
@@ -1059,11 +1098,22 @@ void InstallSection::draw_details(const SectionDraw &d) const {
 	fact("Version", item->version);
 	fact("Size", item->size > 0 ? format_bytes(item->size) : std::string());
 	if (item->folder_or_image())
-		fact("Last drive", in.settings.install_destination.empty() ? std::string() : drive_name(in.settings.install_destination));
+		fact("Goes to", last_drive().empty() ? std::string() : drive_name(last_drive()));
 	else
 		fact("Installed by", item->via == "shsrv" ? "The console's installer" : "ShadowMountPlus");
 	if (item->job_id > 0)
 		fact("Download", "No. " + std::to_string(item->job_id));
+
+	// what happens to the downloaded files (an installed item says it above, in the state's own sentence)
+	if (!item->removed() && item->state != inst::State::Installed) {
+		y += 20.0f;
+		const std::string files = in.settings.delete_after_install ? "The downloaded files are deleted once the installation is confirmed."
+		                                                          : "The downloaded files are kept.";
+		for (const std::string &line : lines_of(regular, files, 24.0f, w, 3)) {
+			hui::ui::text(list, regular, line, x, y + 20.0f, 24.0f, k.muted);
+			y += 32.0f;
+		}
+	}
 
 	// the one button, and why there is none when there is none
 	const inst::Action action = inst::action_for(*item);
