@@ -98,6 +98,8 @@ ln -sfn "$assets" "$app/assets"
 ln -sfn "$title/dist/PPSA97630/shaders" "$app/shaders"
 # Settings > About reads the notices from the title's folder (debrid-manager: Task 8)
 if [[ -d $title/dist/PPSA97630/licenses ]]; then ln -sfn "$title/dist/PPSA97630/licenses" "$app/licenses"; fi
+# The title's preferences file of a preview run lives here (debrid-manager: Task 8); a run starts with none
+rm -rf "$app/title-data"
 rm -f "$out"
 printf 'frames %s\nscreenshot\nsamples debridmanager\n' "$frames" > "$app/test-run.txt"
 

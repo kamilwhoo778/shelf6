@@ -26,6 +26,7 @@ public:
 	void close() { open_ = false; }
 	bool is_open() const { return open_; }
 	bool visible() const { return open_ || amount_ > 0.02f; }
+	float shown() const { return amount_; }   // 0..1, for the section beneath to fade back while the glass is up
 	SectionId provider() const { return provider_; }
 
 	// Once a frame with what the flow says

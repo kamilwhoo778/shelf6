@@ -66,6 +66,8 @@ const char *const kDot = "  \xC2\xB7  ";
 
 float baseline(float cy, float size) { return cy + size * 0.36f; }
 
+constexpr float kUnderFade = 0.82f;   // debrid-manager: Task 8: how far the section dims behind the folder picker's glass (ui_util.hpp)
+
 float smooth01(float t) {
 	t = std::clamp(t, 0.0f, 1.0f);
 	return t * t * (3.0f - 2.0f * t);
@@ -1386,6 +1388,7 @@ void DownloadsSection::draw_password(const SectionDraw &d) const {
 }
 
 void DownloadsSection::draw(const SectionDraw &d) const {
+	d.list.push_opacity(1.0f - kUnderFade * picker_.shown());   // debrid-manager: Task 8: the folder picker's glass lets the cards fade back
 	draw_header(d);
 	if (!rows_.empty()) {
 		draw_cards(d);
@@ -1393,6 +1396,7 @@ void DownloadsSection::draw(const SectionDraw &d) const {
 	} else {
 		draw_empty(d, d.snapshot);
 	}
+	d.list.pop_opacity();
 	if (menu_amount_ > 0.005f)
 		draw_menu(d);
 	if (pass_amount_ > 0.005f)

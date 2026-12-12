@@ -229,6 +229,10 @@ void PreferencesKeeper::flush(const Preferences &now) {
 void PreferencesKeeper::write(const Preferences &now) {
 	error_ = file_.save(now);
 	writes_++;
+	if (!error_.empty() && !reported_) {
+		reported_ = true;
+		std::fprintf(stderr, "[Debrid Manager] preferences are not saved (%s); keeping them in memory\n", error_.c_str());
+	}
 	// A failed write is not retried every frame: the next change tries again
 	saved_ = now;
 }

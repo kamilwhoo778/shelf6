@@ -195,9 +195,18 @@ void SigninCard::draw_check(DrawList &list, float cx, float cy, float radius, fl
 }
 
 void SigninCard::draw_burst(DrawList &list) const {
+	// The words and the button keep their own space: a piece fades out as it nears the text block (a 270 px half width and the
+	// height from the headline to the button, plus an 90 px skirt), so the burst frames the moment without covering anything.
+	const Rect C = card_rect();
+	const float keep_x = C.cx(), keep_hw = 270.0f, keep_top = C.y + 296.0f, keep_bottom = C.y + C.h - 36.0f, skirt = 90.0f;
 	for (const AmberBurst::Piece &p : burst_.pieces()) {
 		const AmberRgb c = amber_shade(p.heat);
-		const float alpha = AmberBurst::alpha_of(p);
+		const float dx = std::max(std::fabs(p.x - keep_x) - keep_hw, 0.0f);
+		const float dy = std::max(std::max(keep_top - p.y, p.y - keep_bottom), 0.0f);
+		const float away = smooth01(std::sqrt(dx * dx + dy * dy) / skirt);
+		const float alpha = AmberBurst::alpha_of(p) * away;
+		if (alpha < 0.01f)
+			continue;
 		const Color color{c.r, c.g, c.b, alpha};
 		switch (p.shape) {
 		case AmberBurst::Shape::Strip: {
@@ -223,7 +232,7 @@ void SigninCard::draw(const SectionDraw &d, const SigninView &view, const Accoun
 	list.push_opacity(a);
 	list.push_transform(1.0f, C.cx(), C.cy(), 0.0f, (1.0f - a) * 24.0f);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
-	glass_panel(list, paint, context_.glass_theme, C, 0.95f);
+	glass_panel(list, paint, context_.glass_theme, C, kGlassCover);
 
 	const std::string title = account.title.empty() ? std::string(section_label(provider_)) : account.title;
 	const SigninPhase phase = view.phase;

@@ -113,7 +113,7 @@ void TextViewer::draw(const SectionDraw &d) const {
 	list.push_opacity(a);
 	list.push_transform(1.0f, P.cx(), P.cy(), 0.0f, (1.0f - a) * 24.0f);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
-	glass_panel(list, paint, context_.glass_theme, P, 0.97f);
+	glass_panel(list, paint, context_.glass_theme, P, kGlassCover);
 	hui::ui::text(list, context_.fonts.display, title_, P.x + 56.0f, P.y + 74.0f, 36.0f, k.text);
 	list.rounded_rect({P.x + 40.0f, P.y + 96.0f, P.w - 80.0f, 2.0f}, 1.0f, k.line.with_alpha(0.7f));
 

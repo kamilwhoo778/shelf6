@@ -34,6 +34,7 @@ public:
 	bool is_open() const { return open_; }
 	// Open, or still sliding away: the owner keeps drawing it
 	bool visible() const { return open_ || amount_ > 0.02f; }
+	float shown() const { return amount_; }   // 0..1, for the section beneath to fade back while the glass is up
 	// The folder that was chosen, once
 	bool take_chosen(std::string &out);
 

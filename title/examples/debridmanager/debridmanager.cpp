@@ -76,14 +76,17 @@ public:
 		dm::ui::Resources resources;
 		resources.backdrop_texture = loadBackdrop(resources.backdrop_width, resources.backdrop_height);
 		// debrid-manager: Task 8. The title's own folder (the notices and the release notes are read from it) and its preferences
-		// file, in the template's save folder beside theme.txt: the title's own save data, never the service's /data/debrid-manager.
-		// The Mac preview keeps no preferences.
+		// file: dm::kPreferencesPath, /data/debrid-manager-title/preferences.json, outside the install folder that a title update
+		// replaces, and never the service's /data/debrid-manager. The Mac preview keeps them under its run folder instead
+		// (tools/preview.sh clears it before every run, so a picture is the same every time).
 		{
 			std::string assets = kit.assets;   // <app root>/assets/hui
 			const size_t hui = assets.rfind("/assets/hui");
 			resources.app_root = hui != std::string::npos ? assets.substr(0, hui) : std::string("/app0");
-#if !defined(DM_PREVIEW)
-			resources.prefs_path = resources.app_root + "/hui/debrid-manager.json";
+#if defined(DM_PREVIEW)
+			resources.prefs_path = resources.app_root + "/title-data/preferences.json";
+#else
+			resources.prefs_path = dm::kPreferencesPath;
 #endif
 		}
 		if (mark.init(physicalDevice, device, pipelineCache, maxConcurrentFrames)) {

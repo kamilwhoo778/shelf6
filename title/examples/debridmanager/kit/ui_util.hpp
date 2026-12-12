@@ -26,6 +26,12 @@ inline std::string fitted(const hui::ui::FontRef &font, const std::string &text,
 	return font.font->fit(text, size, width);
 }
 
+// How much graphite covers the frosted glass of the big floating cards (sign-in, folder picker, text viewer, dialogs): about
+// 3/4, so the landscape shows through softly blurred. Whatever sits beneath fades back while one is open (kUnderFade), or its
+// icons would show through as blobs.
+constexpr float kGlassCover = 0.72f;
+constexpr float kUnderFade = 0.82f;   // how far the section beneath dims (0..1) when the glass is fully up
+
 // A floating panel on the overlay list: frosted glass, then graphite over it
 inline void glass_panel(hui::gfx::DrawList &list, hui::ui::Painter &paint, const hui::ui::Theme &theme, const hui::gfx::Rect &r, float cover = 0.94f) {
 	paint.panel(r);

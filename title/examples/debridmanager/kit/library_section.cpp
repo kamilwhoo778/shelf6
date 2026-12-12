@@ -60,6 +60,8 @@ const char *const kDot = "  \xC2\xB7  ";
 
 float baseline(float cy, float size) { return cy + size * 0.36f; }
 
+constexpr float kUnderFade = 0.82f;   // debrid-manager: Task 8: how far the section dims behind the folder picker's glass (ui_util.hpp)
+
 float smooth01(float t) {
 	t = std::clamp(t, 0.0f, 1.0f);
 	return t * t * (3.0f - 2.0f * t);
@@ -1411,6 +1413,7 @@ void LibrarySection::draw_state_card(const SectionDraw &d, const Listing &l, Mod
 void LibrarySection::draw(const SectionDraw &d) const {
 	const Listing &l = listing();
 	const Mode m = mode(l);
+	d.list.push_opacity(1.0f - kUnderFade * picker_.shown());   // debrid-manager: Task 8: the folder picker's glass lets the grid fade back
 	draw_header(d, l, m);
 	const float top = grid_top(l, m);
 	switch (m) {
@@ -1421,6 +1424,7 @@ void LibrarySection::draw(const SectionDraw &d) const {
 	case Mode::Loading: draw_skeletons(d, top); break;
 	default: draw_state_card(d, l, m); break;
 	}
+	d.list.pop_opacity();
 
 	if (details_amount_ > 0.005f)
 		draw_details(d);

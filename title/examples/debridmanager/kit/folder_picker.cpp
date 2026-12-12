@@ -445,7 +445,7 @@ void FolderPicker::draw(const SectionDraw &d) const {
 	list.push_opacity(a);
 	list.push_transform(1.0f, P.cx(), P.cy(), 0.0f, (1.0f - a) * 24.0f);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
-	glass_panel(list, paint, context_.glass_theme, P, 0.97f);
+	glass_panel(list, paint, context_.glass_theme, P, kGlassCover);
 
 	const DirListing &l = browser_.listing();
 	const float x0 = P.x + 40.0f;

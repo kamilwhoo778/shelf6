@@ -1202,7 +1202,7 @@ void SettingsSection::draw_confirm(const SectionDraw &d) const {
 	list.push_opacity(a);
 	list.push_transform(1.0f, r.cx(), r.cy(), 0.0f, (1.0f - a) * 24.0f);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
-	glass_panel(list, paint, context_.glass_theme, r);
+	glass_panel(list, paint, context_.glass_theme, r, kGlassCover);
 	const float x = r.x + 40.0f;
 	hui::ui::text(list, context_.fonts.display, confirm_.heading, x, r.y + 70.0f, 36.0f, k.text);
 	float y = r.y + 122.0f;
@@ -1228,8 +1228,11 @@ void SettingsSection::draw_confirm(const SectionDraw &d) const {
 }
 
 void SettingsSection::draw(const SectionDraw &d) const {
+	const float under = std::max({card_.shown(), picker_.shown(), viewer_.shown(), smooth01(confirm_amount_)});
+	d.list.push_opacity(1.0f - kUnderFade * under);   // the page fades back behind the glass
 	draw_tabs(d);
 	draw_rows(d);
+	d.list.pop_opacity();
 	if (confirm_amount_ > 0.005f)
 		draw_confirm(d);
 	if (card_.visible()) {

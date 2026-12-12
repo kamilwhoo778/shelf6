@@ -1,7 +1,8 @@
 // The title's own preferences, kept in its own save data (never in /data/debrid-manager, which belongs to the service):
 // Reduce motion, and the library's last provider, sort order and quick filters.
 //
-// The file is JSON in the template's save folder (/app0/hui/ on the console), written atomically: a temporary file in the
+// The file is JSON at /data/debrid-manager-title/preferences.json on the console (kPreferencesPath: the title's own folder,
+// made on the first write, outside the install folder a title update replaces), written atomically: a temporary file in the
 // same folder, flushed, then renamed over the real one, so a power cut leaves the old file or the new one, never half
 // of one. Loading never fails: a missing, unreadable or corrupt file gives the defaults; one field that is wrong gives
 // that field's default and keeps the others.
@@ -49,6 +50,12 @@ const char *sort_id(lib::Sort sort);
 bool sort_from_id(const std::string &id, lib::Sort &sort);
 const char *quick_id(lib::Quick q);   // "ps4" "ps5" "fpkg" "pkg" "ppsa"
 
+// Where the title keeps its own preferences on the console. This is the title's own folder, made on the first write: never
+// the service's /data/debrid-manager (the service does not read it), and not the title's install folder, which a title update
+// replaces by renaming whole directories (staged -> live, live -> previous).
+inline constexpr const char *kTitleDataFolder = "/data/debrid-manager-title";
+inline constexpr const char *kPreferencesPath = "/data/debrid-manager-title/preferences.json";
+
 // The file. An empty path keeps nothing (the Mac preview): load gives the defaults and save does nothing.
 class PreferencesFile {
 public:
@@ -83,6 +90,9 @@ public:
 	void flush(const Preferences &now);
 	int writes() const { return writes_; }
 	const std::string &last_error() const { return error_; }
+	// True once a failed write has been logged. A folder that cannot be made or written is logged once; the preferences go on
+	// living in memory for this run and every later change tries the write again, quietly.
+	bool reported() const { return reported_; }
 	const Preferences &saved() const { return saved_; }
 
 private:
@@ -92,6 +102,7 @@ private:
 	Preferences seen_;       // what it was last frame
 	double quiet_ = 0.0;     // seconds `seen_` has been the same, while different from saved_
 	int writes_ = 0;
+	bool reported_ = false;
 	std::string error_;
 };
 
