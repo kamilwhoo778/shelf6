@@ -6,6 +6,7 @@
 #include <string>
 
 #include "icons.hpp"
+#include "library_section.hpp"
 #include "theme.hpp"
 
 namespace dm::ui {
@@ -22,7 +23,12 @@ struct Words {
 };
 
 // What each section says while it has nothing to show. Plain language, one idea per line.
-Words empty_words(SectionId id, bool signed_in, const Snapshot &snapshot) {
+Words empty_words(SectionId id, bool signed_in, const Snapshot &snapshot, bool accounts_for, SectionId account_provider) {
+	// debrid-manager: Task 6. A provider's sign-in card sent the user here with the provider chosen; Task 8 puts
+	// the real Accounts page behind it
+	if (id == SectionId::Settings && accounts_for)
+		return {std::string("Accounts: ") + section_label(account_provider),
+		        std::string("Signing in to ") + section_label(account_provider) + " will be done here."};
 	if (id == SectionId::Downloads) {
 		// Until the real list arrives (Task 7), say what the service says: how many, how fast, how far
 		const Progress progress = aggregate_progress(snapshot);
@@ -65,10 +71,16 @@ public:
 
 	SectionId id() const override { return id_; }
 	void update(const SectionFrame &) override {}
+	void leave() override { accounts_for_ = false; }
+	// debrid-manager: Task 6: the provider whose Accounts page was asked for (Task 8 replaces this placeholder)
+	void open_accounts(SectionId provider) override {
+		accounts_for_ = true;
+		account_provider_ = provider;
+	}
 
 	void draw(const SectionDraw &d) const override {
 		const Tokens &k = tokens();
-		const Words words = empty_words(id_, provider_signed_in(d.snapshot, id_), d.snapshot);
+		const Words words = empty_words(id_, provider_signed_in(d.snapshot, id_), d.snapshot, accounts_for_, account_provider_);
 		const float w = 860.0f, h = 400.0f;
 		const Rect card{d.area.cx() - w / 2, d.area.cy() - h / 2 - 10.0f, w, h};
 		hui::ui::Painter paint(d.list, context_.fonts, context_.theme);
@@ -94,14 +106,24 @@ public:
 private:
 	SectionContext &context_;
 	SectionId id_;
+	bool accounts_for_ = false;
+	SectionId account_provider_ = SectionId::TorBox;
 };
 
 } // namespace
 
 std::vector<std::unique_ptr<Section>> make_sections(SectionContext &context) {
 	std::vector<std::unique_ptr<Section>> sections;
-	for (int i = 0; i < kSectionCount; i++)
-		sections.push_back(std::make_unique<PlaceholderSection>(context, static_cast<SectionId>(i)));
+	// debrid-manager: Task 6. The three providers are the library screens; they share one hub, so what one
+	// loaded (and a search over All providers) is there for the others
+	std::shared_ptr<LibraryShared> library = std::make_shared<LibraryShared>(context.results, context.toasts);
+	for (int i = 0; i < kSectionCount; i++) {
+		const SectionId id = static_cast<SectionId>(i);
+		if (is_provider(id))
+			sections.push_back(make_library_section(context, id, library));
+		else
+			sections.push_back(std::make_unique<PlaceholderSection>(context, id));
+	}
 	return sections;
 }
 

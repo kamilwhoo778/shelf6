@@ -1,0 +1,40 @@
+// Debrid Manager - the provider library screens (TorBox, Real-Debrid, Premiumize), behind the Section interface.
+//
+// One section class serves the three providers. What it shows and does follows the web page (web/app.js,
+// web/library.js) through core/library.hpp and core/library_hub.hpp; this file only draws and takes the pad:
+//
+//   the grid       two columns of entry cards that lift on focus (focus depth), a status line, the sort and
+//                  search pills, one line per failed source, skeleton cards while loading, empty and
+//                  error states, and "Load more" when a provider has more pages
+//   ✕ on a card    the details panel slides in from the right: the files, Download all (or Download),
+//                  As one ZIP (TorBox), and per file ✕ Download / △ Install (.pkg files the service installs)
+//   Download       a confirmation names the destination (the service's default folder) before anything is queued;
+//                  progress and results come back as toasts
+//   △              search: the kit's on-screen keyboard, scope This provider / All providers
+//   □              sort (name, size, date, both directions)
+//   R2             refresh from the provider
+//   signed out     a sign-in card; ✕ opens Settings > Accounts for the provider (Navigation::open_accounts)
+#pragma once
+
+#include "../core/library_hub.hpp"
+#include "section.hpp"
+
+#include <memory>
+#include <string>
+
+namespace dm::ui {
+
+// What the three provider sections share: the hub (loaded data survives switching sections, and an All providers
+// search sees every provider), and the sort order and search text, one setting for all of them as on the web page
+struct LibraryShared {
+	LibraryHub hub;
+	lib::Sort sort = lib::Sort::DateDesc;
+	std::string query;
+	bool all = false;  // the search scope: All providers (the default is the provider being shown)
+
+	LibraryShared(ResultRouter &router, ToastQueue &toasts) : hub(router, toasts) {}
+};
+
+std::unique_ptr<Section> make_library_section(SectionContext &context, SectionId id, std::shared_ptr<LibraryShared> shared);
+
+} // namespace dm::ui

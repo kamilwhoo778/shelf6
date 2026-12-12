@@ -14,7 +14,7 @@
 #   --out        where the PNG goes [title/build/preview/<scene>.png]
 #   --frames     the frame to write [120, or long enough for --input]
 #   --input      pad presses, one every 6 frames from frame 150: up down left right cross circle triangle
-#                square l1 r1 l2 r2 options
+#                square l1 r1 l2 r2 options [the scene's own script from scenes.cpp]
 #   --daemon     start tests/fake_daemon.py on 127.0.0.1 and pass its port to the scene
 #                (DM_PREVIEW_DAEMON); scenes that read fixtures from tests/fixtures/ need no daemon
 #
@@ -48,6 +48,10 @@ done
 if $list; then
     sed -n 's/^[[:space:]]*DM_SCENE("\([^"]*\)", "\([^"]*\)".*/\1  \2/p' "$title/examples/debridmanager/preview/scenes.cpp"
     exit 0
+fi
+# a scene brings its own pad script (the third DM_SCENE argument) unless --input says otherwise
+if [[ -z $input ]]; then
+    input=$(sed -n 's/^[[:space:]]*DM_SCENE("'"$scene"'", "[^"]*", "\([^"]*\)".*/\1/p' "$title/examples/debridmanager/preview/scenes.cpp" | head -n 1)
 fi
 [[ -n $scene ]] || fail "usage: preview.sh <scene> [--out file.png] [--frames N] [--input list] [--daemon] (--list shows the scenes)"
 if [[ -z $frames ]]; then

@@ -104,7 +104,7 @@ App::App(hui::app::Context &context, Resources resources, std::shared_ptr<DataSo
       res_(resources),
       source_(std::move(source)),
       snapshot_(source_->snapshot()),
-      section_context_{*source_, context.fonts, graphite_amber(), graphite_amber_glass(), toasts_, reduced_},
+      section_context_{*source_, context.fonts, graphite_amber(), graphite_amber_glass(), toasts_, reduced_, results_, navigation_},
       sections_(make_sections(section_context_)),
       current_(static_cast<int>(first)) {}
 
@@ -314,12 +314,20 @@ void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb)
 	now.update(frame);
 	if (zone_ == Zone::Content && now.wants_rail())
 		zone_ = Zone::Rail;
+	// debrid-manager: a section asked for Settings > Accounts (a signed-out provider's sign-in card)
+	if (navigation_.accounts) {
+		navigation_.accounts = false;
+		switch_section(static_cast<int>(SectionId::Settings), false, fb);
+		sections_[static_cast<size_t>(SectionId::Settings)]->open_accounts(navigation_.provider);
+		fb.play(Cue::select);
+	}
 }
 
 void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback) {
 	dt = std::min(dt, 0.05f);
 	source_->tick(dt);
 	snapshot_ = source_->snapshot();
+	results_.pump(); // debrid-manager: the answers of the sections' requests reach their handlers
 	reduced_ = context_.settings.reduced_motion;
 	time_ += dt;
 	if (!reduced_)
@@ -655,7 +663,9 @@ void App::draw_hints(DrawList &list, float alpha) const {
 			if (section.focusable())
 				hints.push_back({Button::cross, "Open"});
 		}
-		hints.push_back({Button::l1, "Switch section", Button::r1});
+		// debrid-manager: L1/R1 are ignored while a dialog or panel is open, so the hint goes too
+		if (!section.dialog_open())
+			hints.push_back({Button::l1, "Switch section", Button::r1});
 		hints.push_back({Button::options, "Menu"});
 	}
 	hui::ui::GlyphStyle style = hui::ui::GlyphStyle::dark();

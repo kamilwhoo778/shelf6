@@ -45,6 +45,7 @@ struct SceneSetup {
 struct Scene {
 	const char *name;        // what DM_PREVIEW_SCENE and preview.sh take
 	const char *description; // one line, for `preview.sh --list`
+	const char *input;       // the scene's own pad script, as DM_PREVIEW_INPUT takes it ("" for none); preview.sh plays it by default
 	SceneSetup (*make)(const SceneEnv &);
 };
 

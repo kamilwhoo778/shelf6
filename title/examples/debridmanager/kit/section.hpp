@@ -17,6 +17,7 @@
 //    (0.985) and 8% dimmer, on springs; under Reduce motion the change is instant.
 #pragma once
 
+#include "../core/results.hpp"
 #include "../core/shell_model.hpp"
 #include "../core/source.hpp"
 #include "core/input.hpp"
@@ -33,6 +34,18 @@
 
 namespace dm::ui {
 
+// A section asking the shell to go somewhere else (debrid-manager: Task 6). The shell reads it once a frame,
+// after the section's update(), and clears it.
+struct Navigation {
+	bool accounts = false;               // open Settings > Accounts for `provider`
+	SectionId provider = SectionId::TorBox;
+	// A signed-out provider's sign-in card: Settings > Accounts, with the provider chosen
+	void open_accounts(SectionId p) {
+		accounts = true;
+		provider = p;
+	}
+};
+
 // What a section may use. Lives as long as the app; hold references, not copies.
 struct SectionContext {
 	DataSource &source;                  // the data (the Worker on the console), and where actions go
@@ -41,6 +54,11 @@ struct SectionContext {
 	const hui::ui::Theme &glass_theme;   // graphite_amber_glass(): for floating panels on the overlay list
 	ToastQueue &toasts;                  // completions and failures slide in at the top right
 	const bool &reduced_motion;          // Reduce motion: no shimmer, no scan line, no springs that overshoot
+	// debrid-manager: Task 6. Requests go through the router (it is the one caller of take_results(): the shell
+	// pumps it once a frame and each answer reaches the handler that asked), and navigation asks the shell to
+	// change section.
+	ResultRouter &results;
+	Navigation &navigation;
 };
 
 struct SectionFrame {
@@ -90,6 +108,10 @@ public:
 	virtual std::span<const hui::ui::Hint> hints(bool focused) const { return {}; }
 	// The centre of what has focus, for the amber light to follow. A zero-size rect: no preference.
 	virtual hui::gfx::Rect focus_rect() const { return {}; }
+
+	// A signed-out provider asked for its account page: Settings > Accounts with `provider` chosen. Only the
+	// Settings section acts on it (debrid-manager: Task 6; the placeholder just records it until Task 8).
+	virtual void open_accounts(SectionId provider) {}
 };
 
 // The six sections in rail order. Today each is a placeholder with an empty state; the real ones replace

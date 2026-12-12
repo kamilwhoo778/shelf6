@@ -96,6 +96,8 @@ private:
 	Resources res_;
 	std::shared_ptr<DataSource> source_;
 	std::shared_ptr<const Snapshot> snapshot_;
+	ResultRouter results_{*source_};   // debrid-manager: Task 6, the one taker of the worker's answers
+	Navigation navigation_;
 	SectionContext section_context_;
 	std::vector<std::unique_ptr<Section>> sections_;
 	ToastQueue toasts_;
