@@ -1,0 +1,80 @@
+// Where the screens get their data: the Snapshot the worker publishes, and a way to hand actions back.
+// On the console that is the Worker (WorkerSource); the Mac preview and the tests use FixedSource, whose
+// Snapshot is built by hand and may change at set times, so a scene renders the same every run.
+#pragma once
+
+#include "worker.hpp"
+
+#include <memory>
+#include <vector>
+
+namespace dm {
+
+class DataSource {
+public:
+	virtual ~DataSource() = default;
+	// The latest immutable snapshot. Never null.
+	virtual std::shared_ptr<const Snapshot> snapshot() = 0;
+	// Once a frame, with the frame's seconds. Only the scripted source uses it.
+	virtual void tick(double dt) {}
+	virtual uint64_t submit(Request request) = 0;
+	virtual std::vector<ActionResult> take_results() = 0;
+	virtual void set_downloads_open(bool open) {}
+	virtual void refresh() {}
+	// After a failure: look for the service again
+	virtual void retry() {}
+};
+
+// The real thing: LoopbackNet and the steady clock under a Worker thread, started here and stopped on destruction.
+class WorkerSource : public DataSource {
+public:
+	WorkerSource();
+	~WorkerSource() override;
+
+	std::shared_ptr<const Snapshot> snapshot() override { return worker_.snapshot(); }
+	uint64_t submit(Request request) override { return worker_.submit(std::move(request)); }
+	std::vector<ActionResult> take_results() override { return worker_.take_results(); }
+	void set_downloads_open(bool open) override { worker_.set_downloads_open(open); }
+	void refresh() override { worker_.refresh(); }
+	void retry() override { worker_.retry(); }
+
+private:
+	LoopbackNet net_;
+	SteadyClock clock_;
+	Worker worker_;
+};
+
+// A scripted source: the snapshot it starts with, and later ones that replace it at set times (seconds
+// of ticked time). It records what the screens submit and answers nothing.
+class FixedSource : public DataSource {
+public:
+	explicit FixedSource(Snapshot first);
+
+	// From `seconds` of ticked time on, `next` is the snapshot
+	FixedSource &at(double seconds, Snapshot next);
+
+	std::shared_ptr<const Snapshot> snapshot() override { return current_; }
+	void tick(double dt) override;
+	uint64_t submit(Request request) override;
+	std::vector<ActionResult> take_results() override { return {}; }
+	void set_downloads_open(bool open) override { downloads_open = open; }
+	void refresh() override { refreshes++; }
+	void retry() override { retries++; }
+
+	std::vector<Request> submitted;
+	bool downloads_open = false;
+	int refreshes = 0;
+	int retries = 0;
+
+private:
+	struct Step {
+		double at;
+		std::shared_ptr<const Snapshot> snapshot;
+	};
+	std::shared_ptr<const Snapshot> current_;
+	std::vector<Step> steps_;
+	double time_ = 0.0;
+	uint64_t next_id_ = 1;
+};
+
+} // namespace dm

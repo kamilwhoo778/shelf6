@@ -1,0 +1,268 @@
+#include "shell_model.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+namespace dm {
+
+// ---------- sections ----------
+
+const char *section_label(SectionId id) {
+	switch (id) {
+	case SectionId::TorBox: return "TorBox";
+	case SectionId::RealDebrid: return "Real-Debrid";
+	case SectionId::Premiumize: return "Premiumize";
+	case SectionId::Downloads: return "Downloads";
+	case SectionId::Install: return "Install";
+	case SectionId::Settings: return "Settings";
+	}
+	return "";
+}
+
+const char *provider_id(SectionId id) {
+	switch (id) {
+	case SectionId::TorBox: return "torbox";
+	case SectionId::RealDebrid: return "realdebrid";
+	case SectionId::Premiumize: return "premiumize";
+	default: return nullptr;
+	}
+}
+
+SectionId cycle_section(SectionId current, int delta) {
+	int n = (static_cast<int>(current) + delta) % kSectionCount;
+	if (n < 0)
+		n += kSectionCount;
+	return static_cast<SectionId>(n);
+}
+
+SectionId step_section(SectionId current, int delta) {
+	int n = std::clamp(static_cast<int>(current) + delta, 0, kSectionCount - 1);
+	return static_cast<SectionId>(n);
+}
+
+// ---------- back ----------
+
+BackAction next_back(const BackState &state) {
+	if (state.menu_open)
+		return BackAction::CloseMenu;
+	if (state.dialog_open)
+		return BackAction::CloseDialog;
+	if (state.zone == Zone::Content)
+		return state.section_depth > 0 ? BackAction::SectionBack : BackAction::FocusRail;
+	return BackAction::None;
+}
+
+// ---------- text ----------
+
+namespace {
+
+// One decimal below 100, none from 100 up, so a column of sizes stays about the same width
+std::string scaled(double value, const char *unit) {
+	char buf[48];
+	if (value >= 100.0)
+		std::snprintf(buf, sizeof buf, "%.0f %s", value, unit);
+	else
+		std::snprintf(buf, sizeof buf, "%.1f %s", value, unit);
+	return buf;
+}
+
+} // namespace
+
+std::string format_bytes(int64_t bytes) {
+	if (bytes < 0)
+		bytes = 0;
+	const double b = static_cast<double>(bytes);
+	if (bytes < 1024)
+		return std::to_string(bytes) + " B";
+	if (b < 1024.0 * 1024.0)
+		return scaled(b / 1024.0, "KB");
+	if (b < 1024.0 * 1024.0 * 1024.0)
+		return scaled(b / (1024.0 * 1024.0), "MB");
+	if (b < 1024.0 * 1024.0 * 1024.0 * 1024.0)
+		return scaled(b / (1024.0 * 1024.0 * 1024.0), "GB");
+	return scaled(b / (1024.0 * 1024.0 * 1024.0 * 1024.0), "TB");
+}
+
+std::string format_speed(int64_t bytes_per_second) {
+	return format_bytes(bytes_per_second) + "/s";
+}
+
+std::string format_free(int64_t free_bytes) {
+	if (free_bytes < 0)
+		return std::string();
+	return format_bytes(free_bytes) + " free";
+}
+
+std::string format_eta(int64_t seconds) {
+	if (seconds <= 0)
+		return std::string();
+	if (seconds >= 100 * 3600)
+		return std::string();
+	const int64_t h = seconds / 3600, m = (seconds % 3600) / 60, s = seconds % 60;
+	char buf[32];
+	if (h > 0)
+		std::snprintf(buf, sizeof buf, "%lldh %lldm", static_cast<long long>(h), static_cast<long long>(m));
+	else if (m > 0)
+		std::snprintf(buf, sizeof buf, "%lldm %llds", static_cast<long long>(m), static_cast<long long>(s));
+	else
+		std::snprintf(buf, sizeof buf, "%llds", static_cast<long long>(s));
+	return buf;
+}
+
+StripText strip_text(const Snapshot &snapshot) {
+	StripText t;
+	switch (snapshot.daemon.state) {
+	case DaemonState::Connected:
+		t.service = "Connected";
+		t.service_tone = Tone::Good;
+		break;
+	case DaemonState::Probing:
+		t.service = "Looking for the service";
+		t.service_tone = Tone::Busy;
+		break;
+	case DaemonState::Starting:
+	case DaemonState::Waiting:
+		t.service = "Starting the service";
+		t.service_tone = Tone::Busy;
+		break;
+	case DaemonState::Replacing:
+		t.service = "Updating the service";
+		t.service_tone = Tone::Busy;
+		break;
+	case DaemonState::Failed:
+		t.service = "Not running";
+		t.service_tone = Tone::Bad;
+		break;
+	}
+	if (snapshot.connected()) {
+		if (snapshot.space.has())
+			t.space = format_free(snapshot.space.value.integer("free", -1));
+		if (snapshot.summary.active > 0) {
+			t.transfers = std::to_string(snapshot.summary.active) + " active";
+			t.transfers_active = true;
+			if (snapshot.summary.speed > 0)
+				t.transfers += ", " + format_speed(snapshot.summary.speed);
+		} else {
+			t.transfers = "No active transfers";
+		}
+	}
+	t.warning = snapshot.daemon.warning;
+	return t;
+}
+
+StartupText startup_text(const DaemonStatus &status) {
+	StartupText t;
+	switch (status.state) {
+	case DaemonState::Probing:
+		t.headline = "Looking for the Debrid Manager service";
+		t.detail = "This takes a moment.";
+		break;
+	case DaemonState::Starting:
+		t.headline = "Starting the Debrid Manager service";
+		t.detail = "It keeps your downloads going in the background.";
+		break;
+	case DaemonState::Waiting:
+		t.headline = "Starting the Debrid Manager service";
+		t.detail = "Waiting for it to answer.";
+		break;
+	case DaemonState::Replacing:
+		t.headline = "Updating the Debrid Manager service";
+		t.detail = "A newer version is replacing the one that was running.";
+		break;
+	case DaemonState::Connected:
+		t.headline = "Connected";
+		t.done = true;
+		break;
+	case DaemonState::Failed:
+		t.headline = "Debrid Manager could not start";
+		t.detail = status.reason.empty() ? std::string("The service did not answer.") : status.reason;
+		t.failed = true;
+		break;
+	}
+	return t;
+}
+
+// ---------- downloads ----------
+
+namespace {
+bool is_active(const std::string &state) {
+	return state == "queued" || state == "starting" || state == "downloading" || state == "unpacking" || state == "moving";
+}
+} // namespace
+
+Progress aggregate_progress(const Snapshot &snapshot) {
+	Progress p;
+	double done = 0.0, total = 0.0;
+	for (const json::Value &job : snapshot.jobs.value["jobs"].items()) {
+		if (!is_active(job.str("state")))
+			continue;
+		p.active++;
+		const double t = job.number("total");
+		if (t > 0.0) {
+			total += t;
+			done += std::clamp(job.number("done"), 0.0, t);
+		}
+	}
+	if (total > 0.0) {
+		p.known = true;
+		p.fraction = std::clamp(done / total, 0.0, 1.0);
+	}
+	return p;
+}
+
+// ---------- providers ----------
+
+bool provider_signed_in(const Snapshot &snapshot, SectionId id) {
+	const char *key = provider_id(id);
+	if (!key)
+		return false;
+	return snapshot.status.value["providers"][key].flag("logged_in");
+}
+
+bool any_provider_signed_in(const Snapshot &snapshot) {
+	for (int i = 0; i < kSectionCount; i++)
+		if (provider_signed_in(snapshot, static_cast<SectionId>(i)))
+			return true;
+	return false;
+}
+
+// ---------- toasts ----------
+
+uint64_t ToastQueue::push(std::string text, ToastKind kind, float lifetime) {
+	Toast t;
+	t.id = next_id_++;
+	t.text = std::move(text);
+	t.kind = kind;
+	t.lifetime = lifetime;
+	items_.push_back(std::move(t));
+	while (static_cast<int>(items_.size()) > kMax)
+		items_.erase(items_.begin());
+	return items_.back().id;
+}
+
+void ToastQueue::update(float dt) {
+	for (Toast &t : items_)
+		t.age += dt;
+	items_.erase(std::remove_if(items_.begin(), items_.end(), [](const Toast &t) { return t.age >= t.lifetime; }), items_.end());
+}
+
+void ToastQueue::dismiss_all() { items_.clear(); }
+
+float ToastQueue::presence(const Toast &toast) {
+	const float in = std::clamp(toast.age / kSlideIn, 0.0f, 1.0f);
+	const float out = std::clamp((toast.lifetime - toast.age) / kSlideOut, 0.0f, 1.0f);
+	return std::min(in, out);
+}
+
+// ---------- smoothing ----------
+
+float ease_toward(float value, float target, float dt, float tau) {
+	if (dt <= 0.0f)
+		return value;
+	if (tau <= 0.0f)
+		return target;
+	return target + (value - target) * std::exp(-dt / tau);
+}
+
+} // namespace dm

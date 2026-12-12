@@ -1,0 +1,134 @@
+// The shell's logic that needs no GPU: the sections and how they cycle, what the back button does, the
+// plain-language texts of the status strip and the startup screen, the aggregate download progress, the
+// toast queue and the smoothing the light follows. The screens draw from these; title/tests/ tests them.
+#pragma once
+
+#include "worker.hpp"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace dm {
+
+// ---------- sections ----------
+
+// The rail, top to bottom. The three providers come first so a signed-in service is one press away.
+enum class SectionId : int { TorBox, RealDebrid, Premiumize, Downloads, Install, Settings };
+inline constexpr int kSectionCount = 6;
+
+const char *section_label(SectionId id);
+// The service's id for a provider section ("torbox", "realdebrid", "premiumize"), nullptr for the others
+const char *provider_id(SectionId id);
+inline bool is_provider(SectionId id) { return provider_id(id) != nullptr; }
+// L1 is -1, R1 is +1. Wraps around both ends.
+SectionId cycle_section(SectionId current, int delta);
+// Moving the rail highlight with up/down: stops at the ends instead of wrapping
+SectionId step_section(SectionId current, int delta);
+
+// ---------- back ----------
+
+enum class Zone { Rail, Content };
+enum class BackAction {
+	None,         // nothing to go back to (the rail on its own)
+	CloseMenu,    // the OPTIONS menu is open
+	CloseDialog,  // a dialog or the details panel of a section is open
+	SectionBack,  // the section is inside a page: it pops one level
+	FocusRail,    // the section is at its first page: focus returns to the rail
+};
+
+struct BackState {
+	bool menu_open = false;
+	bool dialog_open = false;
+	Zone zone = Zone::Rail;
+	int section_depth = 0; // how many pages deep the focused section is (0 = its first page)
+};
+BackAction next_back(const BackState &state);
+
+// ---------- text ----------
+
+// "1.4 GB", "812 MB", "37 KB", "0 B": binary units, one decimal below 100, none from 100 up
+std::string format_bytes(int64_t bytes);
+// "12.4 MB/s"; "0 B/s" when idle
+std::string format_speed(int64_t bytes_per_second);
+// "412 GB free"; empty when the free space is not known
+std::string format_free(int64_t free_bytes);
+// "2h 5m", "7m 20s", "45s"; empty when there is nothing sensible to show
+std::string format_eta(int64_t seconds);
+
+enum class Tone { Neutral, Good, Busy, Warning, Bad };
+
+struct StripText {
+	std::string service;       // "Connected", "Starting the service", "Not running"
+	Tone service_tone = Tone::Neutral;
+	std::string space;         // "412 GB free", empty when unknown
+	std::string transfers;     // "2 active, 48.3 MB/s", "No active transfers"
+	bool transfers_active = false;
+	std::string warning;       // a failed replacement: the older service stays; empty otherwise
+};
+StripText strip_text(const Snapshot &snapshot);
+
+// The startup screen, from the supervisor's state
+struct StartupText {
+	std::string headline;   // large: what is happening
+	std::string detail;     // smaller: why, or what to do
+	bool failed = false;    // the error card and "Try again" show
+	bool done = false;      // connected: the shell may take over
+};
+StartupText startup_text(const DaemonStatus &status);
+
+// ---------- downloads ----------
+
+struct Progress {
+	int active = 0;          // jobs that are queued, starting, downloading, unpacking or moving
+	double fraction = 0.0;   // done / total over the active jobs with a known size, 0..1
+	bool known = false;      // some active job has a size
+};
+Progress aggregate_progress(const Snapshot &snapshot);
+
+// ---------- providers ----------
+
+// Is a provider signed in, according to GET status? (false before the first answer)
+bool provider_signed_in(const Snapshot &snapshot, SectionId id);
+bool any_provider_signed_in(const Snapshot &snapshot);
+
+// ---------- toasts ----------
+
+enum class ToastKind { Info, Success, Warning, Error };
+
+struct Toast {
+	uint64_t id = 0;
+	std::string text;
+	ToastKind kind = ToastKind::Info;
+	float age = 0.0f;       // seconds since it appeared
+	float lifetime = 4.0f;  // seconds on screen
+};
+
+// At most kMax at a time; a newer one pushes the oldest out. Time moves only through update(), so tests
+// and the fixed-step preview are exact.
+class ToastQueue {
+public:
+	static constexpr int kMax = 3;
+	static constexpr float kSlideIn = 0.35f;   // seconds to slide in
+	static constexpr float kSlideOut = 0.30f;  // seconds to slide out at the end of its life
+
+	uint64_t push(std::string text, ToastKind kind = ToastKind::Info, float lifetime = 4.0f);
+	void update(float dt);
+	void dismiss_all();
+	const std::vector<Toast> &items() const { return items_; }
+	bool empty() const { return items_.empty(); }
+	// 0 just before it appears, 1 fully in; falls back to 0 as it leaves
+	static float presence(const Toast &toast);
+
+private:
+	std::vector<Toast> items_;
+	uint64_t next_id_ = 1;
+};
+
+// ---------- smoothing ----------
+
+// Moves value toward target with a time constant (seconds): after tau it has covered 63% of the distance.
+// Exact for any dt, so the result does not depend on the frame rate.
+float ease_toward(float value, float target, float dt, float tau);
+
+} // namespace dm
