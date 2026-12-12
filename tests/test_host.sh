@@ -2,7 +2,8 @@
 # End-to-end test of the host build against tests/mock_torbox.py: signing in with a device code to each service,
 # lists, folder picker, downloads (multi-connection, single connection without Range, broken connections,
 # pause/resume, cancel, restart resume), Real-Debrid (token renewal, unrestricted links), Premiumize (the cloud,
-# transfers, direct links), the update check, the health endpoint and the title header.
+# transfers, direct links), the update check, title updates (a swap, refusals, rollback, waiting for the title,
+# recovery after a crash), the health endpoint and the title header.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 bin=$here/build/host/debrid-manager
@@ -17,6 +18,9 @@ trap cleanup EXIT
 mkdir -p "$work/served"
 MOCK_DIR=$work/served python3 -E "$here/tests/mock_torbox.py" $mport > "$work/mock.log" 2>&1 &
 pids+=($!)
+smpport=18341 # a stand-in for ShadowMountPlus (title updates ask it to scan again)
+python3 -I "$here/tests/fake_smp.py" $smpport "$work/smp.log" > "$work/smp-server.log" 2>&1 &
+pids+=($!)
 sport=18323 # a stand-in for shsrv's pkg_install (Stream Install)
 python3 -I "$here/tests/fake_shsrv.py" $sport "$work/installs.txt" > "$work/shsrv.log" 2>&1 &
 shsrv_pid=$!
@@ -28,7 +32,9 @@ app_env=(TORBOX_API_BASE=http://127.0.0.1:$mport/v1/api RD_API_BASE=http://127.0
     TORBOX_ROOTS=$work TORBOX_PORT=$port TORBOX_LOW_SPEED_TIME=2 TORBOX_STALL_MS=4000 TORBOX_RETRY_MAX_MS=500 TORBOX_LEGACY_PORT=0
     TORBOX_SHSRV_PORT=$sport TORBOX_INSTALL_QUIET_MS=1500 TORBOX_INSTALL_STALL_MS=6000 TORBOX_INSTALL_CANCEL_MS=2000 TORBOX_INSTALL_SAVE_MS=300
     TORBOX_TEST_NET_DOWN_FILE=$work/net-down DEBRID_TEST_KILL_SOCKET_FILE=$work/kill-socket
-    DEBRID_TEST_FREE_FILE=$work/free DEBRID_SPACE_RESERVE=0 DEBRID_TEST_OTHER_DRIVE=$work/drive2)
+    DEBRID_TEST_FREE_FILE=$work/free DEBRID_SPACE_RESERVE=0 DEBRID_TEST_OTHER_DRIVE=$work/drive2
+    DEBRID_HOMEBREW_DIR=$work/homebrew DEBRID_SMP_PORT=$smpport DEBRID_TEST_TITLE_FAIL_VERIFY=$work/fail-verify
+    DEBRID_TEST_TITLE_FAIL_MOVE_STAGED=$work/fail-move-staged DEBRID_TEST_TITLE_FAIL_MOVE_LIVE=$work/fail-move-live)
 start_app() { # [VAR=value ...]: starts the app with the test's settings (and these extra ones)
     env "${app_env[@]}" ${1+"$@"} "$bin" >> "$work/app.log" 2>&1 &
     app_pid=$!
@@ -507,6 +513,189 @@ check "update: older release is not newer" bash -c "get() { curl -s $base/api/\$
 curl -s "http://127.0.0.1:$mport/control?release=none" > /dev/null
 check "update: no release yet readable" bash -c "curl -s '$base/api/update?fresh=1' | grep -q 'no release published yet'"
 curl -s "http://127.0.0.1:$mport/control?release=v9.9.9" > /dev/null
+
+# ---------- title updates ----------
+# The service installs a new title (PPSA97630.zip from the release) into $brew by renaming folders, only while the
+# title is closed (no request carrying the title's header for 5 seconds). $brew stands in for /data/homebrew.
+brew=$work/homebrew
+tget() { get "title/update?cached=1" | jq_ "d['$1']"; }
+content_version() { local v=${1#v}; IFS=. read -r a b c <<<"$v"; printf '%02d.%03d.%03d' "$a" "$b" "$c"; }
+make_live() { # contentVersion [older previous too]: a live title like the console's, marked with its version
+    rm -rf "$brew"; mkdir -p "$brew/PPSA97630/sce_sys"
+    echo "old title" > "$brew/PPSA97630/eboot.bin"
+    printf '{"titleId":"PPSA97630","contentVersion":"%s"}' "$1" > "$brew/PPSA97630/sce_sys/param.json"
+    echo "marker-$1" > "$brew/PPSA97630/marker.txt"
+}
+live_is() { [[ -f $brew/PPSA97630/marker.txt && $(cat "$brew/PPSA97630/marker.txt") == "marker-$1" ]]; }
+scenario() { # release tag, package kind, digest mode: the release offers a package of that kind (its own version = the tag)
+    curl -s "http://127.0.0.1:$mport/control?release=$1" > /dev/null
+    python3 -I "$here/tests/make_title_zip.py" "$work/served/PPSA97630-$2.zip" "$2" "$(content_version "$1")"
+    curl -s "http://127.0.0.1:$mport/control?title_zip=PPSA97630-$2.zip&title_digest=$3" > /dev/null
+    get "title/update?fresh=1" > /dev/null
+}
+wait_tphase() { # phase, seconds
+    for _ in $(seq $(($2 * 10))); do [[ $(tget phase) == "$1" ]] && return 0; sleep 0.1; done
+    return 1
+}
+nothing_left_over() { [[ ! -e $brew/.PPSA97630.staged && ! -e $work/app/title-update ]]; }
+export brew work
+export -f get tget live_is nothing_left_over
+title_pinger() { # starts a loop that sends the title's header every half second until $work/stop-pinger exists
+    rm -f "$work/stop-pinger"
+    ( while [[ ! -e $work/stop-pinger ]]; do curl -s -H 'X-Debrid-Manager-Title: 2.0.0' "$base/api/title/update?cached=1" > /dev/null; sleep 0.5; done ) &
+    pinger=$!
+    pids+=($pinger)
+}
+stop_pinger() { touch "$work/stop-pinger"; wait "$pinger" 2>/dev/null || true; }
+tfail_case() { # package kind, digest mode, text the error must contain
+    make_live 02.000.000
+    scenario v9.9.9 "$1" "$2"
+    local code; code=$(post title/update -X POST -o /dev/null -w '%{http_code}')
+    [[ $code == 200 ]] || { echo "     POST answered $code"; return 1; }
+    wait_tphase failed 30 || { echo "     phase is $(tget phase)"; return 1; }
+    [[ $(tget error) == *"$3"* ]] || { echo "     error: $(tget error)"; return 1; }
+    live_is 02.000.000 && nothing_left_over && [[ ! -e $brew/.PPSA97630.previous ]]
+}
+
+make_live 02.000.000
+mkdir -p "$brew/.PPSA97630.previous"; echo "older" > "$brew/.PPSA97630.previous/marker.txt" # an older previous version
+check "title update: a release without a package offers none" bash -c "[[ \$(get 'title/update?fresh=1' | jq_ 'd[\"installed\"] + \" \" + str(d[\"asset\"]) + \" \" + str(d[\"available\"]) + \" \" + d[\"phase\"]') == '2.0.0 False False idle' ]]"
+scenario v9.9.9 good release
+r=$(get "title/update?fresh=1")
+check "title update: installed, latest and availability" bash -c "python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert d[\"installed\"]==\"2.0.0\" and d[\"installed_content_version\"]==\"02.000.000\" and d[\"latest\"]==\"9.9.9\" and d[\"newer\"] and d[\"asset\"] and d[\"checksum\"] and d[\"available\"] and d[\"size\"]>1000 and d[\"phase\"]==\"idle\" and d[\"title_id\"]==\"PPSA97630\"' '$r'"
+check "title update: POST needs the app header" bash -c "[[ \$(curl -s -o /dev/null -w '%{http_code}' -X POST $base/api/title/update) == 403 ]]"
+
+# A valid update: the folders are swapped and the old title is kept as the previous version.
+: > "$work/smp.log"
+check "title update: POST starts the job" bash -c "[[ \$(post title/update -X POST | jq_ 'd[\"ok\"]') == True ]]"
+check "title update: it finishes" wait_tphase done 30
+check "title update: the new title is live" bash -c "[[ \$(cat $brew/PPSA97630/assets/dm/hello.txt) == 'hello from 09.009.009' ]] && grep -q 09.009.009 $brew/PPSA97630/sce_sys/param.json && [[ \$(cat $brew/PPSA97630/shaders/a.spv | wc -c) -eq 10240 ]]"
+check "title update: the old title is the previous version, the older previous is gone" bash -c "[[ \$(cat $brew/.PPSA97630.previous/marker.txt) == marker-02.000.000 ]]"
+check "title update: no staged or scratch folder is left" nothing_left_over
+check "title update: files are created by the service, never set-uid" bash -c "[[ \$(file_mode $brew/PPSA97630/eboot.bin) == 755 && \$(file_mode $brew/PPSA97630/shaders/a.spv) == 644 && \$(file_mode $brew/PPSA97630/assets) == 755 ]]"
+check "title update: ShadowMountPlus is asked to scan and forget its attempts" grep -qx 'POST /api/v1/scan {"reset_attempts":true}' "$work/smp.log"
+r=$(get "title/update?cached=1")
+check "title update: the answer after it" bash -c "python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert d[\"installed\"]==\"9.9.9\" and not d[\"available\"] and d[\"phase\"]==\"done\" and d[\"error\"]==\"\" and d[\"warning\"]==\"\" and d[\"version\"]==\"09.009.009\" and not d[\"running\"]' '$r'"
+check "title update: already up to date is refused" bash -c "[[ \$(post title/update -X POST -o /dev/null -w '%{http_code}') == 409 ]] && post title/update -X POST | grep -q 'already up to date'"
+
+# Refusals: each has its own words, and the live title and the folders around it stay as they were.
+check "title update: a name with .. is refused" tfail_case traversal release "unsafe file name"
+check "title update: nothing was written outside the title's folders" bash -c "[[ ! -e $brew/evil.txt && ! -e $brew/../evil.txt ]]"
+check "title update: an absolute name is refused" tfail_case absolute release "unsafe file name"
+check "title update: nothing was written to the absolute path" test ! -e /tmp/evil-absolute.txt
+check "title update: a name outside PPSA97630/ is refused" tfail_case outside release "outside the PPSA97630 folder"
+check "title update: a symlink is refused" tfail_case symlink release "links, which are not allowed"
+check "title update: a package for another title is refused" tfail_case wrongid release "different title"
+check "title update: a package without eboot.bin is refused" tfail_case noeboot release "no eboot.bin"
+check "title update: a package without param.json is refused" tfail_case noparam release "no sce_sys/param.json"
+check "title update: a package that is not the release's version is refused" tfail_case badversion release "is version 1.0.0 but the release is 9.9.9"
+check "title update: a package that unpacks to more than 4 GiB is refused" tfail_case huge release "more than 4 GiB"
+check "title update: a checksum mismatch is refused" tfail_case good bad "does not match its checksum"
+check "title update: a checksum file that does not match is refused" tfail_case good badsidecar "does not match its checksum"
+make_live 02.000.000
+scenario v9.9.9 good none
+check "title update: no checksum at all is refused before anything is downloaded" bash -c "[[ \$(post title/update -X POST -o $work/nosum.json -w '%{http_code}') == 409 ]] && grep -q 'no checksum' $work/nosum.json"
+check "title update: nothing was downloaded without a checksum" nothing_left_over
+make_live 02.000.000
+scenario v9.9.9 good sidecar
+check "title update: a checksum file in the release is enough" bash -c "[[ \$(post title/update -X POST | jq_ 'd[\"ok\"]') == True ]]"
+check "title update: ... and the update is installed" wait_tphase done 30
+check "title update: ... and the old title is the previous version" bash -c "[[ \$(cat $brew/.PPSA97630.previous/marker.txt) == marker-02.000.000 ]]"
+rm -rf "$brew"; scenario v9.9.9 good release
+r=$(get "title/update?cached=1")
+check "title update: no title installed yet is offered the package" bash -c "python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert d[\"installed\"]==\"\" and d[\"available\"]' '$r'"
+post title/update -X POST > /dev/null
+check "title update: a first install works" wait_tphase done 30
+check "title update: ... and the folders are as expected" bash -c "[[ -f $brew/PPSA97630/eboot.bin && ! -e $brew/.PPSA97630.previous ]]"
+
+# A failed check after the swap puts the previous title back.
+make_live 02.000.000
+touch "$work/fail-verify"
+scenario v9.9.9 good release
+post title/update -X POST > /dev/null
+check "title update: a forced failed check ends as failed" wait_tphase failed 30
+check "title update: ... says the previous version was restored" bash -c "[[ \$(tget error) == *'did not pass its check'*'previous version was restored'* ]]"
+check "title update: ... the old title is live again and nothing is left over" bash -c "[[ ! -e $brew/.PPSA97630.previous ]] && live_is 02.000.000 && nothing_left_over"
+rm -f "$work/fail-verify"
+# The same with no old title: the bad new one is not left live.
+rm -rf "$brew"; touch "$work/fail-verify"
+get "title/update?fresh=1" > /dev/null
+post title/update -X POST > /dev/null
+check "title update: a failed check on a first install ends as failed" wait_tphase failed 30
+check "title update: ... and no title is left live" bash -c "[[ ! -e $brew/PPSA97630 && ! -e $brew/.PPSA97630.staged ]]"
+rm -f "$work/fail-verify"
+
+# Staged -> live fails after live -> previous worked: previous is renamed back.
+make_live 02.000.000
+touch "$work/fail-move-staged"
+get "title/update?fresh=1" > /dev/null
+post title/update -X POST > /dev/null
+check "title update: a failed move of the new folder ends as failed" wait_tphase failed 30
+check "title update: ... says the previous version was restored" bash -c "[[ \$(tget error) == *'Could not put the new title in place'*'previous version was restored'* ]]"
+check "title update: ... and it is live again, whole" bash -c "[[ \$(cat $brew/PPSA97630/marker.txt) == marker-02.000.000 && -f $brew/PPSA97630/eboot.bin && ! -e $brew/.PPSA97630.previous && ! -e $brew/.PPSA97630.staged ]]"
+rm -f "$work/fail-move-staged"
+touch "$work/fail-move-live"
+make_live 02.000.000
+get "title/update?fresh=1" > /dev/null
+post title/update -X POST > /dev/null
+check "title update: a failed move of the live folder ends as failed" wait_tphase failed 30
+check "title update: ... and changes nothing" bash -c "[[ \$(tget error) == *'Nothing was changed'* ]] && live_is 02.000.000 && nothing_left_over"
+rm -f "$work/fail-move-live"
+
+# The swap waits while the title is open: requests with its header keep it open, and it starts a few seconds after they stop.
+make_live 02.000.000
+scenario v9.9.9 good release
+title_pinger
+post title/update -X POST > /dev/null
+check "title update: it waits for the title to close" wait_tphase waiting_for_title_exit 30
+sleep 7
+check "title update: ... and keeps waiting while the title is open" bash -c "[[ \$(tget phase) == waiting_for_title_exit ]]"
+check "title update: ... the live title is untouched meanwhile" live_is 02.000.000
+check "title update: a second update is refused while one runs" bash -c "post title/update -X POST | grep -q 'already in progress'"
+t0=$SECONDS
+stop_pinger
+check "title update: it installs once the title has closed" wait_tphase done 30
+waited=$((SECONDS - t0))
+check "title update: ... within 5 s of the last request plus a moment ($waited s)" test "$waited" -le 12 -a "$waited" -ge 3
+check "title update: ... the new title is live" bash -c "grep -q 09.009.009 $brew/PPSA97630/sce_sys/param.json"
+
+# A title that stays open too long: the update is given up, nothing is installed.
+kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
+start_app DEBRID_TITLE_WAIT_MS=3000
+make_live 02.000.000
+scenario v9.9.9 good release
+title_pinger
+post title/update -X POST > /dev/null
+check "title update: a title that stays open gives up the update" wait_tphase failed 30
+stop_pinger
+check "title update: ... with its reason" bash -c "[[ \$(tget error) == *'still open after 3 seconds'* ]]"
+check "title update: ... and the live title and folders are as before" bash -c "live_is 02.000.000 && nothing_left_over && [[ ! -e $brew/.PPSA97630.previous ]]"
+
+# A crash during the swap: the live folder is missing and the previous one is there. Starting puts it back.
+kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
+make_live 02.000.000
+mv "$brew/PPSA97630" "$brew/.PPSA97630.previous"
+mkdir -p "$brew/.PPSA97630.staged/junk" "$work/app/title-update"; echo x > "$brew/.PPSA97630.staged/junk/a"; echo x > "$work/app/title-update/PPSA97630.zip.part"
+start_app
+check "title update: after a crash the previous title is put back" bash -c "[[ -f $brew/PPSA97630/marker.txt && \$(cat $brew/PPSA97630/marker.txt) == marker-02.000.000 && ! -e $brew/.PPSA97630.previous ]]"
+check "title update: ... and the leftovers are removed" nothing_left_over
+check "title update: ... and it says so" grep -q "the previous title was put back" "$work/app.log"
+# The live folder is there but is not a title (the swap died half way): the previous one goes back.
+kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
+make_live 02.000.000
+mv "$brew/PPSA97630" "$brew/.PPSA97630.previous"
+mkdir -p "$brew/PPSA97630"; echo half > "$brew/PPSA97630/partial.txt"
+start_app
+check "title update: a live folder that is not a title gives way to the previous one" bash -c "[[ -f $brew/PPSA97630/marker.txt && ! -e $brew/PPSA97630/partial.txt && ! -e $brew/.PPSA97630.previous ]]"
+# Both are fine: nothing is touched.
+kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
+make_live 02.001.000
+mkdir -p "$brew/.PPSA97630.previous/sce_sys"; echo "prev" > "$brew/.PPSA97630.previous/marker.txt"; echo x > "$brew/.PPSA97630.previous/eboot.bin"
+start_app
+check "title update: with a good live title the previous one is left alone" bash -c "[[ \$(cat $brew/PPSA97630/marker.txt) == marker-02.001.000 && \$(cat $brew/.PPSA97630.previous/marker.txt) == prev ]]"
+curl -s "http://127.0.0.1:$mport/control?title_zip=&release=v9.9.9" > /dev/null
+rm -rf "$brew"
+get "update?fresh=1" > /dev/null
 
 # ---------- rest mode ----------
 # On the console the process keeps running through rest mode, but the system closes its listening socket and

@@ -170,6 +170,30 @@ void update_init(void);
 int update_install(char *version, size_t version_len, char *err, size_t errlen);
 // out gets {"ok":true,"current","latest","newer","url","name","published","checked"}; fresh skips the cache.
 void update_json(sbuf *out, int fresh);
+int update_version_cmp(const char *a, const char *b); // "v1.2.3" style versions: <0, 0, >0
+int sha256_text(const char *text, char hex[65]);      // "sha256:<hex>" or bare hex, to lower-case hex: 0 ok
+// What the latest release offers as the title package (PPSA97630.zip), from the same answer as the update check.
+typedef struct {
+    char tag[64];       // the release's tag ("" when nothing is known)
+    char error[200];    // why the last check failed, "" if it worked
+    int checked;        // a check has been made
+    int has_zip;        // the release has PPSA97630.zip
+    char zip_url[512];
+    long long zip_size; // bytes, 0 = not said
+    int has_digest;     // GitHub gave a SHA-256 for the asset
+    char digest[65];
+    char sha_url[512];  // the PPSA97630.zip.sha256 asset, "" if none
+} title_release;
+// fresh 1 asks GitHub again, 0 uses the 6-hour cache, -1 never touches the network.
+void update_title_release(title_release *out, int fresh);
+
+// ---- title updates (titleupdate.c): the daemon installs a new PPSA97630 while the title is closed ----
+void titleupdate_init(void); // at start-up: removes leftovers, and puts the previous title back after an interrupted swap
+// out gets the installed and latest title versions, whether an update can be installed, and the running job's phase.
+// fresh 1 asks GitHub again, 0 uses the cache, -1 never touches the network.
+void titleupdate_json(sbuf *out, int fresh);
+// Starts the update in the background: 0 started, -1 not possible (err says why, in plain words).
+int titleupdate_start(char *err, size_t errlen);
 
 // ---- async disk writer (writer.c) ----
 #define WBLOCK_SIZE (128 * 1024)

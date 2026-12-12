@@ -105,6 +105,41 @@ from the home screen.
 updates the time the title was last seen; `title_seen_ms_ago` is -1 when none ever arrived, and the service treats the
 title as running when the last one is under 5 seconds old.
 
+## Title updates
+
+The full-screen title (`PPSA97630`) cannot replace its own files while it runs, so the service installs a new one
+from the release asset `PPSA97630.zip` (`src/titleupdate.c`). Release data comes from the same GitHub call and
+6-hour cache as the update check (`src/update.c`).
+
+`GET /api/title/update` (`?fresh=1` asks GitHub again, `?cached=1` never does; the title uses it to poll progress):
+
+```
+{"ok":true,"title_id":"PPSA97630","installed":"2.0.0","installed_content_version":"02.000.000",
+ "latest":"2.1.0","tag":"v2.1.0","newer":true,"asset":true,"checksum":true,"available":true,"size":30245629,
+ "check_error":"","running":false,"phase":"idle","done":0,"total":0,"error":"","warning":"","version":""}
+```
+
+`installed` is "" when no title is installed. `available` means the release has the package and a checksum, and its
+version is newer than the installed one. `phase` is `idle`, `downloading`, `verifying`, `staging`,
+`waiting_for_title_exit`, `installing`, `rescanning`, `done` or `failed`; `done` and `total` are bytes (downloaded,
+or unpacked); `error` is a sentence in plain words once the phase is `failed`; `warning` is set with `done` when
+ShadowMountPlus did not answer or the title could not be started (the title is then opened from the home screen).
+`POST /api/title/update` (needs `X-Debrid-Manager`) starts the job and answers with the same object, or 409 with
+`{"ok":false,"error":...}` when an update runs, the title is up to date, the release has no package or no checksum.
+
+The job: download to `<app dir>/title-update/`; check the SHA-256 against the asset's `digest` (or the
+`PPSA97630.zip.sha256` asset; with neither the update is refused before downloading); check every entry before unpacking
+(a name starts with `PPSA97630/`, no `..`, no absolute name, no backslash, no links or devices, 2 GiB package, 4 GiB
+unpacked, `eboot.bin` and `sce_sys/param.json` present, `titleId` `PPSA97630`, `contentVersion` equal to the release's
+tag); unpack to `/data/homebrew/.PPSA97630.staged` with files the service creates itself (mode 755 or 644, never
+set-uid); wait while the title is running (a request with `X-Debrid-Manager-Title` in the last 5 seconds), at most 30
+minutes; then remove `.PPSA97630.previous`, rename `PPSA97630` to it, rename `.staged` to `PPSA97630` and check the
+live folder. A failed rename or check renames the folders back and says so. The live folder is never deleted, and a
+crash during the swap is repaired at the next start (a missing live folder gets `.previous` back). Afterwards the
+service POSTs `{"reset_attempts":true}` to ShadowMountPlus (`127.0.0.1:10101/api/v1/scan`, best effort) and starts the
+title (`sceSystemServiceLaunchApp`, PS5 only). Host builds read `DEBRID_HOMEBREW_DIR` (never on the console), plus
+`DEBRID_SMP_PORT`, `DEBRID_TITLE_WAIT_MS` and `DEBRID_TEST_TITLE_FAIL_*` files that make a step fail, for the tests.
+
 ## Security notes
 
 - The service listens on `127.0.0.1` only (`DEBRID_LISTEN_ANY=1` opens it to the network, for debugging the host
@@ -148,7 +183,8 @@ token renewal, Premiumize's cloud, transfers and hoster links, rest mode (the pa
 download finishing, a download that waited to retry asking for a new link), a new copy replacing the running one,
 lists and paging, the folder browser, single and multi-connection downloads, resume after pause and after a
 restart, readable errors, partial files kept when a server misbehaves, in-order USB writes, the log (no secrets in
-it), cancel and checksums.
+it), cancel and checksums, and title updates (a swap, refused packages, a checksum mismatch, rollback, waiting for the
+title to close, repair after a crash).
 
 The device code sign-ins and the rest mode handling were verified against that mock and on the PC build. The
 download speeds above were measured on a console.
@@ -157,7 +193,7 @@ download speeds above were measured on a console.
 src/main.c       start-up: one copy at a time, stopping an older server
 src/httpd.c      small HTTP/1.1 server (a thread per connection); reopens its socket after rest mode; stop signals
 src/api.c        JSON API: status, signin, logout, list, rd/*, pm/*, dirs, mkdir, download, jobs/*, settings,
-                 sha256, speedtest, quit
+                 sha256, speedtest, title/update, quit
 src/signin.c     signing in with a device code: asking each service, polling, storing the key
 src/net.c        providers, key storage, HTTPS client (libcurl), socket tuning
 src/torbox.c     TorBox client and its part of the sign-in
@@ -167,7 +203,8 @@ src/dl.c         queue and downloads: curl_multi on one thread, connection contr
 src/stream.c     Stream Install
 src/writer.c     disk writer thread
 src/platform.c   PS5 payload / PC differences (paths, notifications, the console's address)
-src/update.c     update check
+src/update.c     update check (and the title package's release data)
+src/titleupdate.c  installs a new title (PPSA97630.zip) by renaming folders while the title is closed
 web/             the page: plain HTML, CSS and JavaScript, no external resources; qrcodegen.js draws the QR code
 src/extract.c    unpacks downloaded archives (zip: the SDK's libarchive, or src/aeszip.c for AES; rar: src/rar.cpp with UnRAR)
 third_party/unrar  UnRAR source from RARLAB, unmodified; its licence is third_party/unrar/license.txt
@@ -180,7 +217,8 @@ APIs used:
   `/rest/1.0/user`, `/torrents`, `/torrents/info/{id}`, `/downloads`, `/unrestrict/link`.
 - Premiumize: `POST /token` (sign-in); `/api/account/info`, `/api/folder/list`, `/api/item/details`,
   `/api/transfer/list`, `/api/transfer/directdl`.
-- GitHub: the latest release of this repository (update check).
+- GitHub: the latest release of this repository (update check) and its assets `PPSA97630.zip` (+ `.sha256`).
+- ShadowMountPlus: `POST /api/v1/scan` with `{"reset_attempts":true}` after a title update (best effort).
 
 ## Credits and license
 

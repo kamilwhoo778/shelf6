@@ -144,6 +144,7 @@ int debrid_main(void) {
         plat_notify(APP_NAME ": another copy is running and would not stop");
         return 1;
     }
+    titleupdate_init(); // under the lock: no other copy is in the middle of a title swap
     int lfd = -1;
     for (int i = 0; i < APP_PORT_TRIES && lfd < 0; i++) lfd = httpd_listen(port + i); // another program may use it
     if (lfd >= 0) port = httpd_port();

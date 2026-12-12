@@ -7,11 +7,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #define UPDATE_CACHE_MS (6ll * 3600 * 1000)
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_api[512], g_latest[64], g_url[512], g_name[200], g_published[32], g_err[200];
+static title_release g_title; // the release's title package, from the same answer
 static int64_t g_checked_ms;
 static int g_checking;
 
@@ -36,15 +38,52 @@ static int version_cmp(const char *a, const char *b) {
     return 0;
 }
 
+int update_version_cmp(const char *a, const char *b) { return version_cmp(a, b); }
+
+// "sha256:<64 hex>" (GitHub's digest field) or a bare 64-hex checksum, as lower-case hex. 0 on success.
+int sha256_text(const char *text, char hex[65]) {
+    if (!text) return -1;
+    while (*text == ' ' || *text == '\t' || *text == '\r' || *text == '\n') text++;
+    if (!strncasecmp(text, "sha256:", 7)) text += 7;
+    for (int i = 0; i < 64; i++) {
+        char c = text[i];
+        if (c >= 'A' && c <= 'F') c = (char)(c - 'A' + 'a');
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return -1;
+        hex[i] = c;
+    }
+    hex[64] = 0;
+    return text[64] == 0 || text[64] == ' ' || text[64] == '\t' || text[64] == '\r' || text[64] == '\n' ? 0 : -1;
+}
+
+// Reads the title package's assets out of the release's "assets" array.
+static void read_title_assets(const char *release, title_release *t) {
+    memset(t, 0, sizeof *t);
+    for (const char *a = json_array_first(json_find(release, "assets")); a; a = json_array_next(a)) {
+        char name[128] = "", url[512] = "", digest[128] = "";
+        json_string(json_find(a, "name"), name, sizeof name);
+        json_string(json_find(a, "browser_download_url"), url, sizeof url);
+        if (!strcmp(name, APP_TITLE_ID ".zip")) {
+            t->has_zip = 1;
+            snprintf(t->zip_url, sizeof t->zip_url, "%s", url);
+            t->zip_size = json_int(json_find(a, "size"), 0);
+            json_string(json_find(a, "digest"), digest, sizeof digest); // null when GitHub gives none
+            if (!sha256_text(digest, t->digest)) t->has_digest = 1;
+        } else if (!strcmp(name, APP_TITLE_ID ".zip.sha256")) snprintf(t->sha_url, sizeof t->sha_url, "%s", url);
+    }
+}
+
 static void check_now(void) {
     sbuf b;
     sb_init(&b);
     char err[200] = "", tag[64] = "", url[512] = "", name[200] = "", published[32] = "";
+    title_release title;
+    memset(&title, 0, sizeof title);
     int status = net_request("GET", g_api, NULL, NULL, &b, NULL, err, sizeof err);
     if (status == 200 && b.data && !json_string(json_find(b.data, "tag_name"), tag, sizeof tag) && tag[0]) {
         json_string(json_find(b.data, "html_url"), url, sizeof url);
         json_string(json_find(b.data, "name"), name, sizeof name);
         json_string(json_find(b.data, "published_at"), published, sizeof published);
+        read_title_assets(b.data, &title);
         err[0] = 0;
     } else if (status == 404) snprintf(err, sizeof err, "no release published yet");
     else if (status == 403 || status == 429) snprintf(err, sizeof err, "GitHub refused for now (rate limit), try later");
@@ -57,6 +96,7 @@ static void check_now(void) {
         snprintf(g_url, sizeof g_url, "%s", url);
         snprintf(g_name, sizeof g_name, "%s", name);
         snprintf(g_published, sizeof g_published, "%s", published);
+        g_title = title;
     }
     snprintf(g_err, sizeof g_err, "%s", err);
     g_checked_ms = plat_now_ms();
@@ -65,7 +105,8 @@ static void check_now(void) {
     else plat_log("update check: latest release %s (running %s)", tag, APP_VERSION);
 }
 
-void update_json(sbuf *out, int fresh) {
+// Asks GitHub when the answer is stale (or fresh is set); one check at a time.
+static void refresh(int fresh) {
     pthread_mutex_lock(&g_lock);
     int stale = !g_checked_ms || fresh || plat_now_ms() - g_checked_ms >= UPDATE_CACHE_MS;
     int run = stale && !g_checking;
@@ -77,6 +118,20 @@ void update_json(sbuf *out, int fresh) {
         g_checking = 0;
         pthread_mutex_unlock(&g_lock);
     }
+}
+
+void update_title_release(title_release *out, int fresh) {
+    if (fresh >= 0) refresh(fresh); // -1: only what was fetched before
+    pthread_mutex_lock(&g_lock);
+    *out = g_title;
+    snprintf(out->tag, sizeof out->tag, "%s", g_latest);
+    snprintf(out->error, sizeof out->error, "%s", g_err);
+    out->checked = g_checked_ms != 0;
+    pthread_mutex_unlock(&g_lock);
+}
+
+void update_json(sbuf *out, int fresh) {
+    refresh(fresh);
     pthread_mutex_lock(&g_lock);
     int newer = g_latest[0] && version_cmp(g_latest, APP_VERSION) > 0;
     sb_printf(out, "{\"ok\":true,\"current\":\"%s\",\"latest\":", APP_VERSION);

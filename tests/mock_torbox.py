@@ -25,6 +25,8 @@ not show it). /control?rd_expire=1 invalidates every Real-Debrid access token (t
 unrestrict calls fail with a 503.
 /control/stats gives counts of calls per link, of refreshes and the app name TorBox was shown.
 Update check: /repos/<owner>/<repo>/releases/latest answers tag RELEASE["tag"] (/control?release=vX.Y.Z sets it).
+Title package: /control?title_zip=<file in MOCK_DIR> adds the PPSA97630.zip asset to that release, and
+title_digest=release (GitHub's digest field) | sidecar (a .sha256 asset) | none | bad | badsidecar says how its checksum is given.
 Files: /files/<size>[?norange=1][&drop=<bytes>][&rate=<bytes/s>] serve <size> bytes whose byte i is i % 251.
   norange: ignore Range headers;  drop: close each connection after that many bytes (tests resume);
   rate: throttle each connection;  maxconn: answer 429 beyond that many parallel connections.
@@ -178,6 +180,8 @@ PM_TRANSFERS = [
      "file_id": None, "created_at": 1764300000},
 ]
 RELEASE = {"tag": "v9.9.9"}
+# The release's title package: /control?title_zip=<file in MOCK_DIR>&title_digest=release|sidecar|none|bad|badsidecar
+TITLE = {"zip": "", "digest": "release"}
 
 
 
@@ -439,11 +443,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(404, {"message": "Not Found"})
             return self.send_json(200, {"tag_name": RELEASE["tag"], "name": "Debrid Manager for PS5 " + RELEASE["tag"],
                                         "html_url": "https://github.com/example/torbox-ps5/releases/tag/" + RELEASE["tag"],
-                                        "published_at": "2026-12-01T00:00:00Z", "assets": []})
+                                        "published_at": "2026-12-01T00:00:00Z", "assets": self.release_assets()})
+        m = re.match(r"^/titlesha/(.+)$", u.path)
+        if m:
+            return self.send_title_sha(m.group(1))
         m = re.match(r"^/pmfile/(\d+)/", u.path)
         if m:
             return self.serve_file("/files/" + m.group(1), q)
         if u.path == "/control":
+            if "title_zip" in q:
+                TITLE["zip"] = q["title_zip"]
+            if "title_digest" in q:
+                TITLE["digest"] = q["title_digest"]
             if "release" in q:
                 RELEASE["tag"] = q["release"] if q["release"] != "none" else ""
             if "rd_ttl" in q:
@@ -524,6 +535,40 @@ class Handler(BaseHTTPRequestHandler):
                     extra += "&drop=%d&http400_after=%d" % (2 * MIB, 4 * MIB)
         return self.send_json(200, {"success": True, "error": None, "detail": "ok",
                                     "data": "%s/files/%d?x=1%s" % (host, size, extra)})
+
+    def release_assets(self):
+        """The release's assets: PPSA97630.zip with GitHub's digest, or with a .sha256 asset, or with neither."""
+        if not TITLE["zip"]:
+            return []
+        import hashlib
+        path = os.path.join(os.environ["MOCK_DIR"], os.path.basename(TITLE["zip"]))
+        with open(path, "rb") as f:
+            data = f.read()
+        host = "http://" + self.headers.get("Host", "127.0.0.1")
+        asset = {"name": "PPSA97630.zip", "size": len(data), "browser_download_url": host + "/local/" + TITLE["zip"],
+                 "digest": None}
+        mode = TITLE["digest"]
+        assets = [asset]
+        if mode == "release":
+            asset["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
+        elif mode == "bad":
+            asset["digest"] = "sha256:" + "0" * 64
+        elif mode in ("sidecar", "badsidecar"):
+            assets.append({"name": "PPSA97630.zip.sha256", "size": 90, "browser_download_url": host + "/titlesha/" + mode})
+        return assets
+
+    def send_title_sha(self, mode):
+        import hashlib
+        path = os.path.join(os.environ["MOCK_DIR"], os.path.basename(TITLE["zip"]))
+        with open(path, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        if mode == "badsidecar":
+            digest = "f" * 64
+        body = (digest + "  PPSA97630.zip\n").encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def serve_local(self, name):
         """A real file from $MOCK_DIR (archives for the unpack tests), with Range support."""
