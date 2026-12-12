@@ -208,6 +208,11 @@ SceneSetup settings_scene(const SceneEnv &env, const char *status_file, SectionI
 
 SceneSetup settings_accounts(const SceneEnv &env) { return settings_scene(env, "status-accounts.json"); }
 SceneSetup settings_page(const SceneEnv &env) { return settings_scene(env, "status-accounts.json"); }
+// A console without ShadowMountPlus: the service's installs answer says so, and "Install automatically" says it needs it (the page
+// asks twice, three seconds apart, before it says so)
+SceneSetup settings_downloads_no_smp(const SceneEnv &env) {
+	return settings_scene(env, "status-accounts.json", SectionId::Settings, [&env](FixtureService &s) { s.body("installs", env.read_fixture("installs-no-smp.json")); });
+}
 SceneSetup settings_service_page(const SceneEnv &env) {
 	return settings_scene(env, "status-accounts.json", SectionId::Settings, [&env](FixtureService &s) {
 		const std::string newer = env.read_fixture("update-newer.json");
@@ -436,6 +441,7 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("signin-success", "The account came in: the check mark and the burst of amber sparks, mid-burst", "cross,cross,wait20", signin_success) \
 	DM_SCENE("signin-success-reduced", "The same with Reduce motion: the still check mark, no sparks", "cross,cross,wait20", signin_success_reduced) \
 	DM_SCENE("settings-downloads", "Settings > Downloads: the folder, unpack, archives, the two Installing toggles, connections, files at a time and the date format", "cross,up,right,down,down,down,down,down,down", settings_page) \
+	DM_SCENE("settings-downloads-no-smp", "Settings > Downloads without ShadowMountPlus: Install automatically says it needs it", "cross,up,right,down,down,down,down,down,down,wait32", settings_downloads_no_smp) \
 	DM_SCENE("folder-picker", "The folder picker: drives, breadcrumbs, folders and the files already in this one (dimmed)", "cross,up,right,down,cross", settings_page) \
 	DM_SCENE("settings-display", "Settings > Display: Reduce motion", "cross,up,right,right,down", settings_page) \
 	DM_SCENE("settings-service", "Settings > Service and updates: the service's version, port and uptime, a newer release, and the title's own update", "cross,up,right,right,right,down,down,down", settings_service_page) \
@@ -463,7 +469,9 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("install-details-glass", "Install details with the art settled (zoom done): the panel is frosted art, blurred where it lies behind the glass", "cross,cross,wait14", install_ready) \
 	DM_SCENE("install-destination", "Add to library: the drive picker with free space, the last drive preselected", "cross,cross,cross,wait6", install_ready) \
 	DM_SCENE("install-progress", "Install running: the queue strip with its filament and Cancel, and the cards' own progress", "cross", install_progress) \
-	DM_SCENE("install-no-smp", "ShadowMountPlus is missing: the banner, and packages left to the console's installer", "cross", install_no_smp)
+	DM_SCENE("install-no-smp", "ShadowMountPlus is missing: the banner, and packages left to the console's installer", "cross", install_no_smp) \
+	DM_SCENE("install-cancel-all", "Cancel all in the queue strip asks first: the safe choice (Keep installing) is focused", "cross,up,cross", install_progress) \
+	DM_SCENE("install-dismiss", "Remove from list (triangle in the details) asks first and says the files stay", "cross,cross,triangle", install_ready)
 
 const std::vector<Scene> registry = {
 #define DM_SCENE(name, description, input, factory) { name, description, input, factory, 0 },

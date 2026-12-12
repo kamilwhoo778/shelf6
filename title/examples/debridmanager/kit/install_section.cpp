@@ -511,7 +511,7 @@ void InstallSection::update(const SectionFrame &f) {
 	if (pick_open_ && !find(pick_key_))
 		pick_open_ = false;
 	if (flow_.prompt().open && !prompt_open_last_)
-		prompt_focus_ = flow_.prompt().yes == "Install" ? 1 : 0;   // an older version or a second copy: the safe choice first
+		prompt_focus_ = flow_.prompt().no_first ? 1 : 0;   // an older version, a second copy, Cancel all, taking it off the list: the safe choice first
 	prompt_open_last_ = flow_.prompt().open;
 
 	if (f.focused) {
@@ -643,6 +643,8 @@ void InstallSection::build_hints() {
 			const inst::Action a = inst::action_for(*it);
 			if (a.kind != inst::ActionKind::None && a.enabled)
 				hints_.push_back({Button::cross, hint_label(a.kind)});
+			if (!it->busy())
+				hints_.push_back({Button::triangle, "Remove from list"});
 		}
 		return;
 	}
@@ -675,8 +677,13 @@ void InstallSection::input_grid(const SectionFrame &f) {
 			f.feedback.play(Cue::focus);
 		}
 		if (pad.is_pressed(Action::confirm)) {
-			flow_.cancel_all();
-			f.feedback.play(Cue::select);
+			if (counts_.busy > 1) {
+				flow_.ask_cancel_all(counts_.busy);   // several installs end with one press: ask first (as Downloads does)
+				f.feedback.play(Cue::modal_open);
+			} else {
+				flow_.cancel_all();
+				f.feedback.play(Cue::select);
+			}
 		}
 	} else if (n > 0) {
 		int next = cell_;
@@ -730,9 +737,16 @@ void InstallSection::input_grid(const SectionFrame &f) {
 
 void InstallSection::input_details(const SectionFrame &f) {
 	using hui::Action;
-	if (f.pad.is_pressed(Action::confirm))
-		if (const inst::Item *it = find(details_key_))
-			run_action(*it, f.feedback);
+	const inst::Item *it = find(details_key_);
+	if (!it)
+		return;
+	if (f.pad.is_pressed(Action::confirm)) {
+		run_action(*it, f.feedback);
+	} else if (f.pad.is_pressed(Action::north) && !it->busy()) {
+		// Off the list, files untouched: the question says so, and starts on "Keep it"
+		flow_.ask_dismiss(*it);
+		f.feedback.play(Cue::modal_open);
+	}
 }
 
 void InstallSection::input_picker(const SectionFrame &f) {
@@ -784,7 +798,7 @@ void InstallSection::input_prompt(const SectionFrame &f) {
 float InstallSection::draw_chip(DrawList &list, float x, float cy, const std::string &text, Color fg) const {
 	const hui::ui::FontRef &font = context_.fonts.semibold;
 	const float w = font.measure(text, 24.0f) + 30.0f;
-	list.rounded_rect({x, cy - 18.0f, w, 36.0f}, 18.0f, fg.with_alpha(0.16f));
+	chip_fill(list, {x, cy - 18.0f, w, 36.0f}, 18.0f, fg);
 	hui::ui::text(list, font, text, x + w / 2.0f, baseline(cy, 24.0f), 24.0f, fg, Align::center);
 	return w;
 }
@@ -1222,7 +1236,7 @@ void InstallSection::draw_prompt(const SectionDraw &d) const {
 	DrawList &list = d.overlay;
 	util::veil(list, a);
 	const float w = 900.0f, inner = w - 80.0f;
-	const inst::Item *item = find(details_key_.empty() ? focus_key_ : details_key_);
+	const inst::Item *item = p.about_all ? nullptr : find(details_key_.empty() ? focus_key_ : details_key_);
 	const std::vector<std::string> head_lines = lines_of(context_.fonts.display, p.heading, 36.0f, inner, 2);
 	const std::vector<std::string> body_lines = context_.fonts.regular.font->wrap(p.body, 26.0f, inner);
 	const float h = 70.0f + 44.0f * static_cast<float>(head_lines.size()) + 12.0f + 36.0f * static_cast<float>(body_lines.size()) + 26.0f + 64.0f + 40.0f;

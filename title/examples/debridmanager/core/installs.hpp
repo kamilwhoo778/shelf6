@@ -202,6 +202,12 @@ struct Banner {
 // so nothing is said until `settled`: a second answer has arrived, or ShadowMountPlus is there.
 Banner banner_of(const Smp &smp, bool settled);
 
+// What a setting that works through ShadowMountPlus (Install automatically after download) must say next to its switch: empty when
+// ShadowMountPlus is there and new enough or when it is not known yet, else "Needs ShadowMountPlus" (not running) or "Needs a newer
+// ShadowMountPlus". Like the banner, nothing is said before the answer is settled (a second answer, or it is there): the first one
+// after the title starts is provisional.
+std::string smp_requirement(const Smp &smp, int answers);
+
 // ---------- drives ----------
 
 struct Drive {
@@ -254,10 +260,12 @@ struct Refusal {
 };
 Refusal refusal_of(const Reply &reply);
 
-// The question the screen asks for a refusal that needs an answer
+// The question the screen asks for a refusal that needs an answer (or before something that cannot be undone with one press)
 struct Prompt {
 	bool open = false;
 	std::string heading, body, yes, no;
+	bool no_first = false;     // the focus starts on `no`: the safe choice
+	bool about_all = false;    // it is about every install, not the focused one: the screen does not name an item
 };
 
 // Sends an install and walks the service's guards: a refusal that wants a confirmation becomes a Prompt (answer(true) sends
@@ -271,6 +279,11 @@ public:
 	void add(const Item &item, const std::string &destination);
 	void cancel(const Item &item);
 	void cancel_all();
+	// Cancel all asks first: "yes" cancels every install that runs or waits (`count` of them), "no" keeps them
+	void ask_cancel_all(int count);
+	// Takes an item off the Install list. Asks first, in words that say the files stay; "yes" sends installs/dismiss. The
+	// service never touches the files (it answers 409 while the item is being installed, which comes back as a toast).
+	void ask_dismiss(const Item &item);
 	void rescan();
 
 	const Prompt &prompt() const { return prompt_; }
@@ -288,7 +301,8 @@ private:
 	std::string path_, destination_;
 	std::string base_path_;
 	bool confirmed_ = false;
-	Refusal::Kind pending_ = Refusal::Kind::None;
+	enum class Ask { None, Confirm, BaseFirst, CancelAll, Dismiss };
+	Ask pending_ = Ask::None;
 	int asking_ = 0;
 	bool accepted_ = false;
 };

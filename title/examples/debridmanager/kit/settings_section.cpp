@@ -11,6 +11,7 @@
 #include "../core/accounts.hpp"
 #include "../core/client.hpp"
 #include "../core/download_settings.hpp"
+#include "../core/installs.hpp"
 #include "../core/service_update.hpp"
 #include "../core/signin.hpp"
 #include "../core/text_doc.hpp"
@@ -254,6 +255,7 @@ private:
 	void open_notes();
 	void open_licences();
 	void build_hints();
+	void probe_smp(bool on, float dt);
 
 	void input_page(const SectionFrame &f);
 	void input_card(const SectionFrame &f);
@@ -269,6 +271,12 @@ private:
 	SectionContext &context_;
 	SettingsStore store_;
 	ServiceUpdate update_;
+	// What ShadowMountPlus is doing, asked for (GET installs, without the rescan that the Install section's polling asks for) while
+	// the Downloads page is on screen: "Install automatically" says it needs it. Answers counts the settled ones (see smp_requirement).
+	inst::Smp smp_;
+	int smp_answers_ = 0;
+	bool smp_asking_ = false;
+	float smp_age_ = 0.0f;
 	std::unique_ptr<SigninFlow> flows_[3];
 	SigninCard card_;
 	FolderPicker picker_;
@@ -378,13 +386,14 @@ void SettingsSection::build_rows(const Snapshot &snapshot) {
 		r.enabled = enabled;
 		add(std::move(r));
 	};
-	auto toggle = [&](Id id, const std::string &label, const std::string &detail, bool on) {
+	auto toggle = [&](Id id, const std::string &label, const std::string &detail, bool on, const std::string &note = std::string()) {
 		Row r;
 		r.kind = Row::Kind::Toggle;
 		r.id = id;
 		r.label = label;
 		r.detail = detail;
 		r.on = on;
+		r.value = note;   // a chip next to the switch: what the setting needs that is not there
 		add(std::move(r));
 	};
 	auto stepper = [&](Id id, const std::string &label, const std::string &detail, const std::string &value, bool dec, bool inc) {
@@ -436,7 +445,9 @@ void SettingsSection::build_rows(const Snapshot &snapshot) {
 		toggle(Id::DlUnpack, "Unpack ZIP and RAR archives", "Incomplete sets and password requests remain in Downloads.", s.unpack);
 		toggle(Id::DlDeleteArchives, "Delete archives after successful unpacking", "Only removes archives after their contents have been extracted.", s.delete_archives);
 		add_header("Installing");
-		toggle(Id::DlAutoInstall, "Install automatically after download", "Packages that finish downloading go straight to the console's installer, even with this title closed. Game folders and images wait for you in Install.", s.auto_install);
+		toggle(Id::DlAutoInstall, "Install automatically after download",
+		       "Packages that finish downloading go straight to the console's installer, even with this title closed. Needs ShadowMountPlus. Folders and images wait in Install.",
+		       s.auto_install, inst::smp_requirement(smp_, smp_answers_));
 		toggle(Id::DlDeleteAfterInstall, "Delete after successful installation",
 		       "The downloaded files are removed only once the installation is confirmed. A failed or unconfirmed one keeps them.", s.delete_after_install);
 		add_header("Performance");
@@ -745,6 +756,28 @@ void SettingsSection::activate(const Row &row, hui::ui::Feedback &fb) {
 
 // ---------- update ----------
 
+// Asks the service what ShadowMountPlus is doing every 3 seconds while the Downloads page is open (and not at all otherwise)
+void SettingsSection::probe_smp(bool on, float dt) {
+	if (!on) {
+		smp_age_ = 1000.0f;   // the first question is asked at once when the page opens
+		smp_answers_ = 0;
+		smp_ = inst::Smp();
+		return;
+	}
+	smp_age_ += dt;
+	if (smp_asking_ || smp_age_ < 3.0f)
+		return;
+	smp_asking_ = true;
+	smp_age_ = 0.0f;
+	context_.results.submit(api::installs(), [this](const ActionResult &r) {
+		smp_asking_ = false;
+		if (!r.reply.ok)
+			return;
+		smp_ = inst::parse_installs(r.reply.json).smp;
+		smp_answers_++;
+	});
+}
+
 void SettingsSection::update(const SectionFrame &f) {
 	const bool reduced = context_.reduced_motion;
 	const Snapshot &snapshot = f.snapshot;
@@ -786,6 +819,7 @@ void SettingsSection::update(const SectionFrame &f) {
 		}
 	}
 
+	probe_smp(snapshot.connected() && page_ == Page::Downloads, f.dt);
 	build_rows(snapshot);
 	const int n = static_cast<int>(rows_.size());
 	if (pending_) {
@@ -1158,6 +1192,14 @@ void SettingsSection::draw_row(const SectionDraw &d, size_t index, const Rect &r
 		}
 	}
 	hui::ui::text(list, semibold, fitted(semibold, row.label, 30.0f, kTextW), left, baseline(tcy, 30.0f), 30.0f, scope.tint(off ? k.muted : k.text));
+	if (row.kind == Row::Kind::Toggle && !row.value.empty()) {
+		// what the setting needs and does not have: an amber chip after its name (the description below keeps its width)
+		const float x = left + std::min(semibold.measure(row.label, 30.0f), kTextW) + 24.0f;
+		const float w = semibold.measure(row.value, 24.0f) + 30.0f;
+		const Rect c{x, tcy - 18.0f, w, 36.0f};
+		chip_fill(list, c, 18.0f, scope.tint(k.accent));
+		hui::ui::text(list, semibold, row.value, c.cx(), baseline(c.cy(), 24.0f), 24.0f, scope.tint(k.accent), Align::center);
+	}
 	if (row.detail_lines > 0) {
 		const std::vector<std::string> lines = regular.font->wrap(row.detail, 24.0f, kTextW);
 		float y = r.y + 88.0f;
@@ -1204,7 +1246,7 @@ void SettingsSection::draw_row(const SectionDraw &d, size_t index, const Rect &r
 		if (!drive.empty()) {
 			const float w = semibold.measure(drive, 24.0f) + 30.0f;
 			const Rect c{left_of_pill - 16.0f - w, cy - 18.0f, w, 36.0f};
-			list.rounded_rect(c, 18.0f, scope.tint(k.accent.with_alpha(0.16f)));
+			chip_fill(list, c, 18.0f, scope.tint(k.accent));
 			hui::ui::text(list, semibold, drive, c.cx(), baseline(c.cy(), 24.0f), 24.0f, scope.tint(k.accent), Align::center);
 		}
 		break;

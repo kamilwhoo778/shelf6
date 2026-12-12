@@ -390,6 +390,14 @@ InstallActivity activity_of(const Counts &c) {
 
 // ---------- ShadowMountPlus ----------
 
+std::string smp_requirement(const Smp &smp, int answers) {
+	if (!smp.known)
+		return std::string();
+	if (smp.available)
+		return smp.pkg_install ? std::string() : std::string("Needs a newer ShadowMountPlus");
+	return answers >= 2 ? std::string("Needs ShadowMountPlus") : std::string();
+}
+
 Banner banner_of(const Smp &smp, bool settled) {
 	Banner b;
 	if (!smp.known)
@@ -528,7 +536,8 @@ void InstallFlow::send(const std::string &path, const std::string &destination, 
 			prompt_.body = refusal.sentence;
 			prompt_.yes = "Install";
 			prompt_.no = "Cancel";
-			pending_ = Refusal::Kind::Confirm;
+			prompt_.no_first = true;
+			pending_ = Ask::Confirm;
 			break;
 		case Refusal::Kind::BaseFirst:
 			prompt_.open = true;
@@ -536,11 +545,11 @@ void InstallFlow::send(const std::string &path, const std::string &destination, 
 			prompt_.body = "The base game is in your downloads. It can be installed first, then this one.";
 			prompt_.yes = "Install the base game first";
 			prompt_.no = "Cancel";
-			pending_ = Refusal::Kind::BaseFirst;
+			pending_ = Ask::BaseFirst;
 			base_path_ = refusal.base_path;
 			break;
 		default:
-			pending_ = Refusal::Kind::None;
+			pending_ = Ask::None;
 			toasts_.push(refusal.sentence, ToastKind::Error, 7.0f);
 			break;
 		}
@@ -551,23 +560,68 @@ void InstallFlow::add(const Item &item, const std::string &destination) {
 	path_ = item.path;
 	destination_ = item.folder_or_image() ? destination : std::string();
 	confirmed_ = false;
-	pending_ = Refusal::Kind::None;
+	pending_ = Ask::None;
 	prompt_ = Prompt();
 	send(path_, destination_, false, false);
 }
 
 void InstallFlow::answer(bool yes) {
-	const Refusal::Kind kind = pending_;
+	const Ask kind = pending_;
 	prompt_ = Prompt();
-	pending_ = Refusal::Kind::None;
+	pending_ = Ask::None;
 	if (!yes)
 		return;
-	if (kind == Refusal::Kind::Confirm) {
+	switch (kind) {
+	case Ask::Confirm:
 		confirmed_ = true;
 		send(path_, destination_, true, false);
-	} else if (kind == Refusal::Kind::BaseFirst) {
+		break;
+	case Ask::BaseFirst:
 		send(path_, destination_, confirmed_, true);
+		break;
+	case Ask::CancelAll:
+		cancel_all();
+		break;
+	case Ask::Dismiss: {
+		ToastQueue &toasts = toasts_;
+		router_.submit(api::installs_dismiss(path_), [this, &toasts](const ActionResult &r) {
+			if (r.reply.ok) {
+				accepted_ = true;   // the list is read again
+				toasts.push("Taken off the list. The files are still on the console.", ToastKind::Info, 4.0f);
+			} else {
+				toasts.push(r.reply.unreachable ? "The Debrid Manager service did not answer." : r.reply.error.empty() ? "That did not work." : r.reply.error,
+				            ToastKind::Error, 6.0f);
+			}
+		});
+		break;
 	}
+	case Ask::None: break;
+	}
+}
+
+void InstallFlow::ask_cancel_all(int count) {
+	prompt_ = Prompt();
+	prompt_.open = true;
+	prompt_.heading = "Cancel all installs?";
+	prompt_.body = (count == 1 ? std::string("One install is running or waiting.") : std::to_string(count) + " installs are running or waiting.") +
+	               " Nothing is deleted: the files stay on the console and each one can be installed again.";
+	prompt_.yes = "Cancel all";
+	prompt_.no = "Keep installing";
+	prompt_.no_first = true;
+	prompt_.about_all = true;
+	pending_ = Ask::CancelAll;
+}
+
+void InstallFlow::ask_dismiss(const Item &item) {
+	path_ = item.path;
+	prompt_ = Prompt();
+	prompt_.open = true;
+	prompt_.heading = "Take it off this list?";
+	prompt_.body = "Only the entry goes. The downloaded files stay on the console and are not deleted.";
+	prompt_.yes = "Take it off the list";
+	prompt_.no = "Keep it";
+	prompt_.no_first = true;
+	pending_ = Ask::Dismiss;
 }
 
 void InstallFlow::cancel(const Item &item) {

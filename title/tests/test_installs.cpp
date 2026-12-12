@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <thread>
 
@@ -610,6 +611,105 @@ TEST(saying_no_to_the_question_sends_nothing) {
 	CHECK(!rig.flow->take_accepted());
 }
 
+TEST(install_automatically_says_it_needs_shadowmountplus_when_it_is_not_there) {
+	Smp unknown;   // nothing read yet
+	CHECK_EQ(smp_requirement(unknown, 0), "");
+	Smp missing;
+	missing.known = true;
+	missing.available = false;
+	CHECK_EQ(smp_requirement(missing, 1), "");   // the first answer after the title starts is provisional
+	CHECK_EQ(smp_requirement(missing, 2), "Needs ShadowMountPlus");
+	Smp old;
+	old.known = true;
+	old.available = true;
+	old.pkg_install = false;
+	CHECK_EQ(smp_requirement(old, 1), "Needs a newer ShadowMountPlus");
+	Smp fine;
+	fine.known = true;
+	fine.available = true;
+	fine.pkg_install = true;
+	CHECK_EQ(smp_requirement(fine, 5), "");
+	// the fixture of a console without it
+	const Installs none = parse_installs(parse(fixture("installs-no-smp.json")));
+	CHECK_EQ(smp_requirement(none.smp, 3), "Needs ShadowMountPlus");
+	CHECK_EQ(smp_requirement(ready().smp, 3), "");
+}
+
+TEST(cancel_all_asks_first_and_the_safe_answer_sends_nothing) {
+	Rig rig;
+	rig.flow->ask_cancel_all(3);
+	CHECK(rig.flow->prompt().open);
+	CHECK_EQ(rig.flow->prompt().heading, "Cancel all installs?");
+	CHECK(rig.flow->prompt().body.find("3 installs are running or waiting") != std::string::npos);
+	CHECK(rig.flow->prompt().body.find("Nothing is deleted") != std::string::npos);
+	CHECK_EQ(rig.flow->prompt().yes, "Cancel all");
+	CHECK_EQ(rig.flow->prompt().no, "Keep installing");
+	CHECK(rig.flow->prompt().no_first);   // the focus starts on the safe answer
+	CHECK(rig.flow->prompt().about_all);   // the screen names no single install under it
+	CHECK_EQ(rig.count("installs/cancel"), 0u);   // asking sends nothing
+	rig.flow->answer(false);
+	rig.settle();
+	CHECK(!rig.flow->prompt().open);
+	CHECK_EQ(rig.count("installs/cancel"), 0u);
+	// yes: one request without a path, which is everything
+	rig.flow->ask_cancel_all(2);
+	rig.flow->answer(true);
+	rig.settle();
+	CHECK(!rig.flow->prompt().open);
+	CHECK_EQ(rig.count("installs/cancel"), 1u);
+	CHECK_EQ(rig.form_of("installs/cancel"), "");
+	CHECK(rig.flow->take_accepted());
+}
+
+TEST(taking_an_item_off_the_list_asks_first_and_says_the_files_stay) {
+	Rig rig;
+	const Installs in = ready();
+	const Item *it = find(in, "Ember.Frontier.pkg");
+	CHECK(it != nullptr);
+	rig.flow->ask_dismiss(*it);
+	CHECK(rig.flow->prompt().open);
+	CHECK_EQ(rig.flow->prompt().heading, "Take it off this list?");
+	CHECK(rig.flow->prompt().body.find("files stay on the console and are not deleted") != std::string::npos);
+	CHECK(rig.flow->prompt().no_first);
+	CHECK_EQ(rig.count("installs/dismiss"), 0u);
+	// no: nothing is sent
+	rig.flow->answer(false);
+	rig.settle();
+	CHECK_EQ(rig.count("installs/dismiss"), 0u);
+	CHECK(!rig.flow->take_accepted());
+	// yes: the request names the item, the list is read again, a toast says what happened
+	rig.flow->ask_dismiss(*it);
+	rig.flow->answer(true);
+	rig.settle();
+	CHECK_EQ(rig.count("installs/dismiss"), 1u);
+	CHECK_EQ(rig.form_of("installs/dismiss"), "path=%2Fdata%2Fdebrid-manager%2Fdownloads%2FEmber.Frontier%2FEmber.Frontier.pkg");
+	CHECK(rig.flow->take_accepted());
+	CHECK(!rig.toasts.empty());
+	// it never asks the service to delete anything: the only requests are the dismiss
+	for (const Request &r : rig.source->submitted)
+		CHECK(r.path == "installs/dismiss");
+}
+
+TEST(a_refused_dismissal_comes_back_as_the_services_sentence) {
+	Rig rig;
+	rig.service->body("installs/dismiss", "{\"ok\":false,\"error\":\"This is being installed. Cancel it first.\"}", 409);
+	const Installs in = ready();
+	rig.flow->ask_dismiss(*find(in, "Ember.Frontier.pkg"));
+	rig.flow->answer(true);
+	rig.settle();
+	CHECK(!rig.flow->take_accepted());
+	CHECK(!rig.toasts.empty());
+}
+
+TEST(the_confirmation_of_an_older_version_starts_on_the_safe_choice) {
+	Rig rig;
+	rig.service->body("installs/add", kConfirmBody, 409);
+	const Installs in = ready();
+	rig.flow->add(*find(in, "Ember.Frontier.pkg"), "");
+	rig.settle();
+	CHECK(rig.flow->prompt().no_first);
+}
+
 TEST(already_installed_asks_in_its_own_words) {
 	Rig rig;
 	rig.service->body("installs/add", "{\"ok\":false,\"error\":\"Already installed.\",\"code\":\"already_installed\",\"needs_confirmation\":true,\"offer_base_first\":false,\"base_path\":\"\"}", 409);
@@ -726,6 +826,10 @@ TEST(install_requests_are_what_the_service_takes) {
 	CHECK(r.post);
 	CHECK_EQ(encode_form(r.form), "path=%2Fp&destination=%2Fd&confirm=1&base_first=1");
 	CHECK_EQ(encode_form(api::installs_add("/p", "", false, false).form), "path=%2Fp");
+	r = api::installs_dismiss("/data/a b/x.pkg");
+	CHECK(r.post);
+	CHECK_EQ(r.path, "installs/dismiss");
+	CHECK_EQ(encode_form(r.form), "path=%2Fdata%2Fa+b%2Fx.pkg");
 }
 
 TEST(a_file_answer_is_bytes_a_404_is_a_sentence) {
@@ -981,6 +1085,146 @@ TEST(a_picture_that_is_not_a_png_is_none) {
 	for (int i = 0; i < 20; i++) {
 		rig.frame();
 		rig.cache->icon("/d/Broken.pkg", "r1");
+	}
+	CHECK_EQ(rig.source->submitted.size(), asked);
+}
+
+// ---------- the final review: a picture that cannot be had is not asked for every few seconds ----------
+
+namespace {
+
+// A picture header that claims a size and nothing else: the decoder reads the size first
+std::string header_only_png(uint32_t width, uint32_t height) {
+	std::string png = "\x89PNG\r\n\x1a\n";
+	auto be32 = [&](uint32_t v) {
+		for (int shift = 24; shift >= 0; shift -= 8)
+			png.push_back(static_cast<char>((v >> shift) & 255));
+	};
+	be32(13);
+	png += "IHDR";
+	be32(width);
+	be32(height);
+	png += std::string("\x08\x06\x00\x00\x00", 5);
+	be32(0);
+	be32(0);
+	png += "IEND";
+	be32(0);
+	return png;
+}
+
+int requests_for(PictureRig &rig, const std::string &part) {
+	int n = 0;
+	for (const Request &r : rig.source->submitted)
+		if (r.path.find(part) != std::string::npos)
+			n++;
+	return n;
+}
+
+} // namespace
+
+TEST(a_picture_too_large_to_fetch_is_not_asked_for_again) {
+	PictureRig rig;
+	rig.source->respond([](const Request &) {
+		FixedSource::Answer a;
+		a.reply.ok = false;
+		a.reply.too_large = true;
+		a.reply.error = "The service's answer is too large";
+		return std::optional<FixedSource::Answer>(a);
+	});
+	const char *game = "/data/debrid-manager/downloads/Huge.Art/Huge";
+	rig.cache->art(game);
+	for (int i = 0; i < 10; i++)
+		rig.frame();
+	// pic1 was too large: pic0 is tried once, and then it is Absent
+	CHECK_EQ(requests_for(rig, "kind=pic1"), 1);
+	CHECK_EQ(requests_for(rig, "kind=pic0"), 1);
+	for (int i = 0; i < 120; i++) {   // 10 minutes of looking at it
+		rig.cache->update(5.0f);
+		rig.router->pump();
+		rig.cache->art(game);
+	}
+	CHECK_EQ(rig.source->submitted.size(), 2u);
+	CHECK_EQ(rig.cache->art(game).texture, 0u);
+	CHECK(!rig.cache->art(game).loading);
+	// an icon: one request, never again
+	rig.cache->icon("/d/Huge.pkg", "r1");
+	for (int i = 0; i < 10; i++)
+		rig.frame();
+	for (int i = 0; i < 120; i++) {
+		rig.cache->update(5.0f);
+		rig.cache->icon("/d/Huge.pkg", "r1");
+	}
+	CHECK_EQ(requests_for(rig, "installs/icon"), 1);
+}
+
+TEST(a_service_that_did_not_answer_is_asked_again_after_20_seconds_and_one_that_refused_after_5_minutes) {
+	PictureRig rig;
+	bool unreachable = true;
+	rig.source->respond([&unreachable](const Request &) {
+		FixedSource::Answer a;
+		a.reply.ok = false;
+		a.reply.unreachable = unreachable;
+		a.reply.status = unreachable ? 0 : 500;
+		a.reply.error = "no";
+		return std::optional<FixedSource::Answer>(a);
+	});
+	rig.cache->icon("/d/A.pkg", "r1");
+	for (int i = 0; i < 5; i++)
+		rig.frame();
+	CHECK_EQ(requests_for(rig, "installs/icon"), 1);
+	rig.cache->update(10.0f);
+	rig.cache->icon("/d/A.pkg", "r1");
+	CHECK_EQ(requests_for(rig, "installs/icon"), 1);   // 10 s: not yet
+	rig.cache->update(11.0f);
+	rig.cache->icon("/d/A.pkg", "r1");
+	CHECK_EQ(requests_for(rig, "installs/icon"), 2);   // past 20 s
+	// the service answered, with an error
+	unreachable = false;
+	rig.cache->icon("/d/B.pkg", "r1");
+	for (int i = 0; i < 5; i++)
+		rig.frame();
+	const int asked = requests_for(rig, "installs/icon");
+	for (int i = 0; i < 20; i++) {   // 100 s
+		rig.cache->update(5.0f);
+		rig.router->pump();
+		rig.cache->icon("/d/B.pkg", "r1");
+	}
+	CHECK_EQ(requests_for(rig, "installs/icon"), asked);
+	for (int i = 0; i < 40; i++) {   // another 200 s: past 5 minutes
+		rig.cache->update(5.0f);
+		rig.router->pump();
+		rig.cache->icon("/d/B.pkg", "r1");
+	}
+	CHECK(requests_for(rig, "installs/icon") > asked);
+}
+
+TEST(a_picture_above_the_decode_limit_is_refused_and_not_asked_for_again) {
+	PictureRig rig;
+	const std::string icon = header_only_png(1025, 1025), art = header_only_png(8000, 8000);
+	rig.source->respond([&](const Request &r) {
+		FixedSource::Answer a;
+		a.reply.ok = true;
+		a.reply.status = 200;
+		a.reply.body = r.path.find("installs/art") == 0 ? art : icon;
+		return std::optional<FixedSource::Answer>(a);
+	});
+	rig.cache->icon("/d/Big.pkg", "r1");
+	rig.cache->art("/d/Big.Game/Big");
+	for (int i = 0; i < 60; i++) {
+		rig.frame();
+		std::this_thread::sleep_for(std::chrono::milliseconds(3));
+	}
+	CHECK(rig.host.created.empty());
+	CHECK_EQ(rig.cache->icon("/d/Big.pkg", "r1").texture, 0u);
+	CHECK_EQ(rig.cache->art("/d/Big.Game/Big").texture, 0u);
+	CHECK(!rig.cache->icon("/d/Big.pkg", "r1").loading);
+	CHECK(!rig.cache->art("/d/Big.Game/Big").loading);
+	const size_t asked = rig.source->submitted.size();
+	for (int i = 0; i < 100; i++) {
+		rig.cache->update(5.0f);
+		rig.router->pump();
+		rig.cache->icon("/d/Big.pkg", "r1");
+		rig.cache->art("/d/Big.Game/Big");
 	}
 	CHECK_EQ(rig.source->submitted.size(), asked);
 }
