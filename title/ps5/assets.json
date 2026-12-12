@@ -50,6 +50,21 @@
       "note": "debrid-manager: Settings > About > What's new shows it (kit/settings_section.cpp)"
     },
     {
+      "path": "debrid-manager.elf",
+      "from": "file",
+      "used_by": [
+        "*"
+      ],
+      "title": "Debrid Manager service",
+      "author": "The Debrid Manager project",
+      "licence": "GPL-3.0-or-later",
+      "url": "https://github.com/JohninNLD/debrid-manager-ps5",
+      "licence_file": "licenses/GPL-3.0.txt",
+      "source": "build/debrid-manager.elf",
+      "changes": "the payload ./build.sh builds from this repository's src/ (build/debrid-manager.elf), copied by title/tools/build-mac.sh before the build",
+      "note": "debrid-manager: the title sends it to the payload loader when the service is not running (core/daemon.cpp); it carries this build's Premiumize client ID, the title's own code does not"
+    },
+    {
       "path": "hui/fonts/inter-regular.huifont",
       "from": "kit",
       "source": "assets/fonts/inter-regular.huifont",

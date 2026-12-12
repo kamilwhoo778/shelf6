@@ -5,7 +5,7 @@
 # transfers, direct links), the update check, title updates (a swap, refusals, rollback, waiting for the title,
 # recovery after a crash), installing finished downloads through a stand-in for ShadowMountPlus (classification,
 # the queue, folders and images, guards, delete after install, auto-install, the allow-list, the fallback through
-# shsrv), the health endpoint and the title header.
+# shsrv), the health endpoint, the title header, the one-line root and the release package (tools/package_title.py).
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 bin=$here/build/host/debrid-manager
@@ -608,6 +608,30 @@ check "title update: no title installed yet is offered the package" bash -c "pyt
 post title/update -X POST > /dev/null
 check "title update: a first install works" wait_tphase done 30
 check "title update: ... and the folders are as expected" bash -c "[[ -f $brew/PPSA97630/eboot.bin && ! -e $brew/.PPSA97630.previous ]]"
+
+# The package ./build.sh title makes: a title folder laid out like title/tools/build-mac.sh's, packed by
+# tools/package_title.py, offered with the checksum file it wrote, and installed through the same checks.
+check "release package: tools/package_title.py and tools/check_client_id.py (tests/test_package_title.py)" bash -c "python3 -I '$here/tests/test_package_title.py' > $work/package-test.log 2>&1"
+make_live 02.000.000
+scenario v9.9.9 packaged sidecar
+check "title update: the packaged title is offered with a checksum" bash -c "[[ \$(get 'title/update?cached=1' | jq_ 'str(d[\"available\"]) + str(d[\"checksum\"])') == TrueTrue ]]"
+check "title update: its checksum file names the digest of the zip" python3 -I -c "
+import hashlib, sys
+z = '$work/served/PPSA97630-packaged.zip'
+sys.exit(0 if open(z + '.sha256').read().split()[0] == hashlib.sha256(open(z, 'rb').read()).hexdigest() else 1)"
+post title/update -X POST > /dev/null
+check "title update: the packaged title installs" wait_tphase done 30
+check "title update: ... with the service, the notes and the title's own files" python3 -I -c "
+import os, sys
+sys.path.insert(0, '$here/tests')
+import title_fixture
+live = '$brew/PPSA97630'
+ok = open(live + '/assets/debrid-manager.elf', 'rb').read() == title_fixture.ELF
+ok = ok and open(live + '/assets/dm/release-notes.txt', 'rb').read().startswith(b'Debrid Manager')
+ok = ok and os.path.isfile(live + '/sce_module/libvk.prx') and os.path.isfile(live + '/assets/hui/fonts/x.huifont')
+sys.exit(0 if ok else 1)"
+check "title update: ... and the modes are the service's (executables 755, the rest 644)" bash -c "[[ \$(file_mode $brew/PPSA97630/eboot.bin) == 755 && \$(file_mode $brew/PPSA97630/sce_module/libvk.prx) == 755 && \$(file_mode $brew/PPSA97630/assets/debrid-manager.elf) == 644 && \$(file_mode $brew/PPSA97630/assets/dm) == 755 ]]"
+check "title update: ... and the old title is the previous version" bash -c "[[ \$(cat $brew/.PPSA97630.previous/marker.txt) == marker-02.000.000 ]] && nothing_left_over"
 
 # A failed check after the swap puts the previous title back.
 make_live 02.000.000

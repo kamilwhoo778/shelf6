@@ -21,6 +21,7 @@
 #   LLVM_PREFIX            Homebrew LLVM 18 [/opt/homebrew/opt/llvm@18]
 #   GNU_MAKE               GNU make 4 or newer [/opt/local/bin/gmake]
 #   GNU_COREUTILS_BIN      GNU coreutils' gnubin [/opt/homebrew/opt/coreutils/libexec/gnubin]
+#   DM_PAYLOAD_ELF         the service payload the title carries (assets/debrid-manager.elf) [<repo>/build/debrid-manager.elf]
 #
 # Copyright (C) 2026 JohninNL
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -109,6 +110,11 @@ done
 # (ps5/assets.json: dm/release-notes.txt)
 mkdir -p build
 cp -f "$repo/release-notes.txt" build/release-notes.txt
+# The title carries the service: the title starts it from assets/debrid-manager.elf (ps5/assets.json), so the ELF
+# must be built first (./build.sh payload, or ./build.sh title for the whole release)
+payload_elf=${DM_PAYLOAD_ELF:-$repo/build/debrid-manager.elf}
+[[ -s $payload_elf ]] || fail "the service payload is missing: $payload_elf (run ./build.sh payload, or set DM_PAYLOAD_ELF)"
+cp -f "$payload_elf" build/debrid-manager.elf
 bash ps5/tools/setup-sdk.sh > /dev/null
 bash ps5/tools/build.sh
 echo "build-mac.sh: $title/dist/PPSA97630"

@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Tests of tools/package_title.py (the release package) and tools/check_client_id.py (the build secret check).
+
+    python3 -I tests/test_package_title.py
+
+The package is also fed through the service's own title update checks by tests/test_host.sh.
+"""
+import hashlib
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import title_fixture  # noqa: E402
+
+CHECKER = os.path.join(HERE, "..", "tools", "check_client_id.py")
+
+
+def put(path, data):
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def read(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+class PackageTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = title_fixture.make_dist(self.tmp.name, "02.000.000")
+        self.out = os.path.join(self.tmp.name, "PPSA97630.zip")
+
+    def pack(self, version="2.0.0"):
+        return title_fixture.package(self.root, self.out, version, check=False)
+
+    def test_package_holds_the_folder_and_nothing_else(self):
+        r = self.pack()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with zipfile.ZipFile(self.out) as z:
+            names = z.namelist()
+            self.assertEqual(names[0], "PPSA97630/")
+            self.assertTrue(all(n.startswith("PPSA97630/") for n in names))
+            self.assertIn("PPSA97630/eboot.bin", names)
+            self.assertIn("PPSA97630/assets/debrid-manager.elf", names)
+            self.assertIn("PPSA97630/assets/dm/release-notes.txt", names)
+            self.assertIn("PPSA97630/assets/", names)  # folders are entries too
+            self.assertEqual(z.read("PPSA97630/assets/debrid-manager.elf"), title_fixture.ELF)
+            modes = {i.filename: stat.S_IMODE(i.external_attr >> 16) for i in z.infolist()}
+            self.assertEqual(modes["PPSA97630/eboot.bin"], 0o755)
+            self.assertEqual(modes["PPSA97630/shaders/a.spv"], 0o644)
+            self.assertEqual(modes["PPSA97630/assets/"], 0o755)
+
+    def test_checksum_file_names_the_digest_of_the_zip(self):
+        self.assertEqual(self.pack().returncode, 0)
+        digest = hashlib.sha256(read(self.out)).hexdigest()
+        self.assertEqual(read(self.out + ".sha256").decode(), f"{digest}  PPSA97630.zip\n")
+
+    def test_mac_junk_is_left_out(self):
+        put(os.path.join(self.root, ".DS_Store"), b"junk")
+        put(os.path.join(self.root, "assets", ".DS_Store"), b"junk")
+        self.assertEqual(self.pack().returncode, 0)
+        with zipfile.ZipFile(self.out) as z:
+            self.assertFalse([n for n in z.namelist() if n.endswith(".DS_Store")])
+
+    def refused(self, why):
+        r = self.pack()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(why, r.stderr)
+        self.assertFalse(os.path.exists(self.out))
+        self.assertFalse(os.path.exists(self.out + ".sha256"))
+
+    def test_a_version_that_is_not_the_releases_is_refused(self):
+        r = title_fixture.package(self.root, self.out, "2.0.1", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("the release is 2.0.1", r.stderr)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_a_missing_payload_is_refused(self):
+        os.unlink(os.path.join(self.root, "assets", "debrid-manager.elf"))
+        self.refused("assets/debrid-manager.elf is missing")
+
+    def test_a_payload_that_is_not_an_elf_is_refused(self):
+        put(os.path.join(self.root, "assets", "debrid-manager.elf"), b"not an elf")
+        self.refused("not an ELF")
+
+    def test_missing_eboot_and_release_notes_are_refused(self):
+        os.unlink(os.path.join(self.root, "eboot.bin"))
+        self.refused("eboot.bin is missing")
+
+    def test_a_link_is_refused(self):
+        os.symlink("/etc/passwd", os.path.join(self.root, "assets", "link"))
+        self.refused("is a link")
+
+    def test_what_a_release_must_not_carry_is_refused(self):
+        put(os.path.join(self.root, ".env"), b"x")
+        self.refused(".env must not be in a release")
+
+    def test_another_title_is_refused(self):
+        p = os.path.join(self.root, "sce_sys", "param.json")
+        put(p, read(p).replace(b"PPSA97630", b"PPSA00000"))
+        self.refused("not PPSA97630")
+
+
+class CheckClientIdTest(unittest.TestCase):
+    VALUE = "unit-test-client-id"
+
+    def run_check(self, *args, value=VALUE):
+        env = {"PATH": os.environ.get("PATH", ""), "DM_CHECK_VALUE": value}
+        return subprocess.run([sys.executable, "-I", CHECKER, "DM_CHECK_VALUE", *args], env=env, capture_output=True, text=True)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def write(self, name, data):
+        path = os.path.join(self.tmp.name, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        put(path, data)
+        return path
+
+    def test_present_counts_and_never_prints_the_value(self):
+        f = self.write("a.elf", b"\x7fELF" + self.VALUE.encode() + b"\0" + self.VALUE.encode())
+        r = self.run_check("present", f)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "found 2"))
+        self.assertNotIn(self.VALUE, r.stdout + r.stderr)
+        self.assertEqual(self.run_check("present", self.write("b.elf", b"nothing")).returncode, 1)
+
+    def test_absent_looks_in_folders_and_zip_members_and_allows_one_file(self):
+        folder = os.path.join(self.tmp.name, "dist")
+        self.write("dist/assets/debrid-manager.elf", self.VALUE.encode())
+        self.write("dist/eboot.bin", b"clean")
+        r = self.run_check("absent", folder)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("debrid-manager.elf", r.stdout)
+        self.assertNotIn(self.VALUE, r.stdout + r.stderr)
+        self.assertEqual(self.run_check("absent", folder, "--allow", "assets/debrid-manager.elf").returncode, 0)
+        z = os.path.join(self.tmp.name, "t.zip")
+        with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("PPSA97630/assets/debrid-manager.elf", self.VALUE * 10)
+            zf.writestr("PPSA97630/eboot.bin", "clean")
+        self.assertEqual(self.run_check("absent", z).returncode, 1)  # a compressed member is still looked into
+        self.assertEqual(self.run_check("absent", z, "--allow", "PPSA97630/assets/debrid-manager.elf").returncode, 0)
+        with zipfile.ZipFile(z, "a") as zf:
+            zf.writestr("PPSA97630/eboot.bin.bak", self.VALUE)
+        self.assertEqual(self.run_check("absent", z, "--allow", "PPSA97630/assets/debrid-manager.elf").returncode, 1)
+
+    def test_a_member_that_cannot_be_read_is_an_error_unless_skipped(self):
+        z = os.path.join(self.tmp.name, "damaged.zip")
+        with zipfile.ZipFile(z, "w", zipfile.ZIP_STORED) as zf:
+            zf.writestr("a.bin", b"payload bytes")
+        raw = bytearray(read(z))
+        raw[raw.index(b"payload bytes")] ^= 0xFF  # the stored data no longer matches its CRC
+        put(z, bytes(raw))
+        self.assertEqual(self.run_check("absent", z).returncode, 2)
+        self.assertEqual(self.run_check("absent", z, "--skip-unreadable").returncode, 0)
+
+    def test_an_empty_value_is_an_error_not_a_pass(self):
+        f = self.write("c.bin", b"anything")
+        self.assertEqual(self.run_check("absent", f, value="").returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

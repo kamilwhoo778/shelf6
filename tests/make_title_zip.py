@@ -5,15 +5,26 @@
 
 KIND: good (a title with a set-uid entry), traversal (an entry named PPSA97630/../evil), absolute, symlink,
 wrongid (param.json names another title), noeboot, noparam, outside (an entry not under PPSA97630/),
-badversion (the package says 01.000.000, whatever the release is), huge (two entries that declare 3 GiB each).
+badversion (the package says 01.000.000, whatever the release is), huge (two entries that declare 3 GiB each),
+packaged (a title folder laid out like the one title/tools/build-mac.sh builds, packed by tools/package_title.py:
+the package ./build.sh title makes).
 VERSION is the contentVersion, default 09.009.009.
 """
 import json
+import os
 import sys
+import tempfile
 import zipfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import title_fixture
 
 out, kind = sys.argv[1], sys.argv[2]
 version = sys.argv[3] if len(sys.argv) > 3 else "09.009.009"
+if kind == "packaged":
+    with tempfile.TemporaryDirectory() as tmp:
+        title_fixture.package(title_fixture.make_dist(tmp, version), out, title_fixture.display(version))
+    sys.exit(0)
 if kind == "badversion":
     version = "01.000.000"
 title_id = "PPSA97630" if kind != "wrongid" else "PPSA00000"

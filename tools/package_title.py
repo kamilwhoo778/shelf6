@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Packs the built title folder into the release's PPSA97630.zip and its .sha256.
+
+    package_title.py DIST_FOLDER OUT.zip --version X.Y.Z
+
+DIST_FOLDER is title/dist/PPSA97630 (what title/tools/build-mac.sh builds). The zip is exactly what the service's title
+update (src/titleupdate.c) accepts: every entry under PPSA97630/, folders included, no links, no odd names, files
+either 0755 or 0644, a non-empty eboot.bin and an sce_sys/param.json that names PPSA97630 and the release's version.
+It also refuses what a release must never carry (test output, screenshots, klog, .env, shader caches).
+
+OUT.zip.sha256 holds "<sha256>  PPSA97630.zip", the form the release publishes and the service reads.
+The zip is read back and compared with the folder before it is kept.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import stat
+import sys
+import time
+import zipfile
+from pathlib import Path
+
+TITLE_ID = "PPSA97630"
+# The limits src/titleupdate.c enforces, with room to spare
+MAX_ZIP_BYTES = 2 << 30
+MAX_UNPACKED_BYTES = 4 << 30
+MAX_ENTRIES = 20000
+MAX_NAME = 600
+NEVER = ("test-run.txt", "test-results.txt", "screenshots", "klog", ".env", "radv-shader-cache")
+SKIPPED = (".DS_Store",)
+REQUIRED = ("eboot.bin", "sce_sys/param.json", "assets/debrid-manager.elf", "assets/dm/release-notes.txt")
+
+
+def fail(message):
+    sys.exit(f"package_title.py: {message}")
+
+
+def display_version(content_version):
+    """02.000.000 -> 2.0.0 (the form the release tag takes)."""
+    parts = content_version.split(".")
+    if len(parts) != 3 or not all(p.isdigit() for p in parts):
+        return ""
+    return ".".join(str(int(p)) for p in parts)
+
+
+def safe_name(name):
+    if name.startswith("/") or "\\" in name or len(name) > MAX_NAME or any(ord(c) < 0x20 or ord(c) == 0x7F for c in name):
+        return False
+    return all(part not in ("", ".", "..") for part in name.rstrip("/").split("/"))
+
+
+def collect(folder):
+    entries = []
+    for path in sorted(folder.rglob("*")):
+        rel = path.relative_to(folder).as_posix()
+        if path.name in SKIPPED:
+            continue
+        if any(part in NEVER for part in rel.split("/")):
+            fail(f"{rel} must not be in a release")
+        if path.is_symlink():
+            fail(f"{rel} is a link, which the title update refuses")
+        if not (path.is_dir() or path.is_file()):
+            fail(f"{rel} is not a plain file or folder")
+        name = f"{TITLE_ID}/{rel}"
+        if not safe_name(name):
+            fail(f"{rel} has a name the title update refuses")
+        entries.append((path, name))
+    return entries
+
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("folder")
+    ap.add_argument("out")
+    ap.add_argument("--version", required=True, help="the release's version, for example 2.0.0")
+    args = ap.parse_args()
+    folder, out = Path(args.folder).resolve(), Path(args.out)
+    if folder.name != TITLE_ID or not folder.is_dir():
+        fail(f"{args.folder} is not the {TITLE_ID} folder")
+
+    for rel in REQUIRED:
+        path = folder / rel
+        if not path.is_file() or path.stat().st_size <= 0:
+            fail(f"{rel} is missing or empty")
+    with open(folder / "assets/debrid-manager.elf", "rb") as f:
+        if f.read(4) != b"\x7fELF":
+            fail("assets/debrid-manager.elf is not an ELF file")
+    param = json.loads((folder / "sce_sys/param.json").read_text(encoding="utf-8"))
+    if param.get("titleId") != TITLE_ID:
+        fail(f"sce_sys/param.json is for {param.get('titleId')!r}, not {TITLE_ID}")
+    have = display_version(str(param.get("contentVersion", "")))
+    if not re.fullmatch(r"\d+\.\d+\.\d+", args.version) or have != args.version:
+        fail(f"sce_sys/param.json says version {have or 'none'}, the release is {args.version}")
+
+    entries = collect(folder)
+    if len(entries) + 1 > MAX_ENTRIES:
+        fail("the title has too many files")
+    unpacked = sum(p.stat().st_size for p, _ in entries if p.is_file())
+    if unpacked > MAX_UNPACKED_BYTES:
+        fail("the title unpacks to more than 4 GiB")
+    newest = max((p.stat().st_mtime for p, _ in entries), default=0)
+    when = max(int(os.environ.get("SOURCE_DATE_EPOCH", newest)), 315532800)  # a zip cannot say 1970
+    stamp = time.gmtime(when)[:6]
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".part")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        root = zipfile.ZipInfo(TITLE_ID + "/", stamp)
+        root.external_attr = (stat.S_IFDIR | 0o755) << 16
+        z.writestr(root, b"")
+        for path, name in entries:
+            if path.is_dir():
+                info = zipfile.ZipInfo(name + "/", stamp)
+                info.external_attr = (stat.S_IFDIR | 0o755) << 16
+                z.writestr(info, b"")
+            else:
+                info = zipfile.ZipInfo(name, stamp)
+                info.create_system = 3
+                info.compress_type = zipfile.ZIP_DEFLATED
+                info.external_attr = (stat.S_IFREG | (0o755 if path.stat().st_mode & 0o111 else 0o644)) << 16
+                with open(path, "rb") as src, z.open(info, "w") as dst:
+                    for block in iter(lambda: src.read(1 << 20), b""):
+                        dst.write(block)
+
+    # Read it back: every entry safe and under PPSA97630/, nothing missing, nothing changed
+    with zipfile.ZipFile(tmp) as z:
+        bad = z.testzip()
+        if bad:
+            fail(f"{bad} is damaged in the zip")
+        names = [i.filename for i in z.infolist()]
+        if not all(n == TITLE_ID + "/" or (safe_name(n) and n.startswith(TITLE_ID + "/")) for n in names):
+            fail("the zip has an entry the title update would refuse")
+        want = {TITLE_ID + "/"} | {name + ("/" if p.is_dir() else "") for p, name in entries}
+        if set(names) != want or len(names) != len(want):
+            fail("the zip does not hold exactly the title's files")
+        for p, name in entries:
+            if p.is_file() and hashlib.sha256(z.read(name)).hexdigest() != sha256_of(p):
+                fail(f"{name} differs in the zip")
+    size = tmp.stat().st_size
+    if size > MAX_ZIP_BYTES:
+        fail("the zip is larger than 2 GiB")
+    os.replace(tmp, out)
+    digest = sha256_of(out)
+    Path(str(out) + ".sha256").write_text(f"{digest}  {out.name}\n")
+    print(f"package: {out} ({size} bytes, {len(names)} entries, sha256 {digest})")
+
+
+if __name__ == "__main__":
+    main()
