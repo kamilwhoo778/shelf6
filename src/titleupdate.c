@@ -34,6 +34,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -112,6 +113,22 @@ static long long wait_limit_ms(void) {
 static int exists(const char *path) {
     struct stat st;
     return lstat(path, &st) == 0;
+}
+
+// What the console executes: the title's eboot.bin and its modules. A FreeBSD exec refuses a file without an execute bit
+// even for root, and a package made without one (the build leaves eboot.bin at 0644) would install a title that will not
+// start, so these are always 0755; any other file keeps the archive's own choice (see the extraction below).
+static int console_executable(const char *rel) {
+    const char *base = strrchr(rel, '/');
+    base = base ? base + 1 : rel;
+    size_t n = strlen(base);
+    if (!strcasecmp(base, "eboot.bin")) return 1;
+    static const char *const ext[] = {".prx", ".sprx", ".elf", ".self"};
+    for (size_t i = 0; i < sizeof ext / sizeof ext[0]; i++) {
+        size_t m = strlen(ext[i]);
+        if (n >= m && !strcasecmp(base + n - m, ext[i])) return 1;
+    }
+    return 0;
 }
 
 static int is_dir(const char *path) {
@@ -455,7 +472,7 @@ static int walk_zip(const char *zip, walk *w, char *err, size_t elen) {
                     break;
                 }
             } else {
-                mode_t mode = (archive_entry_perm(e) & 0111) ? 0755 : 0644; // never a set-uid or writable-by-all mode
+                mode_t mode = (console_executable(rel) || (archive_entry_perm(e) & 0111)) ? 0755 : 0644; // never a set-uid or writable-by-all mode
                 if (make_parents(path) || (fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode)) < 0) {
                     rc = say(err, elen, "Could not create a file for the title (%s: %s).", rel, strerror(errno));
                     break;

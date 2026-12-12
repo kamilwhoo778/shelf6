@@ -6,6 +6,7 @@
 KIND: good (a title with a set-uid entry), traversal (an entry named PPSA97630/../evil), absolute, symlink,
 wrongid (param.json names another title), noeboot, noparam, outside (an entry not under PPSA97630/),
 badversion (the package says 01.000.000, whatever the release is), huge (two entries that declare 3 GiB each),
+noexec (eboot.bin and the modules are stored without an execute bit, as an older build made them),
 packaged (a title folder laid out like the one title/tools/build-mac.sh builds, packed by tools/package_title.py:
 the package ./build.sh title makes).
 VERSION is the contentVersion, default 09.009.009.
@@ -41,11 +42,19 @@ def add(z, name, data, mode=0o100644, link=False):
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     add(z, "PPSA97630/", b"", 0o040755)
     if kind != "noeboot":
-        add(z, "PPSA97630/eboot.bin", b"\x7fELF" + b"new title " * 200, 0o104755)  # set-uid on purpose
+        add(z, "PPSA97630/eboot.bin", b"\x7fELF" + b"new title " * 200, 0o100644 if kind == "noexec" else 0o104755)  # set-uid on purpose
     if kind != "noparam":
         add(z, "PPSA97630/sce_sys/param.json", param.encode())
     add(z, "PPSA97630/assets/dm/hello.txt", b"hello from " + version.encode())
     add(z, "PPSA97630/shaders/a.spv", bytes(range(256)) * 40)
+    if kind == "noexec":
+        add(z, "PPSA97630/sce_module/libc.prx", b"\x7fELF" + b"prx " * 50, 0o100644)
+        add(z, "PPSA97630/sce_module/Upper.SPRX", b"\x7fELF" + b"sprx " * 50, 0o100600)
+        add(z, "PPSA97630/assets/tool.elf", b"\x7fELF" + b"elf " * 50, 0o100644)
+        add(z, "PPSA97630/assets/Tool.SELF", b"\x7fELF" + b"self " * 50, 0o100644)
+        add(z, "PPSA97630/assets/notes.txt", b"notes\n", 0o100644)
+        add(z, "PPSA97630/assets/eboot.bin.txt", b"not the eboot\n", 0o100644)
+        add(z, "PPSA97630/assets/run.sh", b"#!/bin/sh\n", 0o100755)  # the package's own x bit is kept
     if kind == "traversal":
         add(z, "PPSA97630/../evil.txt", b"escaped")
     if kind == "absolute":

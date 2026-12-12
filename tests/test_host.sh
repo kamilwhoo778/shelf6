@@ -631,8 +631,17 @@ ok = open(live + '/assets/debrid-manager.elf', 'rb').read() == title_fixture.ELF
 ok = ok and open(live + '/assets/dm/release-notes.txt', 'rb').read().startswith(b'Debrid Manager')
 ok = ok and os.path.isfile(live + '/sce_module/libvk.prx') and os.path.isfile(live + '/assets/hui/fonts/x.huifont')
 sys.exit(0 if ok else 1)"
-check "title update: ... and the modes are the service's (executables 755, the rest 644)" bash -c "[[ \$(file_mode $brew/PPSA97630/eboot.bin) == 755 && \$(file_mode $brew/PPSA97630/sce_module/libvk.prx) == 755 && \$(file_mode $brew/PPSA97630/assets/debrid-manager.elf) == 644 && \$(file_mode $brew/PPSA97630/assets/dm) == 755 ]]"
+check "title update: ... and the modes are the service's (executables 755 even when the build left none, the rest 644)" bash -c "[[ \$(file_mode $brew/PPSA97630/eboot.bin) == 755 && \$(file_mode $brew/PPSA97630/sce_module/libvk.prx) == 755 && \$(file_mode $brew/PPSA97630/assets/debrid-manager.elf) == 755 && \$(file_mode $brew/PPSA97630/assets/dm) == 755 && \$(file_mode $brew/PPSA97630/assets/script.sh) == 644 ]]"
 check "title update: ... and the old title is the previous version" bash -c "[[ \$(cat $brew/.PPSA97630.previous/marker.txt) == marker-02.000.000 ]] && nothing_left_over"
+
+# A package whose executables have no execute bit (the build's eboot.bin was made that way): they are installed 755 anyway,
+# and the other files keep the rule they had (755 only when the package gives an execute bit).
+make_live 02.000.000
+scenario v9.9.9 noexec release
+post title/update -X POST > /dev/null
+check "title update: a package whose eboot.bin is 644 installs" wait_tphase done 30
+check "title update: ... eboot.bin, .prx, .sprx, .elf and .self are 755 whatever the package says" bash -c "[[ \$(file_mode $brew/PPSA97630/eboot.bin) == 755 && \$(file_mode $brew/PPSA97630/sce_module/libc.prx) == 755 && \$(file_mode $brew/PPSA97630/sce_module/Upper.SPRX) == 755 && \$(file_mode $brew/PPSA97630/assets/tool.elf) == 755 && \$(file_mode $brew/PPSA97630/assets/Tool.SELF) == 755 ]]"
+check "title update: ... other files keep the current rule" bash -c "[[ \$(file_mode $brew/PPSA97630/assets/notes.txt) == 644 && \$(file_mode $brew/PPSA97630/assets/eboot.bin.txt) == 644 && \$(file_mode $brew/PPSA97630/shaders/a.spv) == 644 && \$(file_mode $brew/PPSA97630/assets/run.sh) == 755 ]]"
 
 # A failed check after the swap puts the previous title back.
 make_live 02.000.000
@@ -1149,7 +1158,7 @@ for _ in $(seq 50); do curl -s -o /dev/null "$imockurl/control/state" && break; 
 echo "/user 1000000000000" > "$work/inst-free"
 ienv=("${app_env[@]}" TORBOX_PORT=$iport TORBOX_APP_DIR=$work/app-inst TORBOX_DOWNLOADS=$idl DEBRID_SMP_PORT=$imock
     DEBRID_TEST_FREE_FILE=$work/inst-free DEBRID_TEST_DATA=$idata DEBRID_TEST_MNT=$imnt DEBRID_TEST_VERIFY_MS=3000 DEBRID_TEST_SETTLE_MS=2500 DEBRID_TEST_DESTS_TTL_MS=200 DEBRID_TEST_USER=$work/inst/user DEBRID_TEST_APP_DB=$work/inst/app.db
-    DEBRID_HOMEBREW_DIR=$work/inst/brew)
+    DEBRID_HOMEBREW_DIR=$work/inst/brew DEBRID_TEST_CHMOD_FAIL_FILE=$work/chmod-fail)
 env "${ienv[@]}" "$bin" >> "$work/app-inst.log" 2>&1 &
 ipid=$!
 pids+=($ipid)
@@ -1319,6 +1328,53 @@ check "remove: a file inside the download goes" bash -c "[[ \$(rm_try $idl $idl/
 check "remove: a folder goes, a link inside it is removed and not followed" bash -c "[[ \$(rm_try $idl $idl/rm1 $idl/rm1/dir) == True ]] && test ! -e $idl/rm1/dir && test -e $work/inst/rm-outside/secret"
 rm -rf "$idl/rm1" "$work/inst/rm-outside"
 
+# --- a game folder is made runnable (0777, as the console scene has it) before ShadowMountPlus copies it. The walk never
+# follows a link, stays inside the download, and stops at its depth limit (40 levels below the game folder).
+mkdir -p "$work/inst/rn-outside/dir"
+echo secret > "$work/inst/rn-outside/dir/secret"; chmod 600 "$work/inst/rn-outside/dir/secret"; chmod 700 "$work/inst/rn-outside/dir"
+echo target > "$work/inst/rn-outside/file"; chmod 600 "$work/inst/rn-outside/file"
+rn=$idl/rn1/G
+mkdir -p "$rn/sce_module" "$rn/sub" "$rn/up/level"
+echo e > "$rn/eboot.bin"; echo m > "$rn/sce_module/a.prx"; echo x > "$rn/sub/x.bin"; echo y > "$rn/up/level/y.sprx"
+chmod 644 "$rn/eboot.bin" "$rn/sce_module/a.prx"; chmod 600 "$rn/sub/x.bin"; chmod 700 "$rn/sub"; chmod 555 "$rn/up/level"; chmod 0 "$rn/up/level/y.sprx"
+ln -s "$work/inst/rn-outside/dir" "$rn/lnk"; ln -s "$work/inst/rn-outside/file" "$rn/lnk2"; ln -s nowhere "$rn/dangling"
+mkfifo -m 600 "$rn/pipe"
+deep=$rn; for _ in $(seq 39); do deep=$deep/d; done # the 40th level below the game folder holds the file: on the limit
+mkdir -p "$deep"; echo l > "$deep/limit.prx"; chmod 644 "$deep/limit.prx"
+run_try() { curl -s -G "$ibase/api/installs/selftest" -d what=runnable --data-urlencode "folder=$1" --data-urlencode "root=$2" --data-urlencode "path=$3" | jq_ 'd["ok"], d["why"]'; }
+export -f run_try
+check "runnable: a game folder is accepted" bash -c "[[ \$(run_try $idl $idl/rn1 $rn) == 'True ' ]]"
+check "runnable: its files and folders are 777 (a 0 mode file, a closed folder, the file on the limit)" python3 -I - "$rn" "$deep" <<'PY'
+import os, stat, sys
+root, deep = sys.argv[1], sys.argv[2]
+bad = []
+for r, dirs, files in os.walk(root):
+    for n in dirs + files:
+        p = os.path.join(r, n)
+        st = os.lstat(p)
+        if stat.S_ISLNK(st.st_mode) or stat.S_ISFIFO(st.st_mode):
+            continue
+        if stat.S_IMODE(st.st_mode) != 0o777:
+            bad.append((p, oct(stat.S_IMODE(st.st_mode))))
+sys.exit(1 if bad or stat.S_IMODE(os.lstat(deep + "/limit.prx").st_mode) != 0o777 else 0)
+PY
+check "runnable: links are not followed (their targets keep their modes) and stay links" bash -c "[[ -L $rn/lnk && -L $rn/lnk2 && -L $rn/dangling && \$(file_mode $work/inst/rn-outside/dir) == 700 && \$(file_mode $work/inst/rn-outside/dir/secret) == 600 && \$(file_mode $work/inst/rn-outside/file) == 600 && \$(cat $work/inst/rn-outside/file) == target && \$(readlink $rn/lnk) == $work/inst/rn-outside/dir ]]"
+check "runnable: something that is not a file or folder is left alone" bash -c "[[ -p $rn/pipe && \$(file_mode $rn/pipe) == 600 ]]"
+c1=$(python3 -I -c "import os; print(os.lstat('$rn/eboot.bin').st_ctime_ns)")
+sleep 0.05
+check "runnable: ... and a second pass changes nothing that is 777 already (no writes)" bash -c "[[ \$(run_try $idl $idl/rn1 $rn) == 'True ' && \$(python3 -I -c \"import os; print(os.lstat('$rn/eboot.bin').st_ctime_ns)\") == '$c1' ]]"
+# a file one level too deep is refused with the reason (and the rest is not a reason to start the install)
+mkdir -p "$idl/rn2/G"; deep2=$idl/rn2/G; for _ in $(seq 40); do deep2=$deep2/d; done
+mkdir -p "$deep2"; echo l > "$deep2/toodeep.prx"; chmod 644 "$deep2/toodeep.prx"
+check "runnable: a file below the depth limit is refused with the reason, and is not changed" bash -c "[[ \$(run_try $idl $idl/rn2 $idl/rn2/G) == \"False Could not make the game's files runnable: File name too long.\" && \$(file_mode $deep2/toodeep.prx) == 644 ]]"
+check "runnable: a path outside the download is refused and not changed" bash -c "[[ \$(run_try $idl $idl/rn1 $work/inst/rn-outside/dir) == False* && \$(file_mode $work/inst/rn-outside/dir) == 700 ]]"
+check "runnable: a link is refused (its target keeps its mode)" bash -c "[[ \$(run_try $idl $idl/rn1 $rn/lnk) == False* && \$(file_mode $work/inst/rn-outside/dir) == 700 ]]"
+check "runnable: a path that goes through '..' out of the download is refused" bash -c "[[ \$(run_try $idl $idl/rn1 $rn/../../../inst/rn-outside/dir) == False* && \$(file_mode $work/inst/rn-outside/dir) == 700 ]]"
+check "runnable: a download outside the download folder is refused" bash -c "[[ \$(run_try $idl $work/inst/rn-outside $work/inst/rn-outside/dir) == False* && \$(file_mode $work/inst/rn-outside/dir) == 700 ]]"
+check "runnable: the download folder itself as the download is refused" bash -c "[[ \$(run_try $idl $idl $rn) == False* ]]"
+check "runnable: nothing that is not there, and no plain file, is accepted" bash -c "[[ \$(run_try $idl $idl/rn1 $rn/none) == False* && \$(run_try $idl $idl/rn1 $rn/eboot.bin) == False* ]]"
+rm -rf "$idl/rn1" "$idl/rn2" "$work/inst/rn-outside"
+
 # --- guards: a patch without its base, then the base first
 r=$(ireq PPSA11111-patch.pkg)
 check "base: a patch whose base is not installed is refused with a warning" bash -c "[[ \$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1].rsplit(\" \",1)[0]); print(d[\"code\"], d[\"error\"], d[\"offer_base_first\"], d[\"base_path\"].endswith(\"PPSA11111-base.pkg\"))' '$r') == 'base_missing The base game is not installed. True True' ]]"
@@ -1396,6 +1452,32 @@ r=$(ireq disk.exfat)
 check "image: an image goes to the saved drive" bash -c "[[ '$r' == *'\"ok\":true'* ]]"
 check "image: it is copied" wait_field disk.exfat state installed 25
 check "image: an image has no title to check, so it is not confirmed" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; i=[x for x in json.load(sys.stdin)[\"items\"] if x[\"path\"].endswith(\"disk.exfat\")][0]; print(i[\"confirmed\"])') == False ]] && test -f $imnt/usb0/homebrew/disk.exfat"
+# --- ... and through the install itself: what ShadowMountPlus copies is already runnable (the mock copies each file with
+# its own mode, as ShadowMountPlus does), a link in the folder is not followed, and a mode that cannot be set stops the install
+mkpack pack2r.zip "game,RunDir,PPSA2R222,01.000.000" "game,FailDir,PPSA2S222,01.000.000"
+check "runnable install: the pack downloads" ifetch pack2r.zip pack2r
+wait_item RunDir 15 || true; wait_item FailDir 15 || true
+rd=$(ipath RunDir); fd=$(ipath FailDir)
+echo target > "$work/inst/ri-target"; chmod 600 "$work/inst/ri-target"
+chmod 644 "$rd/eboot.bin" "$rd/data.bin"; chmod 700 "$rd/sce_sys"; ln -s "$work/inst/ri-target" "$rd/link.bin"
+chmod 644 "$fd/eboot.bin"
+check "runnable install: the files are not runnable to begin with" bash -c "[[ \$(file_mode $rd/eboot.bin) == 644 && \$(file_mode $rd/sce_sys) == 700 ]]"
+echo eboot.bin > "$work/chmod-fail"
+r=$(ireq FailDir -d "destination=$imnt/usb0/homebrew")
+check "runnable install: a mode that cannot be set is accepted by the button ..." bash -c "[[ '$r' == *'\"ok\":true'* ]]"
+check "runnable install: ... and the install stops with the reason" wait_field FailDir state failed 15
+check "runnable install: the reason is in plain words" bash -c "[[ \$(ifield FailDir error) == \"Could not make the game's files runnable: Operation not permitted.\" ]]"
+check "runnable install: ShadowMountPlus was never asked, and nothing was copied" bash -c "! grep -q 'sources/install.*FailDir' $work/imock.log && test ! -e $imnt/usb0/homebrew/FailDir"
+check "runnable install: the files are kept and can be tried again" bash -c "[[ \$(ifield FailDir can_install) == True ]] && test -d $fd && [[ \$(file_mode $fd/eboot.bin) == 644 ]]"
+rm -f "$work/chmod-fail"
+r=$(ireq FailDir -d "destination=$imnt/usb0/homebrew")
+check "runnable install: once it can be set, the retry installs" wait_field FailDir state installed 25
+r=$(ireq RunDir -d "destination=$imnt/usb0/homebrew")
+check "runnable install: a game folder with files that do not run is accepted" bash -c "[[ '$r' == *'\"ok\":true'* ]]"
+check "runnable install: it is copied and shows installed" wait_field RunDir state installed 25
+check "runnable install: its files and folders are 777 in the source" bash -c "[[ \$(file_mode $rd/eboot.bin) == 777 && \$(file_mode $rd/data.bin) == 777 && \$(file_mode $rd/sce_sys) == 777 && \$(file_mode $rd/sce_sys/param.json) == 777 ]]"
+check "runnable install: ... and so are the copies on the drive" bash -c "[[ \$(file_mode $imnt/usb0/homebrew/RunDir/eboot.bin) == 777 && \$(file_mode $imnt/usb0/homebrew/RunDir/sce_sys) == 777 && \$(file_mode $imnt/usb0/homebrew/FailDir/eboot.bin) == 777 ]]"
+check "runnable install: the link in the folder was not followed" bash -c "[[ -L $rd/link.bin && \$(file_mode $work/inst/ri-target) == 600 && \$(cat $work/inst/ri-target) == target ]]"
 ipost settings --data-urlencode "install_destination=$idata/homebrew" > /dev/null
 
 # --- retry and cancel

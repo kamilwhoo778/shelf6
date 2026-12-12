@@ -187,7 +187,8 @@ The job: download to `<app dir>/title-update/`; check the SHA-256 against the as
 (a name starts with `PPSA97630/`, no `..`, no absolute name, no backslash, no links or devices, 2 GiB package, 4 GiB
 unpacked, `eboot.bin` and `sce_sys/param.json` present, `titleId` `PPSA97630`, `contentVersion` equal to the release's
 tag); unpack to `/data/homebrew/.PPSA97630.staged` with files the service creates itself (mode 755 or 644, never
-set-uid); wait while the title is running (a request with `X-Debrid-Manager-Title` being answered, or begun or ended in
+set-uid; `eboot.bin` and every `.prx`, `.sprx`, `.elf` and `.self` are 755 whatever the package says, since the
+console cannot execute them otherwise); wait while the title is running (a request with `X-Debrid-Manager-Title` being answered, or begun or ended in
 the last 5 seconds), at most 30 minutes; then remove `.PPSA97630.previous`, rename `PPSA97630` to it, rename `.staged` to `PPSA97630` and check the
 live folder. A failed rename or check renames the folders back and says so. The live folder is never deleted, and a
 crash during the swap is repaired at the next start (a missing live folder gets `.previous` back); when it removes
@@ -289,7 +290,12 @@ An **install item** (`items[]`):
 `POST /api/installs/add` with `path=` (and `destination=`, `confirm=1`, `base_first=1` when they apply) answers
 `{"ok":true,"state":"starting","path":"...","via":"shadowmountplus"}` and does the work on the worker (a PKG goes to
 SMP's install queue and the queue is started when it is idle; a game folder or image goes to `sources/install` with
-the drive's `homebrew` folder, made first through `files/mkdir` when it is missing). It is refused, with the HTTP
+the drive's `homebrew` folder, made first through `files/mkdir` when it is missing). Before a game folder goes to
+`sources/install` (the button and auto-install alike) its files and folders are set to 0777 with an explicit chmod, because
+SMP copies each file with its own mode and a FreeBSD exec refuses a file without an execute bit even for root: links are
+never followed, nothing outside the download or on another device is touched, the walk stops 40 levels down, and a
+mode that cannot be set fails the item with "Could not make the game's files runnable: <reason>" instead of starting the
+copy (images and packages are not touched). It is refused, with the HTTP
 status and `{"ok":false,"error":"<sentence>","code":"...","needs_confirmation":false,"offer_base_first":false,
 "base_path":""}`, by these guards:
 
@@ -477,7 +483,8 @@ On an Apple Silicon Mac, with the inputs `title/tools/build-mac.sh` lists (see [
    (`assets/debrid-manager.elf`, `assets/dm/release-notes.txt`), and `build.sh` checks the title's copies are the same files.
 4. `tools/package_title.py` packs `title/dist/PPSA97630` into `build/PPSA97630.zip` and writes `build/PPSA97630.zip.sha256`.
    It makes exactly what the service's title update accepts (every entry under `PPSA97630/`, folders included, no links,
-   files 0755 or 0644, `eboot.bin`, `sce_sys/param.json` with `titleId` `PPSA97630` and a `contentVersion` equal to
+   executables (`eboot.bin`, `.prx`, `.sprx`, `.elf`, `.self`) and folders 0755 and every other file 0644 whatever the build
+   output's modes were, `eboot.bin`, `sce_sys/param.json` with `titleId` `PPSA97630` and a `contentVersion` equal to
    `APP_VERSION`, 2 GiB package and 4 GiB unpacked at most) and refuses test output, screenshots, klog and `.env`.
 5. `tools/check_client_id.py` checks that the ID is in no file of the package except `assets/debrid-manager.elf`.
 

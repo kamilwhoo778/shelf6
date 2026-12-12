@@ -58,6 +58,31 @@ class PackageTest(unittest.TestCase):
             self.assertEqual(modes["PPSA97630/shaders/a.spv"], 0o644)
             self.assertEqual(modes["PPSA97630/assets/"], 0o755)
 
+    def test_executables_are_0755_and_the_rest_0644_whatever_the_build_left(self):
+        # the build's eboot.bin and modules have no execute bit, and a script that has one is not an executable of the console
+        for rel, mode in (("eboot.bin", 0o644), ("sce_module/libvk.prx", 0o644), ("sce_module/libc.PRX", 0o600),
+                          ("assets/debrid-manager.elf", 0o644), ("assets/script.sh", 0o755), ("shaders/a.spv", 0o755)):
+            os.chmod(os.path.join(self.root, rel), mode)
+        self.assertEqual(self.pack().returncode, 0)
+        with zipfile.ZipFile(self.out) as z:
+            for info in z.infolist():
+                mode = stat.S_IMODE(info.external_attr >> 16)
+                name = info.filename.lower()
+                base = name.rstrip("/").rsplit("/", 1)[-1]
+                if info.is_dir():
+                    want = 0o755
+                elif base == "eboot.bin" or base.endswith((".prx", ".sprx", ".elf", ".self")):
+                    want = 0o755
+                else:
+                    want = 0o644
+                self.assertEqual(mode, want, info.filename)
+            modes = {i.filename: stat.S_IMODE(i.external_attr >> 16) for i in z.infolist()}
+            for name in ("eboot.bin", "sce_module/libvk.prx", "sce_module/libc.PRX", "sce_module/libm.sprx",
+                         "tools/helper.self", "assets/debrid-manager.elf"):
+                self.assertEqual(modes["PPSA97630/" + name], 0o755, name)
+            self.assertEqual(modes["PPSA97630/assets/script.sh"], 0o644)
+            self.assertEqual(modes["PPSA97630/shaders/a.spv"], 0o644)
+
     def test_checksum_file_names_the_digest_of_the_zip(self):
         self.assertEqual(self.pack().returncode, 0)
         digest = hashlib.sha256(read(self.out)).hexdigest()

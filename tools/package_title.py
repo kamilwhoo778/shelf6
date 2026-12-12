@@ -4,8 +4,10 @@
     package_title.py DIST_FOLDER OUT.zip --version X.Y.Z
 
 DIST_FOLDER is title/dist/PPSA97630 (what title/tools/build-mac.sh builds). The zip is exactly what the service's title
-update (src/titleupdate.c) accepts: every entry under PPSA97630/, folders included, no links, no odd names, files
-either 0755 or 0644, a non-empty eboot.bin and an sce_sys/param.json that names PPSA97630 and the release's version.
+update (src/titleupdate.c) accepts: every entry under PPSA97630/, folders included, no links, no odd names, a non-empty
+eboot.bin and an sce_sys/param.json that names PPSA97630 and the release's version. Modes do not depend on the build
+output: folders and the files the console executes (eboot.bin, *.prx, *.sprx, *.elf, *.self) are stored 0755, every other
+file 0644. The zip is read back to check that.
 It also refuses what a release must never carry (test output, screenshots, klog, .env, shader caches).
 
 OUT.zip.sha256 holds "<sha256>  PPSA97630.zip", the form the release publishes and the service reads.
@@ -30,6 +32,7 @@ MAX_ENTRIES = 20000
 MAX_NAME = 600
 NEVER = ("test-run.txt", "test-results.txt", "screenshots", "klog", ".env", "radv-shader-cache")
 SKIPPED = (".DS_Store",)
+EXECUTABLE = (".prx", ".sprx", ".elf", ".self")
 REQUIRED = ("eboot.bin", "sce_sys/param.json", "assets/debrid-manager.elf", "assets/dm/release-notes.txt")
 
 
@@ -43,6 +46,12 @@ def display_version(content_version):
     if len(parts) != 3 or not all(p.isdigit() for p in parts):
         return ""
     return ".".join(str(int(p)) for p in parts)
+
+
+def zip_mode(name):
+    """0755 for what the console executes (a FreeBSD exec refuses a file without an x bit), else 0644."""
+    base = name.rsplit("/", 1)[-1].lower()
+    return 0o755 if base == "eboot.bin" or base.endswith(EXECUTABLE) else 0o644
 
 
 def safe_name(name):
@@ -127,7 +136,7 @@ def main():
                 info = zipfile.ZipInfo(name, stamp)
                 info.create_system = 3
                 info.compress_type = zipfile.ZIP_DEFLATED
-                info.external_attr = (stat.S_IFREG | (0o755 if path.stat().st_mode & 0o111 else 0o644)) << 16
+                info.external_attr = (stat.S_IFREG | zip_mode(name)) << 16
                 with open(path, "rb") as src, z.open(info, "w") as dst:
                     for block in iter(lambda: src.read(1 << 20), b""):
                         dst.write(block)
@@ -146,6 +155,11 @@ def main():
         for p, name in entries:
             if p.is_file() and hashlib.sha256(z.read(name)).hexdigest() != sha256_of(p):
                 fail(f"{name} differs in the zip")
+        for info in z.infolist():
+            have_mode = stat.S_IMODE(info.external_attr >> 16)
+            want_mode = 0o755 if info.is_dir() else zip_mode(info.filename)
+            if have_mode != want_mode:
+                fail(f"{info.filename} is stored {have_mode:04o}, not {want_mode:04o}")
     size = tmp.stat().st_size
     if size > MAX_ZIP_BYTES:
         fail("the zip is larger than 2 GiB")

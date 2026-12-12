@@ -1125,6 +1125,125 @@ static int remove_download(const char *folder, const char *root, const char *pat
     return 0;
 }
 
+// ---------- making a game folder runnable ----------
+
+// ShadowMountPlus copies each file of a game folder with the file's own mode, but extraction leaves files at 0644 (or
+// whatever the archive and the umask allow), and a FreeBSD exec refuses a regular file without an execute bit even for
+// root: eboot.bin and the modules would reach the drive unable to start. The console scene's convention, which
+// ShadowMountPlus itself follows for the files it makes, is 0777 for the files and folders of a game.
+#define RUNNABLE_MODE 0777
+#define RUNNABLE_DEPTH 40 // levels below the game folder that are looked at (the entries in it are level 1); deeper is not a game
+
+// Sets the mode of the file or folder at path, which lstat described as st (so a link that took its place since is not
+// followed). Never relies on the umask. 0 when it is set; otherwise -1 with errno.
+static int set_runnable_mode(const char *path, const struct stat *st) {
+#ifndef __PROSPERO__
+    const char *hook = getenv("DEBRID_TEST_CHMOD_FAIL_FILE"); // host tests: the base name in this file cannot be changed
+    if (hook && *hook) {
+        char name[256] = "";
+        FILE *f = fopen(hook, "r");
+        if (f) {
+            if (fgets(name, sizeof name, f)) name[strcspn(name, "\r\n")] = 0;
+            fclose(f);
+            if (name[0] && !strcmp(name, base_name(path))) {
+                errno = EPERM;
+                return -1;
+            }
+        }
+    }
+#endif
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd >= 0) {
+        struct stat now;
+        int rc = -1;
+        if (fstat(fd, &now) || now.st_dev != st->st_dev || now.st_ino != st->st_ino) errno = ENOENT; // not the one that was looked at
+        else rc = fchmod(fd, RUNNABLE_MODE);
+        int e = errno;
+        close(fd);
+        errno = e;
+        return rc;
+    }
+    if (errno != EACCES) return -1;
+    // No right to read it (a mode 0 file of ours still can be changed): the same file again, then by name
+    struct stat now;
+    if (lstat(path, &now) || now.st_dev != st->st_dev || now.st_ino != st->st_ino) {
+        errno = ENOENT;
+        return -1;
+    }
+    return chmod(path, RUNNABLE_MODE);
+}
+
+// Walks what is below path (already looked at as st) and sets the mode of every file and folder that is not 0777 yet.
+// Links are never followed and never changed, nothing that is not a plain file or folder is touched, and nothing on
+// another device is entered. *changed counts what was set. 0, or -1 with errno when something could not be done.
+static int runnable_walk(const char *path, const struct stat *st, dev_t dev, int depth, int *changed) {
+    if (S_ISLNK(st->st_mode) || !(S_ISREG(st->st_mode) || S_ISDIR(st->st_mode)) || st->st_dev != dev) return 0;
+    if ((st->st_mode & 07777) != RUNNABLE_MODE) {
+        if (set_runnable_mode(path, st)) return -1;
+        (*changed)++;
+    }
+    if (!S_ISDIR(st->st_mode)) return 0;
+    DIR *d = opendir(path);
+    if (!d) return -1;
+    int rc = 0;
+    struct dirent *e;
+    while (!rc && (e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char child[2100];
+        struct stat cs;
+        if (snprintf(child, sizeof child, "%s/%s", path, e->d_name) >= (int)sizeof child) {
+            errno = ENAMETOOLONG;
+            rc = -1;
+        } else if (lstat(child, &cs)) {
+            rc = -1;
+        } else if ((S_ISDIR(cs.st_mode) || S_ISREG(cs.st_mode)) && depth >= RUNNABLE_DEPTH) {
+            errno = ENAMETOOLONG; // an entry below the limit: too deep to be a game
+            rc = -1;
+        } else {
+            rc = runnable_walk(child, &cs, dev, depth + 1, changed);
+        }
+    }
+    int e2 = errno;
+    closedir(d);
+    errno = e2;
+    return rc;
+}
+
+// Makes the game folder at path (the output of a finished job, root, inside the download folder: the checks of
+// remove_download, by real paths) runnable before ShadowMountPlus copies it. 0 when every file and folder is 0777 now;
+// otherwise why not (in plain words), and the install must not start.
+static int make_runnable(const char *folder, const char *root, const char *path, char *why, size_t wlen) {
+    char rf[PATH_MAX], rr[PATH_MAX], rp[PATH_MAX];
+    struct stat st;
+    if (!folder[0] || !root[0] || !path[0] || !realpath(folder, rf) || !realpath(root, rr)) {
+        snprintf(why, wlen, "The download folder could not be checked.");
+        return -1;
+    }
+    if (lstat(path, &st)) {
+        snprintf(why, wlen, "The files are no longer there.");
+        return -1;
+    }
+    if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode) || !realpath(path, rp)) {
+        snprintf(why, wlen, "The files are a link, not the files themselves.");
+        return -1;
+    }
+    if (!strcmp(rf, "/") || !strcmp(rr, rf) || !inside(rf, rr)) {
+        snprintf(why, wlen, "The files are not inside the download folder.");
+        return -1;
+    }
+    if (!inside(rr, rp)) {
+        snprintf(why, wlen, "The files are not inside this download.");
+        return -1;
+    }
+    int changed = 0;
+    if (runnable_walk(rp, &st, st.st_dev, 0, &changed)) {
+        snprintf(why, wlen, "Could not make the game's files runnable: %s.", strerror(errno));
+        return -1;
+    }
+    if (changed) plat_log("installs: %d files and folders of %s set to %04o", changed, rp, RUNNABLE_MODE);
+    return 0;
+}
+
 // ---------- checking an installation ----------
 
 // V_SETTLING: the records show it installed as it should be (or nearly); only a repeated answer makes it V_STRICT.
@@ -1919,6 +2038,8 @@ static void run_install(const char *path) {
     } else if (d.free >= 0 && d.free < with_margin(it->size)) {
         space_check_text(msg, sizeof msg, d.label, with_margin(it->size), d.free);
         item_set_failed(path, msg);
+    } else if (!strcmp(it->source_type, "folder") && make_runnable(it->folder, it->root, it->path, msg, sizeof msg)) {
+        item_set_failed(path, msg); // an image is copied as it is
     } else {
         int made = 1;
         if (!d.exists) { // the drive's homebrew folder is made when something goes there first
@@ -2800,5 +2921,9 @@ int smp_selftest_call(const char *endpoint, int get) {
 
 int smp_selftest_remove(const char *folder, const char *root, const char *path, char *why, size_t wlen) {
     return remove_download(folder, root, path, why, wlen);
+}
+
+int smp_selftest_runnable(const char *folder, const char *root, const char *path, char *why, size_t wlen) {
+    return make_runnable(folder, root, path, why, wlen);
 }
 #endif

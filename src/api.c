@@ -612,8 +612,8 @@ static void route_installs_cancel(http_req *r) {
 }
 
 #ifndef __PROSPERO__
-// Host tests only: whether the ShadowMountPlus allow-list lets an endpoint through, what the remover refuses and what
-// the package reader makes of a file.
+// Host tests only: whether the ShadowMountPlus allow-list lets an endpoint through, what the remover refuses, what
+// making a game folder runnable does, and what the package reader makes of a file.
 static void route_installs_selftest(http_req *r) {
     char what[16], endpoint[100], folder[1024], root[1024], path[1024], why[300] = "";
     form_get(r->query, "what", what, sizeof what);
@@ -653,6 +653,11 @@ static void route_installs_selftest(http_req *r) {
         sb_json_str(&b, m.category);
         sb_puts(&b, ",\"app_ver\":");
         sb_json_str(&b, m.app_ver);
+        sb_puts(&b, "}");
+    } else if (!strcmp(what, "runnable")) { // a game folder made 0777 before it is installed
+        int rc = smp_selftest_runnable(folder, root, path, why, sizeof why);
+        sb_printf(&b, "{\"ok\":%s,\"why\":", rc == 0 ? "true" : "false");
+        sb_json_str(&b, why);
         sb_puts(&b, "}");
     } else {
         int rc = smp_selftest_remove(folder, root, path, why, sizeof why);

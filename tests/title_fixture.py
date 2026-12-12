@@ -1,7 +1,7 @@
 """A built title folder and its package, for the host tests (make_title_zip.py, test_package_title.py).
 
 make_dist writes what title/tools/build-mac.sh leaves in title/dist/PPSA97630, in small files with the same layout and
-modes; package packs it with tools/package_title.py, the tool ./build.sh title uses.
+the modes the build leaves (eboot.bin and the modules without an execute bit); package packs it with tools/package_title.py, the tool ./build.sh title uses.
 """
 import json
 import os
@@ -19,11 +19,15 @@ def make_dist(folder, content_version="09.009.009"):
     param = {"titleId": "PPSA97630", "contentVersion": content_version,
              "localizedParameters": {"en-US": {"titleName": "Debrid Manager"}}}
     files = {
-        "eboot.bin": (b"\x7fELF" + b"title " * 300, 0o755),
+        "eboot.bin": (b"\x7fELF" + b"title " * 300, 0o644),
         "LEGAL.txt": (b"licences\n", 0o644),
         "sce_sys/param.json": (json.dumps(param).encode(), 0o644),
         "sce_sys/icon0.png": (b"\x89PNG" + bytes(range(256)), 0o644),
-        "sce_module/libvk.prx": (b"\x7fELF" + b"prx " * 100, 0o755),
+        "sce_module/libvk.prx": (b"\x7fELF" + b"prx " * 100, 0o644),
+        "sce_module/libc.PRX": (b"\x7fELF" + b"prx " * 100, 0o600),
+        "sce_module/libm.sprx": (b"\x7fELF" + b"sprx " * 100, 0o644),
+        "tools/helper.self": (b"\x7fELF" + b"self " * 100, 0o644),
+        "assets/script.sh": (b"#!/bin/sh\n", 0o755),
         "shaders/a.spv": (bytes(range(256)) * 40, 0o644),
         "assets/debrid-manager.elf": (ELF, 0o644),
         "assets/dm/release-notes.txt": (b"Debrid Manager 9.9.9\n\n- notes\n", 0o644),
