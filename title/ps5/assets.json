@@ -36,6 +36,20 @@
       "note": "debrid-manager: the amber landscape behind every screen of the title; decoded at start by core/pngdecode.cpp"
     },
     {
+      "path": "dm/release-notes.txt",
+      "from": "file",
+      "used_by": [
+        "*"
+      ],
+      "title": "Debrid Manager release notes",
+      "author": "The Debrid Manager project",
+      "licence": "GPL-3.0-or-later",
+      "url": "https://github.com/JohninNLD/debrid-manager-ps5",
+      "source": "build/release-notes.txt",
+      "changes": "a copy of the repository's release-notes.txt, made by title/tools/build-mac.sh before the build",
+      "note": "debrid-manager: Settings > About > What's new shows it (kit/settings_section.cpp)"
+    },
+    {
       "path": "hui/fonts/inter-regular.huifont",
       "from": "kit",
       "source": "assets/fonts/inter-regular.huifont",

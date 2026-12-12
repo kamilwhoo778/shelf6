@@ -114,7 +114,9 @@ def main():
     write_file(out / "title/LICENSE.md", ROOT / "LICENSE.md")
     libraries = [("external/imgui/LICENSE.txt", "imgui-LICENSE.txt"), ("external/ktx/LICENSE.md", "ktx-LICENSE.md"),
                  ("external/ktx/NOTICE.md", "ktx-NOTICE.md"), ("external/tinygltf/LICENSE", "tinygltf-LICENSE"),
-                 ("ps5/third_party/volk/LICENSE.md", "volk-LICENSE.md")]
+                 ("ps5/third_party/volk/LICENSE.md", "volk-LICENSE.md"),
+                 # debrid-manager: Nayuki's QR code library draws the sign-in code (third_party/qrcodegen)
+                 ("third_party/qrcodegen/LICENSE.txt", "qrcodegen-LICENSE.txt"), ("third_party/qrcodegen/README.txt", "qrcodegen-README.txt")]
     for path, dest in libraries:
         write_file(out / "title" / dest, ROOT / path)
     # debrid-manager: glm is vendored in the folder; this is the revision the template pinned (91179df7)
@@ -122,10 +124,11 @@ def main():
     parts.append(dict(
         id="title", name=f"{name}: its program, the foundation (Sascha Willems' Vulkan examples and base class, the PS5 layer) "
                          "and the libraries in its tree (Dear ImGui, libktx, tinygltf with stb_image and nlohmann json, "
-                         "volk, the Vulkan headers, glm)",
-        licence="MIT (the title, the examples, Dear ImGui, tinygltf, volk, glm); Apache-2.0 (libktx); "
+                         "volk, the Vulkan headers, glm, Nayuki's QR code generator)",
+        licence="MIT (the title, the examples, Dear ImGui, tinygltf, volk, glm, qrcodegen); Apache-2.0 (libktx); "
                 "Apache-2.0 OR MIT (the Vulkan headers)",
-        copyright=["Copyright (c) 2016-2026 Sascha Willems", "Copyright (C) 2026 Mihawk", "and each library's authors"],
+        copyright=["Copyright (c) 2016-2026 Sascha Willems", "Copyright (C) 2026 Mihawk", "Copyright (c) Project Nayuki (qrcodegen)",
+                   "and each library's authors"],
         artifacts=["eboot.bin", "shaders/"], texts="licenses/title/",
         source=dict(kind="git", path=str(ROOT), remote=remote, revision=rev, dirty=dirty,
                     submodules={"external/glm": dict(remote="https://github.com/g-truc/glm", revision=glm)})))

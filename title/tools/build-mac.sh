@@ -105,6 +105,10 @@ for picture in ps5/sce_sys/icon0.png ps5/sce_sys/pic0.dds ps5/sce_sys/pic1.dds p
         break
     fi
 done
+# Settings > About > What's new shows the release notes: the title ships a copy of the repository's release-notes.txt
+# (ps5/assets.json: dm/release-notes.txt)
+mkdir -p build
+cp -f "$repo/release-notes.txt" build/release-notes.txt
 bash ps5/tools/setup-sdk.sh > /dev/null
 bash ps5/tools/build.sh
 echo "build-mac.sh: $title/dist/PPSA97630"

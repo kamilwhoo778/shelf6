@@ -62,7 +62,12 @@ if(DM_PREVIEW)
 	endforeach()
 endif()
 
+# debrid-manager: Nayuki's QR code library (title/third_party/qrcodegen, MIT), for the sign-in card's code. Plain C, compiled as it
+# stands; core/qr.cpp wraps it.
+set(ui_third_party_sources ${ROOT}/third_party/qrcodegen/qrcodegen.c)
+
 target_sources(samples PRIVATE
+	${ui_third_party_sources}
 	${ui_kit_sources}
 	${ui_program_sources}
 	${ui_program_core_sources}
