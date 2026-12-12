@@ -1376,7 +1376,7 @@ check "runnable: ... and a second pass changes nothing that is 777 already (no w
 mkdir -p "$idl/rn2/G"; deep2=$idl/rn2/G; for _ in $(seq 40); do deep2=$deep2/d; done
 mkdir -p "$deep2"; echo l > "$deep2/toodeep.prx"; chmod 644 "$deep2/toodeep.prx"
 check "runnable: a file below the depth limit is not reached and does not stop it (the copy decides)" bash -c "[[ \$(run_try $idl $idl/rn2 $idl/rn2/G) == 'True ' && \$(file_mode $deep2/toodeep.prx) == 644 && \$(file_mode $idl/rn2/G) == 777 ]]"
-check "runnable: ... and the log says where it stopped, once" bash -c "[[ \$(grep -c 'downloaded files .*rn2/G: 41 set to 0777; it stopped at .*toodeep.prx: File name too long' $work/app-inst/log.txt) == 1 ]]"
+check "runnable: ... and the log says where it stopped, once" bash -c "[[ \$(grep -c 'downloaded files .*rn2/G: 41 set to 0777; it stopped at .*toodeep.prx: File name too long; going on, the copy is checked after the install' $work/app-inst/log.txt) == 1 ]]"
 check "runnable: a path outside the download is refused and not changed" bash -c "[[ \$(run_try $idl $idl/rn1 $work/inst/rn-outside/dir) == False* && \$(file_mode $work/inst/rn-outside/dir) == 700 ]]"
 check "runnable: a link is refused (its target keeps its mode)" bash -c "[[ \$(run_try $idl $idl/rn1 $rn/lnk) == False* && \$(file_mode $work/inst/rn-outside/dir) == 700 ]]"
 check "runnable: a path that goes through '..' out of the download is refused" bash -c "[[ \$(run_try $idl $idl/rn1 $rn/../../../inst/rn-outside/dir) == False* && \$(file_mode $work/inst/rn-outside/dir) == 700 ]]"
@@ -1505,21 +1505,21 @@ check "image: an image has no title to check, so it is not confirmed" bash -c "[
 # --- ... and through the install itself: what ShadowMountPlus copies is already runnable (the mock copies each file with
 # its own mode, as ShadowMountPlus does), a link in the folder is not followed, a mode the source drive will not take is only
 # logged, and what decides is the copy: repaired, read back, and the item fails with the path when a required file is wrong
-mkpack pack2r.zip "game,RunDir,PPSA2R222,01.000.000" "game,SrcDir,PPSA2S222,01.000.000" \
+mkpack pack2r.zip "game,RunDir,PPSA2R222,01.000.000" "game,FailDir,PPSA2S222,01.000.000" \
     "realgame,RealDir,PPSA2T222,01.000.000" "realgame,RealFail,PPSA2U222,01.000.000"
 check "runnable install: the pack downloads" ifetch pack2r.zip pack2r
-wait_item RunDir 15 || true; wait_item SrcDir 15 || true
-rd=$(ipath RunDir); sd=$(ipath SrcDir)
+wait_item RunDir 15 || true; wait_item FailDir 15 || true
+rd=$(ipath RunDir); sd=$(ipath FailDir)
 echo target > "$work/inst/ri-target"; chmod 600 "$work/inst/ri-target"
 chmod 644 "$rd/eboot.bin" "$rd/data.bin"; chmod 700 "$rd/sce_sys"; ln -s "$work/inst/ri-target" "$rd/link.bin"
 chmod 644 "$sd/eboot.bin"
 check "runnable install: the files are not runnable to begin with" bash -c "[[ \$(file_mode $rd/eboot.bin) == 644 && \$(file_mode $rd/sce_sys) == 700 ]]"
 echo "source eboot.bin" > "$work/chmod-fail"
-r=$(ireq SrcDir -d "destination=$imnt/usb0/homebrew")
+r=$(ireq FailDir -d "destination=$imnt/usb0/homebrew")
 check "runnable install: a mode the source drive will not take is accepted by the button ..." bash -c "[[ '$r' == *'\"ok\":true'* ]]"
-check "runnable install: ... and the install goes on (an exFAT drive refuses chmod): the copy decides" wait_field SrcDir state installed 25
-check "runnable install: the source file kept its mode, and the refusal is in the log once" bash -c "[[ \$(file_mode $sd/eboot.bin) == 644 && \$(grep -c 'downloaded files .*/SrcDir: .* set to 0777; 1 could not be set (the first, .*/SrcDir/eboot.bin: Operation not permitted)' $work/app-inst/log.txt) == 1 ]]"
-check "runnable install: ShadowMountPlus copied it, and the copy is runnable" bash -c "grep -q 'sources/install.*SrcDir' $work/imock.log && [[ \$(file_mode $imnt/usb0/homebrew/SrcDir/eboot.bin) == 777 ]]"
+check "runnable install: ... and the install goes on (an exFAT drive refuses chmod): the copy decides" wait_field FailDir state installed 25
+check "runnable install: the source file kept its mode, and the refusal is in the log once" bash -c "[[ \$(file_mode $sd/eboot.bin) == 644 && \$(grep -c 'downloaded files .*/FailDir: .* set to 0777; 1 could not be set (the first, .*/FailDir/eboot.bin: Operation not permitted); going on, the copy is checked after the install' $work/app-inst/log.txt) == 1 ]]"
+check "runnable install: ShadowMountPlus copied it, and the copy is runnable" bash -c "grep -q 'sources/install.*FailDir' $work/imock.log && [[ \$(file_mode $imnt/usb0/homebrew/FailDir/eboot.bin) == 777 ]]"
 rm -f "$work/chmod-fail"
 r=$(ireq RunDir -d "destination=$imnt/usb0/homebrew")
 check "runnable install: a game folder with files that do not run is accepted" bash -c "[[ '$r' == *'\"ok\":true'* ]]"

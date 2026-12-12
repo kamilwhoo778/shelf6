@@ -1255,13 +1255,18 @@ static int runnable_check(const char *path, const struct stat *st, int depth, ru
     return S_ISDIR(st->st_mode) ? runnable_each(path, depth, c, runnable_check) : 0;
 }
 
-// One log line for a walk: what it set, what it could not set (the first of them) and where it had to stop.
-static void runnable_report(const char *what, const char *root, const runnable_ctx *c, int stopped) {
+// One log line for a walk: what it set, what it could not set (the first of them) and where it had to stop. On the
+// downloaded files, when something was left undone, it says that the install goes on and the copy is checked after it.
+static void runnable_report(const char *what, const char *root, const runnable_ctx *c, int stopped, int going_on) {
     char note[1800] = "";
     if (c->failed) snprintf(note, sizeof note, "; %d could not be set (the first, %s: %s)", c->failed, c->first_path, strerror(c->first_errno));
     if (stopped) {
         size_t n = strlen(note);
         snprintf(note + n, sizeof note - n, "; it stopped at %s: %s", c->bad_path, strerror(c->bad_errno));
+    }
+    if (going_on && note[0]) {
+        size_t n = strlen(note);
+        snprintf(note + n, sizeof note - n, "; going on, the copy is checked after the install");
     }
     if (c->changed || note[0]) plat_log("installs: %s %s: %d set to %04o%s", what, root, c->changed, RUNNABLE_MODE, note);
 }
@@ -1297,7 +1302,7 @@ static int make_runnable(const char *folder, const char *root, const char *path,
     memset(&c, 0, sizeof c);
     c.dev = st.st_dev;
     int stopped = runnable_walk(rp, &st, 0, &c) != 0;
-    runnable_report("downloaded files", rp, &c, stopped);
+    runnable_report("downloaded files", rp, &c, stopped, 1);
     return 0;
 }
 
@@ -1319,7 +1324,7 @@ static int copy_runnable(const char *home, const char *name, char *why, size_t w
     c.dev = st.st_dev;
     c.copy = 1;
     int stopped = runnable_walk(rt, &st, 0, &c) != 0;
-    runnable_report("the copy", rt, &c, stopped);
+    runnable_report("the copy", rt, &c, stopped, 0);
     c.bad_path[0] = 0; // what the walk could not do is for the read-back to find again
     c.bad_errno = 0;
     int bad = lstat(rt, &st) ? runnable_bad(&c, rt, errno) : runnable_check(rt, &st, 0, &c); // the folder's own mode, as it is now
