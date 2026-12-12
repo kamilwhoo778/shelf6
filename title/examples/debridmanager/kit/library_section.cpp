@@ -185,7 +185,7 @@ enum class Mode { Loading, SignedOut, Error, Empty, Grid };
 // What the one button of a state card does
 enum class Primary { None, SignIn, Retry, LoadMore, ClearSearch, Refresh };
 
-// The text of the signed-out card (web/app.js PROVIDERS[].help)
+// The text of the signed-out card (the 1.x web UI's provider help texts)
 const char *help_of(lib::Provider p) {
 	switch (p) {
 	case lib::Provider::TorBox:

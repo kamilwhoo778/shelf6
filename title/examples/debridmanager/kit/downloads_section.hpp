@@ -1,6 +1,6 @@
 // Debrid Manager - the Downloads screen, behind the Section interface.
 //
-// What it shows and does follows the web page (web/app.js pollJobs, jobModel, jobButtons, renderJobs, promptFor)
+// What it shows and does matches the 1.x web UI (its job polling, model, buttons, list and password prompt)
 // through core/downloads.hpp; the transfers themselves are tracked by the shell's DownloadsMonitor
 // (core/downloads_monitor.hpp), so the history and the toasts keep running while another section is open.
 //

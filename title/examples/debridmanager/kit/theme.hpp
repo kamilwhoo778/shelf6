@@ -1,6 +1,6 @@
 // Debrid Manager - "Graphite + Amber", the title's design language, as a kit theme.
 //
-// The tokens are the web page's (web/style.css) so the title and the phone-era page share one identity:
+// The tokens are the 1.x web UI's, so the title and the phone-era page share one identity:
 // graphite surfaces, warm off-white text and one amber accent. The theme restyles every kit widget; the
 // shell's own drawing reads the same tokens through tokens().
 #pragma once

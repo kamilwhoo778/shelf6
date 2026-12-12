@@ -1,6 +1,6 @@
 // The Downloads screen's model, with no GPU and no kit: the service's jobs (GET jobs) and Stream Installs
-// (GET streams) as one list of items, in the order, with the words, and offering the actions of the web page
-// (web/app.js jobModel, jobButtons, matchesQueueFilter, renderJobs; web/library.js orderDownloads).
+// (GET streams) as one list of items, in the order, with the words, and offering the actions of the 1.x web UI
+// (its job model, buttons, queue filter and list order).
 // The screen (kit/downloads_section.cpp) draws from this; title/tests/test_downloads.cpp tests it.
 #pragma once
 
@@ -77,7 +77,7 @@ struct Explanation {
 Explanation explain(const Item &item);
 
 // The order of the list: running ones first (installs, then jobs), then the rest of the jobs, then the other
-// installs, then the paused ones (web/library.js orderDownloads)
+// installs, then the paused ones (the 1.x web UI's download order)
 std::vector<Item> ordered(const std::vector<Item> &items);
 
 enum class Filter { All, Active, Attention };
@@ -125,7 +125,7 @@ std::vector<Action> actions_for(const Item &item, bool folder_picker, bool insta
 // The action ✕ does on the card: Install, else Enter password, else Resume/Retry, else Pause, else Remove, else Stop; none when empty
 const Action *primary_action(const std::vector<Action> &actions);
 
-// The request an action sends (the routes and parameters of web/app.js): jobs/pause|resume|cancel|remove with the
+// The request an action sends (the routes and parameters the 1.x web UI used): jobs/pause|resume|cancel|remove with the
 // id, stream/remove with the stream id (force=1 while it runs), jobs/password and jobs/move.
 Request request_for(const Item &item, ActionKind kind, const std::string &text = std::string());
 // Clear finished: jobs/clear with id 0, as the web page sends it

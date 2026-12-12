@@ -311,7 +311,7 @@ TEST(search_is_case_insensitive_and_keeps_an_entry_whose_file_matched) {
 namespace {
 struct QuickCase {
 	const char *text;
-	bool ps4, ps5, fpkg, pkg, ppsa;  // which patterns of web/library.js `quick` the text satisfies, worked out by hand
+	bool ps4, ps5, fpkg, pkg, ppsa;  // which patterns of the 1.x web UI's quick filters the text satisfies, worked out by hand
 };
 const QuickCase kQuickCases[] = {
     {"Game.PS4.FPKG-GRP", true, false, true, false, false},

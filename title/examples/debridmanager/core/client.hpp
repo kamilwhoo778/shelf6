@@ -1,4 +1,4 @@
-// The calls the service answers, as the web page used them (web/app.js, src/api.c), as typed requests.
+// The calls the service answers, as the 1.x web UI used them (and src/api.c answers them), as typed requests.
 // api::* builds a Request (no network); call() runs one over a Transport and returns the parsed JSON plus
 // an error text in plain language. The worker thread is the only caller.
 #pragma once

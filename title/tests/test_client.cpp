@@ -13,7 +13,7 @@ static HttpResponse answer(int status, const std::string &body) {
 	return r;
 }
 
-// ---------- the requests: each is what web/app.js sent ----------
+// ---------- the requests: each is what the 1.x web UI sent ----------
 
 TEST(api_reads) {
 	CHECK_EQ(api::status().path, std::string("status"));

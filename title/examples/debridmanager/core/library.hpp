@@ -1,8 +1,7 @@
 // The provider libraries, without a screen: one entry model for TorBox, Real-Debrid and Premiumize, the way
 // each provider's answer becomes entries, sorting, search, paging, Premiumize download groups, and the
-// downloads a "Download all" or a single file turns into. It mirrors web/library.js and the library half of
-// web/app.js line for line (the comments name the web function each part follows), so the title and the web
-// page agree. No kit, no Vulkan and no network: the hub (library_hub.hpp) asks the service, this decides.
+// downloads a "Download all" or a single file turns into. It matches the library logic of the 1.x web UI
+// (the comments name the web UI's function each part follows), so the title and the old page agreed. No kit, no Vulkan and no network: the hub (library_hub.hpp) asks the service, this decides.
 #pragma once
 
 #include "client.hpp"
@@ -128,7 +127,7 @@ void sort_entries(std::vector<const Entry *> &entries, Sort sort);
 // (web: Library.matches). An empty query matches everything.
 bool matches(const Entry &e, std::string_view query);
 
-// ---------- quick filters (web/library.js quick, matches; web/app.js QUICK) ----------
+// ---------- quick filters (the 1.x web UI's quick filters) ----------
 
 // Release names say what a thing is for: the platform, its title ID (CUSA = PS4, PPSA = PS5), FPKG or a .pkg file.
 enum class Quick { Ps4, Ps5, Fpkg, Pkg, Ppsa };
@@ -157,7 +156,7 @@ struct QuickSet {
 
 // The text the filters read: the entry's name and its files' names and paths, one to a line (web: the `text` of matches)
 std::string quick_text(const Entry &e);
-// Does one filter's pattern occur in the text? (the five regexes of web/library.js, without a regex engine)
+// Does one filter's pattern occur in the text? (the five regexes of the 1.x web UI, without a regex engine)
 bool quick_pattern(Quick q, std::string_view text);
 // All the filters that are on, combined by the rule above; no filter on matches everything
 bool quick_matches(std::string_view text, const QuickSet &on);

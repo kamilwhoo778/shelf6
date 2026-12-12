@@ -36,7 +36,7 @@ int option_index(const std::vector<int> &options, int value);
 int stepped_option(const std::vector<int> &options, int value, int delta, bool wrap);
 const char *date_order_label(int order);        // "DD/MM/YY" or "MM/DD/YY"
 
-// Loads the settings, and writes each change exactly as web/app.js does (saveSettings): the changed field only, then the
+// Loads the settings, and writes each change exactly as the 1.x web UI did: the changed field only, then the
 // answer (the whole settings) replaces what is held. A change shows at once; if the service refuses, the old value comes
 // back and error() says why.
 class SettingsStore {
