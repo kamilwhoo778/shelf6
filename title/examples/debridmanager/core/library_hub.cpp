@@ -220,9 +220,9 @@ const Entry *LibraryHub::find(const std::string &key) const {
 	return nullptr;
 }
 
-const LibraryHub::Listing &LibraryHub::listing(Provider current, bool all, const std::string &query, lib::Sort sort) const {
+const LibraryHub::Listing &LibraryHub::listing(Provider current, bool all, const std::string &query, lib::Sort sort, const lib::QuickSet &quick) const {
 	Cache &c = cache_;
-	if (c.revision == revision_ && c.provider == current && c.all == all && c.query == query && c.sort == sort)
+	if (c.revision == revision_ && c.provider == current && c.all == all && c.query == query && c.sort == sort && c.quick == quick.mask())
 		return c.listing;
 	Listing out;
 	std::vector<Provider> scope;
@@ -260,7 +260,7 @@ const LibraryHub::Listing &LibraryHub::listing(Provider current, bool all, const
 	pool.erase(std::remove_if(pool.begin(), pool.end(), [](const Entry *e) { return !lib::library_ready(*e); }), pool.end());
 	out.loaded = pool.size();
 	for (const Entry *e : pool)
-		if (lib::matches(*e, query))
+		if (lib::matches(*e, query, quick))
 			out.rows.push_back(e);
 	lib::sort_entries(out.rows, sort);
 
@@ -272,12 +272,15 @@ const LibraryHub::Listing &LibraryHub::listing(Provider current, bool all, const
 				out.files_failed = true;
 		}
 
-	const bool searching = !query.empty();
+	const bool searching = !query.empty() || quick.any();
 	if (out.loading && out.rows.empty() && out.loaded == 0)
 		out.status = "Loading your library...";
 	else if (!out.rows.empty()) {
 		const std::string n = std::to_string(out.rows.size());
-		out.status = n + (searching ? (out.rows.size() == 1 ? " matching entry" : " matching entries") : (out.rows.size() == 1 ? " entry" : " entries"));
+		if (quick.any())  // "N of M entries": M is what is loaded in scope, before the search and the filters
+			out.status = n + " of " + std::to_string(out.loaded) + (out.loaded == 1 ? " entry" : " entries");
+		else
+			out.status = n + (searching ? (out.rows.size() == 1 ? " matching entry" : " matching entries") : (out.rows.size() == 1 ? " entry" : " entries"));
 		if (out.partial)
 			out.status += searching ? " in what is loaded so far" : " loaded so far";
 	} else
@@ -291,6 +294,7 @@ const LibraryHub::Listing &LibraryHub::listing(Provider current, bool all, const
 	c.all = all;
 	c.query = query;
 	c.sort = sort;
+	c.quick = quick.mask();
 	c.listing = std::move(out);
 	return c.listing;
 }

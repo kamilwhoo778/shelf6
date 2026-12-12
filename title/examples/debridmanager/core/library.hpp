@@ -128,6 +128,42 @@ void sort_entries(std::vector<const Entry *> &entries, Sort sort);
 // (web: Library.matches). An empty query matches everything.
 bool matches(const Entry &e, std::string_view query);
 
+// ---------- quick filters (web/library.js quick, matches; web/app.js QUICK) ----------
+
+// Release names say what a thing is for: the platform, its title ID (CUSA = PS4, PPSA = PS5), FPKG or a .pkg file.
+enum class Quick { Ps4, Ps5, Fpkg, Pkg, Ppsa };
+inline constexpr int kQuickCount = 5;
+const char *quick_label(Quick q);  // "PS4", "PS5", "FPKG", "PKG", "PPSA"
+
+// The filters that are on. PS4 and PS5 together mean either; FPKG, PKG and PPSA each narrow what is left.
+struct QuickSet {
+	bool on[kQuickCount] = {false, false, false, false, false};
+	bool has(Quick q) const { return on[static_cast<int>(q)]; }
+	void toggle(Quick q) { on[static_cast<int>(q)] = !on[static_cast<int>(q)]; }
+	bool any() const {
+		for (bool b : on)
+			if (b)
+				return true;
+		return false;
+	}
+	unsigned mask() const {
+		unsigned m = 0;
+		for (int i = 0; i < kQuickCount; i++)
+			if (on[i])
+				m |= 1u << i;
+		return m;
+	}
+};
+
+// The text the filters read: the entry's name and its files' names and paths, one to a line (web: the `text` of matches)
+std::string quick_text(const Entry &e);
+// Does one filter's pattern occur in the text? (the five regexes of web/library.js, without a regex engine)
+bool quick_pattern(Quick q, std::string_view text);
+// All the filters that are on, combined by the rule above; no filter on matches everything
+bool quick_matches(std::string_view text, const QuickSet &on);
+// The search text and the filters together (web: Library.matches(item, query, on))
+bool matches(const Entry &e, std::string_view query, const QuickSet &on);
+
 // ---------- paging ----------
 
 // One source's pages: what is loaded, whether more is there, and how the next request is made (web: loadSource).

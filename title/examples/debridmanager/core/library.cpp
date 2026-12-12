@@ -683,6 +683,115 @@ bool matches(const Entry &e, std::string_view query) {
 	return false;
 }
 
+// ---------- quick filters ----------
+
+const char *quick_label(Quick q) {
+	switch (q) {
+	case Quick::Ps4: return "PS4";
+	case Quick::Ps5: return "PS5";
+	case Quick::Fpkg: return "FPKG";
+	case Quick::Pkg: return "PKG";
+	case Quick::Ppsa: return "PPSA";
+	}
+	return "";
+}
+
+namespace {
+
+bool alnum(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
+bool digit(char c) { return c >= '0' && c <= '9'; }
+bool starts(std::string_view t, size_t at, std::string_view word) {
+	if (at + word.size() > t.size())
+		return false;
+	for (size_t i = 0; i < word.size(); i++) {
+		char c = t[at + i];
+		if (c >= 'A' && c <= 'Z')
+			c = static_cast<char>(c - 'A' + 'a');
+		if (c != word[i])
+			return false;
+	}
+	return true;
+}
+// (^|[^a-z0-9])(word|prefix\d{5}) ; with `exact`, the five digits must not be followed by another (?!\d)
+bool platform(std::string_view t, std::string_view word, std::string_view prefix, bool exact) {
+	for (size_t i = 0; i < t.size(); i++) {
+		if (i > 0 && alnum(t[i - 1]))
+			continue;
+		if (!word.empty() && starts(t, i, word))
+			return true;
+		if (starts(t, i, prefix)) {
+			size_t j = i + prefix.size();
+			size_t n = 0;
+			while (j + n < t.size() && n < 5 && digit(t[j + n]))
+				n++;
+			if (n == 5 && (!exact || j + 5 >= t.size() || !digit(t[j + 5])))
+				return true;
+		}
+	}
+	return false;
+}
+// \.pkg([^a-z0-9]|$) or \.ffpkg([^a-z0-9]|$)
+bool dot_pkg(std::string_view t, bool ffpkg) {
+	for (size_t i = 0; i < t.size(); i++) {
+		if (t[i] != '.')
+			continue;
+		for (std::string_view ext : {std::string_view("pkg"), std::string_view("ffpkg")}) {
+			if (ext == "ffpkg" && !ffpkg)
+				continue;
+			if (starts(t, i + 1, ext)) {
+				const size_t end = i + 1 + ext.size();
+				if (end >= t.size() || !alnum(t[end]))
+					return true;
+			}
+		}
+	}
+	return false;
+}
+
+} // namespace
+
+std::string quick_text(const Entry &e) {
+	std::string text = e.name;
+	for (const FileEntry &f : e.files) {
+		const std::string &n = f.path.empty() ? f.label : f.path;
+		if (!n.empty())
+			text += "\n" + n;
+	}
+	return text;
+}
+
+bool quick_pattern(Quick q, std::string_view text) {
+	switch (q) {
+	case Quick::Ps4: return platform(text, "ps4", "cusa", false);
+	case Quick::Ps5: return platform(text, "ps5", "ppsa", false);
+	case Quick::Fpkg: {
+		for (size_t i = 0; i < text.size(); i++)
+			if (starts(text, i, "fpkg"))
+				return true;
+		return dot_pkg(text, true);
+	}
+	case Quick::Pkg: return dot_pkg(text, false);
+	case Quick::Ppsa: return platform(text, "", "ppsa", true);
+	}
+	return false;
+}
+
+bool quick_matches(std::string_view text, const QuickSet &on) {
+	if (on.has(Quick::Ps4) || on.has(Quick::Ps5)) {
+		const bool either = (on.has(Quick::Ps4) && quick_pattern(Quick::Ps4, text)) || (on.has(Quick::Ps5) && quick_pattern(Quick::Ps5, text));
+		if (!either)
+			return false;
+	}
+	for (Quick q : {Quick::Fpkg, Quick::Pkg, Quick::Ppsa})
+		if (on.has(q) && !quick_pattern(q, text))
+			return false;
+	return true;
+}
+
+bool matches(const Entry &e, std::string_view query, const QuickSet &on) {
+	return matches(e, query) && (!on.any() || quick_matches(quick_text(e), on));
+}
+
 // ---------- paging ----------
 
 bool SourceList::wants(bool fresh, bool more) const {

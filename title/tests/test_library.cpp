@@ -306,6 +306,88 @@ TEST(search_is_case_insensitive_and_keeps_an_entry_whose_file_matched) {
 	CHECK(matches(demo, "   "));
 }
 
+// ---------- quick filters ----------
+
+namespace {
+struct QuickCase {
+	const char *text;
+	bool ps4, ps5, fpkg, pkg, ppsa;  // which patterns of web/library.js `quick` the text satisfies, worked out by hand
+};
+const QuickCase kQuickCases[] = {
+    {"Game.PS4.FPKG-GRP", true, false, true, false, false},
+    {"Blue.Demo.PS5.PKG", false, true, true, true, false},
+    {"Title CUSA12345 update", true, false, false, false, false},
+    {"PPSA01234-app", false, true, false, false, true},
+    {"Thing.PPSA123456.x", false, true, false, false, false},  // six digits: PS5 (no lookahead there) but not PPSA ((?!\d))
+    {"Game.PS4.PS5.Bundle\nsetup/launch.pkg", true, true, true, true, false},
+    {"SuperPS4Game", false, false, false, false, false},  // PS4 inside a word is not a platform
+    {"Plain.Archive.zip", false, false, false, false, false},
+    {"x.pkgs", false, false, false, false, false},  // .pkg must end the extension
+    {"Game.ffpkg", false, false, true, false, false},
+    {"cusa1234 short id", false, false, false, false, false},
+    {"a_ps5_b", false, true, false, false, false},  // _ is not alphanumeric
+};
+}  // namespace
+
+TEST(each_quick_pattern_is_the_web_regex) {
+	for (const QuickCase &c : kQuickCases) {
+		CHECK_EQ(quick_pattern(Quick::Ps4, c.text), c.ps4);
+		CHECK_EQ(quick_pattern(Quick::Ps5, c.text), c.ps5);
+		CHECK_EQ(quick_pattern(Quick::Fpkg, c.text), c.fpkg);
+		CHECK_EQ(quick_pattern(Quick::Pkg, c.text), c.pkg);
+		CHECK_EQ(quick_pattern(Quick::Ppsa, c.text), c.ppsa);
+	}
+	CHECK(quick_pattern(Quick::Ps4, "GAME.PS4"));  // case-insensitive
+	CHECK(quick_pattern(Quick::Pkg, "a.PKG"));
+}
+
+TEST(quick_filters_combine_by_the_web_rule_in_every_combination) {
+	// all 32 subsets: PS4 and PS5 together mean either, FPKG, PKG and PPSA each narrow what is left
+	for (unsigned mask = 0; mask < 32; mask++) {
+		QuickSet on;
+		for (int i = 0; i < kQuickCount; i++)
+			on.on[i] = (mask >> i) & 1u;
+		CHECK_EQ(on.mask(), mask);
+		for (const QuickCase &c : kQuickCases) {
+			const bool platforms = !(on.has(Quick::Ps4) || on.has(Quick::Ps5)) || (on.has(Quick::Ps4) && c.ps4) || (on.has(Quick::Ps5) && c.ps5);
+			const bool expected = platforms && (!on.has(Quick::Fpkg) || c.fpkg) && (!on.has(Quick::Pkg) || c.pkg) && (!on.has(Quick::Ppsa) || c.ppsa);
+			if (quick_matches(c.text, on) != expected)
+				std::printf("  mask %u text %s expected %d\n", mask, c.text, expected);
+			CHECK_EQ(quick_matches(c.text, on), expected);
+		}
+	}
+	// the ones that tell the rule apart, spelled out
+	QuickSet both;
+	both.toggle(Quick::Ps4);
+	both.toggle(Quick::Ps5);
+	CHECK(quick_matches("Game.PS4.FPKG-GRP", both));   // either one
+	CHECK(quick_matches("Blue.Demo.PS5.PKG", both));
+	CHECK(!quick_matches("Plain.Archive.zip", both));
+	QuickSet ps5_pkg;
+	ps5_pkg.toggle(Quick::Ps5);
+	ps5_pkg.toggle(Quick::Pkg);
+	CHECK(quick_matches("Blue.Demo.PS5.PKG", ps5_pkg));
+	CHECK(!quick_matches("PPSA01234-app", ps5_pkg));  // PS5 but not a .pkg
+	CHECK(!quick_matches("Game.PS4.FPKG-GRP", ps5_pkg));
+	QuickSet none;
+	CHECK(quick_matches("anything", none));
+}
+
+TEST(quick_filters_read_the_files_and_combine_with_the_search) {
+	std::vector<Entry> v = parse_rows(Source::Torrents, load("torbox-torrents.json"));
+	const Entry &starfall = *by_id(v, "1001");  // a PS4 release with patch.pkg inside
+	QuickSet pkg;
+	pkg.toggle(Quick::Pkg);
+	CHECK(lower(quick_text(starfall)).find("patch.pkg") != std::string::npos);
+	CHECK(matches(starfall, "", pkg));  // .pkg only in a file name
+	CHECK(matches(starfall, "starfall", pkg));
+	CHECK(!matches(starfall, "nothing like it", pkg));  // the search still applies
+	QuickSet ps5;
+	ps5.toggle(Quick::Ps5);
+	CHECK(!matches(starfall, "starfall", ps5));  // and so do the filters
+	CHECK(matches(starfall, "starfall", QuickSet{}));
+}
+
 // ---------- paging ----------
 
 namespace {

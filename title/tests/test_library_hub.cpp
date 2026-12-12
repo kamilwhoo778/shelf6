@@ -121,6 +121,28 @@ TEST(a_search_keeps_the_entry_whose_file_matched) {
 	CHECK_EQ(none.status, std::string("Nothing matches."));
 }
 
+TEST(quick_filters_narrow_the_listing_and_the_status_counts_both) {
+	Rig rig;
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle();
+	const size_t all = rig.hub.listing(Provider::TorBox, false, "", Sort::NameAsc).rows.size();
+	QuickSet ps5;
+	ps5.toggle(Quick::Ps5);
+	const LibraryHub::Listing &l = rig.hub.listing(Provider::TorBox, false, "", Sort::NameAsc, ps5);
+	CHECK(!l.rows.empty() && l.rows.size() < all);
+	for (const Entry *e : l.rows)
+		CHECK(lib::quick_matches(lib::quick_text(*e), ps5));
+	CHECK_EQ(l.status, std::to_string(l.rows.size()) + " of " + std::to_string(all) + " entries");
+	// with PKG as well, never more; the search narrows it again
+	QuickSet both = ps5;
+	both.toggle(Quick::Pkg);
+	const size_t narrower = rig.hub.listing(Provider::TorBox, false, "", Sort::NameAsc, both).rows.size();
+	CHECK(narrower <= l.rows.size());
+	CHECK(rig.hub.listing(Provider::TorBox, false, "zzzz", Sort::NameAsc, ps5).rows.empty());
+	// no filter: the plain count again
+	CHECK_EQ(rig.hub.listing(Provider::TorBox, false, "", Sort::NameAsc).status, std::to_string(all) + " entries");
+}
+
 TEST(all_providers_searches_every_signed_in_provider) {
 	Rig rig;
 	rig.hub.ensure(Provider::TorBox);

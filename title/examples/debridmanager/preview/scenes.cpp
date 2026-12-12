@@ -184,7 +184,8 @@ SceneSetup library_partial(const SceneEnv &env) {
 	DM_SCENE("library-partial", "One source failed: the cards that did load and a banner", "", library_partial) \
 	DM_SCENE("library-confirm", "Download all asks first: files, size, destination folder and free space", "cross,down,down,right,cross,cross", library_torbox) \
 	DM_SCENE("library-install", "Stream Install of a pkg file asks first, with what the install does", "cross,down,down,right,cross,down,triangle", library_torbox) \
-	DM_SCENE("library-sort", "The Sort menu (square): six orders, the current one marked", "cross,square,down", library_torbox)
+	DM_SCENE("library-sort", "The Sort menu (square): six orders, the current one marked", "cross,square,down", library_torbox) \
+	DM_SCENE("library-filters", "The quick filters PS5 and PKG on: the list narrows, the count reads N of M entries", "cross,up,right,cross,right,right,cross", library_torbox)
 
 const std::vector<Scene> registry = {
 #define DM_SCENE(name, description, input, factory) { name, description, input, factory },

@@ -42,6 +42,7 @@ namespace {
 
 constexpr float kCardW = 648.0f, kCardH = 148.0f, kGapX = 24.0f, kGapY = 20.0f;
 constexpr float kHeaderH = 88.0f;
+constexpr float kFadeH = 48.0f;   // the grid dissolves over this much at its top and bottom edge
 constexpr float kBannerH = 44.0f;
 constexpr float kPanelW = 780.0f;
 constexpr float kRowH = 72.0f, kRowGap = 8.0f;
@@ -143,6 +144,27 @@ std::vector<std::string> wrap_name(const hui::ui::FontRef &font, const std::stri
 	return lines;
 }
 
+// The keyboard's keys: the raised graphite surface with a one pixel line and the text colour; amber stays with
+// the focused key and Done (the kit takes a key's look from the theme's secondary and outline colours)
+hui::ui::Theme keyboard_theme(const hui::ui::Theme &base) {
+	const Tokens &k = tokens();
+	hui::ui::Theme t = base;
+	t.style = hui::ui::SurfaceStyle::flat;
+	t.secondary = k.raised;
+	t.on_secondary = k.text;
+	t.outline = k.line;
+	t.border = 1.0f;
+	t.button_border = 1.0f;
+	return t;
+}
+
+// A floating panel on the overlay list: frosted glass, then graphite over it so what lies behind (the cards' icons,
+// blurred) does not show through as blobs
+void glass_panel(DrawList &list, Painter &paint, const hui::ui::Theme &theme, const Rect &r, float cover = 0.94f) {
+	paint.panel(r);
+	list.rounded_rect(r, theme.radius_card, tokens().card.with_alpha(cover));
+}
+
 enum class Glyph { Folder, File, Package };
 
 void draw_glyph(DrawList &l, Glyph g, float cx, float cy, Color c) {
@@ -235,7 +257,7 @@ public:
 		files_skeleton_.style.rows = 4;
 		files_skeleton_.style.row_height = kRowH;
 		files_skeleton_.style.row_gap = kRowGap;
-		keys_.style.theme = context_.glass_theme;
+		keys_.style.theme = keyboard_theme(context_.theme);
 		keys_.style.bindings = hui::ui::KeyboardBindings::standard();
 		keys_.style.panel = false;
 		keys_.style.exits.up = true;
@@ -298,7 +320,7 @@ private:
 	using Listing = LibraryHub::Listing;
 
 	LibraryHub &hub() const { return shared_->hub; }
-	const Listing &listing() const { return hub().listing(provider_, shared_->all, shared_->query, shared_->sort); }
+	const Listing &listing() const { return hub().listing(provider_, shared_->all, shared_->query, shared_->sort, shared_->quick); }
 
 	// ---- state ----
 	Mode mode(const Listing &l) const {
@@ -321,16 +343,18 @@ private:
 		case Mode::Empty:
 			if (l.more)
 				return Primary::LoadMore;
-			return shared_->query.empty() ? Primary::Refresh : Primary::ClearSearch;
+			return filtering() ? Primary::ClearSearch : Primary::Refresh;
 		default: return Primary::None;
 		}
 	}
-	static const char *primary_label(Primary p) {
+	bool bar_usable(Mode m) const { return m == Mode::Grid || m == Mode::Empty; }
+	bool filtering() const { return !shared_->query.empty() || shared_->quick.any(); }
+	const char *primary_label(Primary p) const {
 		switch (p) {
 		case Primary::SignIn: return "Open Accounts";
 		case Primary::Retry: return "Try again";
 		case Primary::LoadMore: return "Load more";
-		case Primary::ClearSearch: return "Clear search";
+		case Primary::ClearSearch: return shared_->query.empty() ? "Clear filters" : shared_->quick.any() ? "Clear search and filters" : "Clear search";
 		case Primary::Refresh: return "Refresh";
 		default: return "";
 		}
@@ -343,6 +367,7 @@ private:
 		case Primary::LoadMore: hub().load_more(provider_); break;
 		case Primary::ClearSearch:
 			shared_->query.clear();
+			shared_->quick = lib::QuickSet{};
 			reset_focus();
 			break;
 		case Primary::None: return;
@@ -536,6 +561,7 @@ private:
 	void draw_skeletons(const SectionDraw &d, float top) const;
 	void draw_state_card(const SectionDraw &d, const Listing &l, Mode m) const;
 	void draw_pill(const SectionDraw &d, Button glyph, const std::string &text, float right, float cy, float *left) const;
+	float draw_quick_chips(const SectionDraw &d, float right, float cy) const;
 	void draw_details(const SectionDraw &d) const;
 	void draw_confirm(const SectionDraw &d) const;
 	void draw_sort(const SectionDraw &d) const;
@@ -562,6 +588,9 @@ private:
 	std::string focus_key_, last_focus_;
 	FocusDepth depth_;
 	hui::ui::Scroller scroll_;
+	int bar_ = -1;       // the focused quick filter chip, or -1 when the pad is on the grid
+	int bar_last_ = 0;   // where the pad comes back to the chips
+	FocusDepth bar_depth_;
 	float focus_age_ = 0.0f;
 	Rect focus_rect_;
 	std::vector<Hint> hints_;
@@ -690,8 +719,14 @@ void LibrarySection::update(const SectionFrame &f) {
 
 	if (depth_.count() != cells_)
 		depth_.resize(cells_);
-	depth_.focus(f.focused && mode_ == Mode::Grid ? cell_ : -1);
+	depth_.focus(f.focused && mode_ == Mode::Grid && bar_ < 0 ? cell_ : -1);
 	depth_.update(dt, reduced);
+	if (!bar_usable(mode_))
+		bar_ = -1;
+	if (bar_depth_.count() != lib::kQuickCount)
+		bar_depth_.resize(lib::kQuickCount);
+	bar_depth_.focus(f.focused && bar_ >= 0 && !details_open_ && !confirm_open_ && !sort_open_ && !search_open_ ? bar_ : -1);
+	bar_depth_.update(dt, reduced);
 
 	const float top = grid_top(l, mode_);
 	const float view = kArea.y + kArea.h - top;
@@ -699,7 +734,7 @@ void LibrarySection::update(const SectionFrame &f) {
 	const float content = rows > 0 ? static_cast<float>(rows) * (kCardH + kGapY) - kGapY : 0.0f;
 	if (cells_ > 0) {
 		const float start = static_cast<float>(cell_ / 2) * (kCardH + kGapY);
-		scroll_.reveal(start, start + kCardH, view, 12.0f, content);
+		scroll_.reveal(start, start + kCardH, view, kFadeH + 8.0f, content);
 	}
 	scroll_.update(dt);
 	if (reduced)
@@ -713,7 +748,7 @@ void LibrarySection::update(const SectionFrame &f) {
 
 	// where the amber light goes
 	focus_rect_ = {};
-	if (cells_ > 0 && f.focused) {
+	if (cells_ > 0 && f.focused && bar_ < 0) {
 		const Rect c = cell_rect(top, cell_, scroll_.offset());
 		focus_rect_ = {c.cx(), std::clamp(c.cy(), kArea.y, kArea.y + kArea.h), 0.0f, 0.0f};
 	}
@@ -790,7 +825,9 @@ void LibrarySection::build_hints(Mode m, const Listing &l) {
 		hints_.push_back({Button::cross, primary_ == Primary::SignIn ? "Sign in" : primary_ == Primary::Retry ? "Try again" : "Select"});
 	if (m == Mode::SignedOut || (m == Mode::Loading && !signed_in_))
 		return;
-	if (m == Mode::Grid)
+	if (bar_ >= 0)
+		hints_.push_back({Button::cross, shared_->quick.has(static_cast<lib::Quick>(bar_)) ? "Turn off" : "Turn on"});
+	else if (m == Mode::Grid)
 		hints_.push_back({Button::cross, static_cast<size_t>(cell_) >= l.rows.size() ? "Load more"
 		                                  : lib::capabilities(*l.rows[static_cast<size_t>(cell_)]).multiple ? "View files" : "Details"});
 	hints_.push_back({Button::square, "Sort"});
@@ -804,7 +841,33 @@ void LibrarySection::input_grid(const SectionFrame &f, const Listing &l, Mode m)
 	const hui::InputFrame &pad = f.pad;
 	using hui::Action;
 	using hui::Direction;
-	if (m == Mode::Grid) {
+	if (bar_ >= 0 && bar_usable(m)) {
+		// the quick filter chips
+		const int before = bar_;
+		switch (pad.nav) {
+		case Direction::left:
+			if (bar_ == 0)
+				want_rail_ = true;
+			else
+				bar_--;
+			break;
+		case Direction::right:
+			if (bar_ + 1 < lib::kQuickCount)
+				bar_++;
+			break;
+		case Direction::down: bar_ = -1; break;
+		default: break;
+		}
+		if (bar_ != before)
+			f.feedback.play(Cue::focus);
+		if (bar_ >= 0)
+			bar_last_ = bar_;
+		if (bar_ >= 0 && pad.is_pressed(Action::confirm)) {
+			shared_->quick.toggle(static_cast<lib::Quick>(bar_));
+			reset_focus();
+			f.feedback.play(Cue::select);
+		}
+	} else if (m == Mode::Grid) {
 		int next = cell_;
 		switch (pad.nav) {
 		case Direction::left:
@@ -824,8 +887,12 @@ void LibrarySection::input_grid(const SectionFrame &f, const Listing &l, Mode m)
 				next = cells_ - 1;
 			break;
 		case Direction::up:
-			if (cell_ >= 2)
+			if (cell_ >= 2) {
 				next = cell_ - 2;
+			} else {
+				bar_ = bar_last_;
+				f.feedback.play(Cue::focus);
+			}
 			break;
 		default: break;
 		}
@@ -845,6 +912,10 @@ void LibrarySection::input_grid(const SectionFrame &f, const Listing &l, Mode m)
 	} else {
 		if (pad.nav == Direction::left)
 			want_rail_ = true;
+		if (pad.nav == Direction::up && bar_usable(m)) {
+			bar_ = bar_last_;
+			f.feedback.play(Cue::focus);
+		}
 		if (pad.is_pressed(Action::confirm))
 			run_primary(primary_, f.feedback);
 	}
@@ -1074,14 +1145,49 @@ void LibrarySection::draw_header(const SectionDraw &d, const Listing &l, Mode m)
 	search = fitted(context_.fonts.semibold, search, 24.0f, 300.0f);
 	float left2 = left;
 	draw_pill(d, Button::triangle, search, left - 14.0f, kArea.y + 30.0f, &left2);
-	// the status line, as wide as the pills leave room; "All providers" leads it when the scope is wider than this provider
+	left2 = draw_quick_chips(d, left2 - 14.0f, kArea.y + 30.0f);
+	// the status line, as wide as the pills and chips leave room; "All providers" leads it when the scope is wider than
+	// this provider and there is room for both
 	const float width = left2 - kArea.x - 24.0f;
 	float x = kArea.x;
-	if (shared_->all) {
+	if (shared_->all && width > 480.0f) {
 		x += hui::ui::text(d.list, context_.fonts.display, "All providers", x, kArea.y + 42.0f, 32.0f, k.text) + 22.0f;
 	}
 	if (m != Mode::Error)  // the error card says it
 		hui::ui::text(d.list, context_.fonts.regular, fitted(context_.fonts.regular, l.status, 28.0f, width - (x - kArea.x)), x, kArea.y + 41.0f, 28.0f, k.muted);
+}
+
+// The PS4 / PS5 / FPKG / PKG / PPSA toggles, right-aligned to `right`; returns the left edge. Amber when on, graphite when off.
+float LibrarySection::draw_quick_chips(const SectionDraw &d, float right, float cy) const {
+	const Tokens &k = tokens();
+	const hui::ui::FontRef &font = context_.fonts.semibold;
+	const float size = 22.0f, h = 44.0f, pad = 18.0f, gap = 8.0f;
+	Rect r[lib::kQuickCount];
+	float x = right;
+	for (int i = lib::kQuickCount - 1; i >= 0; i--) {
+		const float w = font.measure(lib::quick_label(static_cast<lib::Quick>(i)), size) + 2.0f * pad;
+		x -= w;
+		r[i] = {x, cy - h / 2.0f, w, h};
+		x -= gap;
+	}
+	Painter paint(d.list, context_.fonts, context_.theme);
+	// the focused chip last, so its lift is not cut by a neighbour
+	for (int pass = 0; pass < 2; pass++) {
+		for (int i = 0; i < lib::kQuickCount; i++) {
+			if ((i == bar_depth_.focused()) != (pass == 1))
+				continue;
+			const bool on = shared_->quick.has(static_cast<lib::Quick>(i));
+			DepthScope scope(d.list, r[i], bar_depth_, i);
+			if (on)
+				d.list.rounded_rect(r[i], h / 2.0f, scope.tint(k.accent));
+			else
+				d.list.bordered_rect(r[i], h / 2.0f, scope.tint(k.raised.with_alpha(0.9f)), 1.5f, scope.tint(k.line));
+			const float amount = bar_depth_.focused() == i ? std::clamp((bar_depth_.scale(i) - kNeighbourScale) / (kFocusScale - kNeighbourScale), 0.0f, 1.0f) : 0.0f;
+			paint.focus_ring(r[i], h / 2.0f, amount);
+			hui::ui::text(d.list, font, lib::quick_label(static_cast<lib::Quick>(i)), r[i].cx(), baseline(cy, size), size, scope.tint(on ? k.accent_text : k.text), Align::center);
+		}
+	}
+	return x + gap;
 }
 
 void LibrarySection::draw_banners(const SectionDraw &d, const Listing &l, float top) const {
@@ -1172,24 +1278,52 @@ void LibrarySection::draw_more_card(const SectionDraw &d, const Listing &l, int 
 
 void LibrarySection::draw_grid(const SectionDraw &d, const Listing &l, float top) const {
 	const float bottom = kArea.y + kArea.h;
-	d.list.push_clip({kArea.x - 24.0f, top - 12.0f, kArea.w + 48.0f, bottom - top + 12.0f + 6.0f});
 	const float scroll = scroll_.offset();
-	// the focused card is drawn last so its lift is not cut by a neighbour
+	const float x0 = kArea.x - 24.0f, w = kArea.w + 48.0f;
 	const int focused = depth_.focused();
-	for (int pass = 0; pass < 2; pass++) {
-		for (int i = 0; i < cells_; i++) {
-			if ((i == focused) != (pass == 1))
-				continue;
-			const Rect c = cell_rect(top, i, scroll);
-			if (c.y + c.h < top - 40.0f || c.y > bottom + 40.0f)
-				continue;
-			if (static_cast<size_t>(i) < l.rows.size())
-				draw_card(d, *l.rows[static_cast<size_t>(i)], i, c);
-			else
-				draw_more_card(d, l, i, c);
+
+	// the cards that touch the clip, the focused one last so its lift is not cut by a neighbour
+	auto draw_cards = [&](float y0, float y1, float alpha) {
+		d.list.push_clip({x0, y0, w, y1 - y0});
+		if (alpha < 1.0f)
+			d.list.push_opacity(alpha);
+		for (int pass = 0; pass < 2; pass++) {
+			for (int i = 0; i < cells_; i++) {
+				if ((i == focused) != (pass == 1))
+					continue;
+				const Rect c = cell_rect(top, i, scroll);
+				if (c.y + c.h < y0 - 24.0f || c.y > y1 + 24.0f)
+					continue;
+				if (static_cast<size_t>(i) < l.rows.size())
+					draw_card(d, *l.rows[static_cast<size_t>(i)], i, c);
+				else
+					draw_more_card(d, l, i, c);
+			}
 		}
+		if (alpha < 1.0f)
+			d.list.pop_opacity();
+		d.list.pop_clip();
+	};
+
+	// a row cut by the edge of the area dissolves over kFadeH instead of ending in a hard line: the cut edge is drawn in
+	// thin bands, each a little more transparent than the one inside it
+	const int rows = (cells_ + 1) / 2;
+	const float content_bottom = top + static_cast<float>(rows) * (kCardH + kGapY) - kGapY - scroll;
+	const bool fade_top = scroll > 0.5f;
+	const bool fade_bottom = content_bottom > bottom + 0.5f;
+	const float solid_top = fade_top ? top + kFadeH : top - 12.0f;
+	const float solid_bottom = fade_bottom ? bottom - kFadeH : bottom + 6.0f;
+	draw_cards(solid_top, solid_bottom, 1.0f);
+	constexpr int kBands = 12;
+	constexpr float kBand = kFadeH / static_cast<float>(kBands);
+	for (int i = 0; i < kBands; i++) {
+		const float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(kBands);   // 0 at the solid side, 1 at the edge
+		const float alpha = 1.0f - t * t * (3.0f - 2.0f * t);
+		if (fade_top)
+			draw_cards(top + kFadeH - static_cast<float>(i + 1) * kBand, top + kFadeH - static_cast<float>(i) * kBand, alpha);
+		if (fade_bottom)
+			draw_cards(bottom - kFadeH + static_cast<float>(i) * kBand, bottom - kFadeH + static_cast<float>(i + 1) * kBand, alpha);
 	}
-	d.list.pop_clip();
 }
 
 void LibrarySection::draw_skeletons(const SectionDraw &d, float top) const {
@@ -1219,9 +1353,13 @@ void LibrarySection::draw_state_card(const SectionDraw &d, const Listing &l, Mod
 	} else if (m == Mode::Error) {
 		headline = std::string("Could not load ") + (shared_->all ? "your libraries" : provider);
 		body = l.failures.empty() ? std::string("Something went wrong.") : l.failures.front().message;
-	} else if (!shared_->query.empty()) {
+	} else if (filtering()) {
 		headline = "No matches";
-		body = std::string("Nothing in ") + (shared_->all ? "your libraries" : provider) + " matches \"" + shared_->query + "\".";
+		const std::string where = std::string("Nothing in ") + (shared_->all ? "your libraries" : provider);
+		if (shared_->query.empty())
+			body = where + " matches the filters that are on.";
+		else
+			body = where + " matches \"" + shared_->query + "\"" + (shared_->quick.any() ? " with the filters on." : ".");
 		if (l.partial)
 			body += " More may turn up once everything has loaded.";
 	} else {
@@ -1290,7 +1428,7 @@ void LibrarySection::draw_details(const SectionDraw &d) const {
 	list.push_opacity(a);
 	list.push_transform(1.0f, 0.0f, 0.0f, (1.0f - a) * (kPanelW + 80.0f), 0.0f);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
-	paint.panel(g.panel);
+	glass_panel(list, paint, context_.glass_theme, g.panel);
 
 	float y = g.panel.y + 28.0f + 32.0f;
 	for (const std::string &line : g.title) {
@@ -1382,7 +1520,7 @@ void LibrarySection::draw_confirm(const SectionDraw &d) const {
 	list.push_opacity(a);
 	list.push_transform(1.0f, r.cx(), r.cy(), 0.0f, (1.0f - a) * 24.0f);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
-	paint.panel(r);
+	glass_panel(list, paint, context_.glass_theme, r);
 	const float x = r.x + 40.0f;
 	hui::ui::text(list, context_.fonts.display, heading, x, r.y + 70.0f, 36.0f, k.text);
 	float y = r.y + 122.0f;
@@ -1429,7 +1567,7 @@ void LibrarySection::draw_sort(const SectionDraw &d) const {
 	list.push_opacity(a);
 	list.push_transform(1.0f, 0.0f, 0.0f, 0.0f, (1.0f - a) * -20.0f);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
-	paint.panel(r);
+	glass_panel(list, paint, context_.glass_theme, r);
 	const Rect p = sort_pill_.value();
 	list.shadow({p.x, p.y + 4.0f, p.w, p.h}, 16.0f, 16.0f, k.accent.with_alpha(0.25f));
 	list.rounded_rect(p, 16.0f, k.accent);
@@ -1457,7 +1595,7 @@ void LibrarySection::draw_search(const SectionDraw &d) const {
 	list.push_opacity(a);
 	list.push_transform(1.0f, 0.0f, 0.0f, 0.0f, (1.0f - a) * (h + 40.0f));
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
-	paint.panel(P);
+	glass_panel(list, paint, context_.glass_theme, P, 1.0f);   // solid: the blurred icons behind would show as blobs
 
 	// the field, with the scope beside it
 	const Rect field{P.x + 28.0f, P.y + 24.0f, 700.0f, 60.0f};

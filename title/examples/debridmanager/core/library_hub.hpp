@@ -66,7 +66,7 @@ public:
 	};
 	// The entries of `current`, or of every signed-in provider when `all`, matching `query`, in `sort` order.
 	// The pointers stay valid until the next update().
-	const Listing &listing(lib::Provider current, bool all, const std::string &query, lib::Sort sort) const;
+	const Listing &listing(lib::Provider current, bool all, const std::string &query, lib::Sort sort, const lib::QuickSet &quick = {}) const;
 	const lib::Entry *find(const std::string &key) const;
 
 	// ---- details ----
@@ -142,6 +142,7 @@ private:
 		bool all = false;
 		std::string query;
 		lib::Sort sort = lib::Sort::DateDesc;
+		unsigned quick = 0;
 		Listing listing;
 	};
 	mutable Cache cache_;

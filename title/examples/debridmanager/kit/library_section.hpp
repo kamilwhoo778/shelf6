@@ -29,6 +29,7 @@ namespace dm::ui {
 struct LibraryShared {
 	LibraryHub hub;
 	lib::Sort sort = lib::Sort::DateDesc;
+	lib::QuickSet quick;  // the PS4 / PS5 / FPKG / PKG / PPSA filters that are on
 	std::string query;
 	bool all = false;  // the search scope: All providers (the default is the provider being shown)
 
