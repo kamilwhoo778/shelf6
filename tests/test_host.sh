@@ -680,13 +680,17 @@ start_app
 check "title update: after a crash the previous title is put back" bash -c "[[ -f $brew/PPSA97630/marker.txt && \$(cat $brew/PPSA97630/marker.txt) == marker-02.000.000 && ! -e $brew/.PPSA97630.previous ]]"
 check "title update: ... and the leftovers are removed" nothing_left_over
 check "title update: ... and it says so" grep -q "the previous title was put back" "$work/app.log"
-# The live folder is there but is not a title (the swap died half way): the previous one goes back.
+# The live folder is there but does not look like a title (an FTP copy in progress, say): it is never touched, and
+# neither is the previous one.
 kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
 make_live 02.000.000
 mv "$brew/PPSA97630" "$brew/.PPSA97630.previous"
-mkdir -p "$brew/PPSA97630"; echo half > "$brew/PPSA97630/partial.txt"
+mkdir -p "$brew/PPSA97630"; echo mine > "$brew/PPSA97630/partial.txt"
 start_app
-check "title update: a live folder that is not a title gives way to the previous one" bash -c "[[ -f $brew/PPSA97630/marker.txt && ! -e $brew/PPSA97630/partial.txt && ! -e $brew/.PPSA97630.previous ]]"
+check "title update: a live folder that is not a title is left alone at start" bash -c "[[ \$(cat $brew/PPSA97630/partial.txt) == mine && ! -e $brew/PPSA97630/marker.txt ]]"
+check "title update: ... and so is the previous one" bash -c "[[ -f $brew/.PPSA97630.previous/marker.txt ]]"
+check "title update: ... and the log says why" grep -q "does not look like a complete title" "$work/app.log"
+check "title update: ... and no staged folder was made from it" bash -c "[[ ! -e $brew/.PPSA97630.staged ]]"
 # Both are fine: nothing is touched.
 kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
 make_live 02.001.000

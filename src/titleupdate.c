@@ -596,22 +596,22 @@ static int swap_in(const char *expected, char *err, size_t elen) {
                           "It is in the folder ." APP_TITLE_ID ".previous; use FTP to rename it back to " APP_TITLE_ID ".", why);
 }
 
-// After a crash or a failed update: if the live folder is missing (or not a title) and the previous one is, rename it
-// back. Called with the folders locked. Returns 1 when something was restored.
+// After a crash during a swap: the live folder is missing and the previous one is a title, so rename it back. A crash
+// can only leave live missing (staged -> live is one rename of a folder that was verified before). A live folder that
+// is there is never moved or removed from here, even if it does not look like a title: it may be the user's own
+// files (an FTP copy in progress). Called with the folders locked. Returns 1 when something was restored.
 static int recover_previous(void) {
     char why[200];
-    int live_ok = exists(g_live) && check_title_dir(g_live, NULL, 0, why, sizeof why) == 0;
-    if (live_ok || !exists(g_previous) || check_title_dir(g_previous, NULL, 0, why, sizeof why)) return 0;
-    if (exists(g_live)) { // there, but not a title: out of the way first (to the staged name, which is only scratch)
-        remove_tree(g_staged);
-        if (rename(g_live, g_staged)) return 0;
+    if (exists(g_live) || !exists(g_previous)) return 0;
+    if (check_title_dir(g_previous, NULL, 0, why, sizeof why)) {
+        plat_log("title update: no title in %s and the previous folder is not usable either (%s); left as it is", g_live, why);
+        return 0;
     }
     if (rename(g_previous, g_live)) {
         plat_log("title update: could not put the previous title back: %s", strerror(errno));
         return 0;
     }
     plat_log("title update: the previous title was put back (an update was interrupted)");
-    remove_tree(g_staged);
     return 1;
 }
 
@@ -619,6 +619,11 @@ void titleupdate_init(void) {
     paths();
     pthread_mutex_lock(&g_fs_lock);
     recover_previous();
+    if (exists(g_live) && exists(g_previous)) {
+        char why[200];
+        if (check_title_dir(g_live, NULL, 0, why, sizeof why))
+            plat_log("title update: %s does not look like a complete title (%s); it and %s are left as they are", g_live, why, g_previous);
+    }
     if (exists(g_staged)) remove_tree(g_staged);
     if (exists(g_work)) remove_tree(g_work);
     pthread_mutex_unlock(&g_fs_lock);
