@@ -242,21 +242,24 @@ const Model &model() {
 void pose_strand(const Model &m, int index, const Pose &pose, Vertex *out) {
 	const Mesh &flat = m.strands[static_cast<size_t>(index)];
 	const float spread = pose.spread;
-	constexpr float kTwist = 1.9f; // radians a strand turns per unit of length before it merges
+	constexpr float kTwist = 1.9f;  // radians a strand turns per unit of length before it merges
+	constexpr float kHalfPi = 1.57079633f;
 	for (size_t i = 0; i < flat.vertices.size(); i++) {
 		Vertex v = flat.vertices[i];
 		if (spread > 0.0f) {
 			const float cx = flat.centre_x[i], cy = flat.centre_y[i];
-			const float mix = smooth(m.merge_start_x, m.merge_end_x, cx); // 0 apart, 1 merged
-			const float free_part = 1.0f - mix;
-			const float centre_y = cy + (pose.radius - cy) * spread * free_part;
-			const float alpha = pose.angle[index] * spread * free_part + kTwist * (m.merge_start_x - cx) * spread * free_part;
+			const float apart = 1.0f - smooth(m.merge_start_x, m.merge_end_x, cx); // 1 while the strands are apart
+			const float w = spread * apart;                                       // how far this ring has left the emblem
+			// the ring's centre swings out to the orbit's radius and round the bar's axis; the ribbon turns with it,
+			// its wide face along the circle, so the three strands wrap the axis like a braid
+			const float r = cy * (1.0f - w) + pose.radius * w;
+			const float alpha = pose.angle[index] * w + kTwist * (m.merge_start_x - cx) * w;
+			const float beta = alpha + kHalfPi * w;
 			const float dy = v.py - cy, dz = v.pz;
-			const float y = centre_y + dy, z = dz;
-			const float ca = std::cos(alpha), sa = std::sin(alpha);
-			v.py = y * ca - z * sa;
-			v.pz = y * sa + z * ca;
-			const float ny = v.ny * ca - v.nz * sa, nz = v.ny * sa + v.nz * ca;
+			const float cb = std::cos(beta), sb = std::sin(beta);
+			v.py = r * std::cos(alpha) + dy * cb - dz * sb;
+			v.pz = r * std::sin(alpha) + dy * sb + dz * cb;
+			const float ny = v.ny * cb - v.nz * sb, nz = v.ny * sb + v.nz * cb;
 			v.ny = ny;
 			v.nz = nz;
 		}
