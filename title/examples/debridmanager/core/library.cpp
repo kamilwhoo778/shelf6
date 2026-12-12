@@ -842,24 +842,20 @@ bool SourceList::finish(uint32_t v, const Reply &reply) {
 	restart_ = false;
 	std::vector<Entry> rows = parse_rows(source, reply.json);
 	const size_t raw = rows.size();
-	std::vector<Entry> combined = more_ ? std::move(items) : std::vector<Entry>();
-	const size_t previous = combined.size();
+	if (!more_) {
+		items.clear();
+		index_.clear();
+	}
+	const size_t previous = items.size();
 	// web: [...new Map(combined.map(x => [x._key, x])).values()]: the first place of a key, its last value
-	std::vector<Entry> merged;
-	std::unordered_map<std::string, size_t> at;
-	auto add = [&](Entry &&e) {
-		auto it = at.find(e.key);
-		if (it == at.end()) {
-			at.emplace(e.key, merged.size());
-			merged.push_back(std::move(e));
+	for (Entry &e : rows) {
+		auto it = index_.find(e.key);
+		if (it == index_.end()) {
+			index_.emplace(e.key, items.size());
+			items.push_back(std::move(e));
 		} else
-			merged[it->second] = std::move(e);
-	};
-	for (Entry &e : combined)
-		add(std::move(e));
-	for (Entry &e : rows)
-		add(std::move(e));
-	items = std::move(merged);
+			items[it->second] = std::move(e);
+	}
 	page = next_page_;
 	pages++;
 	total = reply_total(reply.json);

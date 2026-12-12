@@ -176,6 +176,30 @@ SceneSetup library_loading(const SceneEnv &env) {
 SceneSetup library_error(const SceneEnv &env) {
 	return library(env, SectionId::TorBox, true, [](FixtureService &s) { s.fail("list", "TorBox did not answer (HTTP 502)"); });
 }
+// A Real-Debrid library of 5,000 torrents that arrives a page at a time: the first `shown` are in, the next page never comes. The names are
+// ordinary releases (none says PS4), so a PS4 filter matches nothing yet.
+std::string rd_page(const Request &r, int shown, int total) {
+	std::string out = "{\"ok\":true,\"total\":" + std::to_string(total) + ",\"data\":[";
+	if (r.path.find("page=1") != std::string::npos) {
+		for (int i = 0; i < shown; i++) {
+			if (i)
+				out += ",";
+			const int day = 1 + i % 28;
+			out += "{\"id\":\"RD" + std::to_string(i) + "\",\"filename\":\"Library.Release." + std::to_string(5000 - i) + ".Edition\",\"bytes\":" +
+			       std::to_string(1073741824LL * (2 + i % 40)) + ",\"status\":\"downloaded\",\"added\":\"2026-11-" + (day < 10 ? "0" : "") + std::to_string(day) +
+			       "T10:00:00.000Z\",\"links\":[\"https://real-debrid.com/d/" + std::to_string(i) + "\"]}";
+		}
+	}
+	return out + "]}";
+}
+SceneSetup library_paging(const SceneEnv &env) {
+	return library(env, SectionId::RealDebrid, true, [](FixtureService &s) {
+		s.hold("rd/torrents?limit=1000&page=2");   // the next page is on its way
+		s.generate("rd/torrents", [](const Request &r) { return rd_page(r, 30, 5000); });
+		s.generate("rd/downloads", [](const Request &) { return std::string("{\"ok\":true,\"total\":0,\"data\":[]}"); });
+	});
+}
+
 SceneSetup library_partial(const SceneEnv &env) {
 	return library(env, SectionId::TorBox, true, [](FixtureService &s) { s.fail("list?kind=usenet", "usenet is unavailable right now"); });
 }
@@ -428,6 +452,11 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("library-premiumize", "Premiumize: cloud folders as download groups, View files of the Aurora group", "cross,down,cross", library_premiumize) \
 	DM_SCENE("library-realdebrid", "Real-Debrid: torrents and history in one library", "cross,right", library_realdebrid) \
 	DM_SCENE("library-loading", "A library still loading: skeleton cards", "", library_loading) \
+	DM_SCENE("library-paging", "A library that comes by itself, page after page: the end of the 30 cards loaded so far, and the footer 'Loading your library... 30 so far' (no Load more, nothing to focus after the last card)", "cross,down,down,down,down,down,down,down,down,down,down,down,down,down,down", library_paging) \
+	DM_SCENE("library-paging-top", "The same library at the top: L2 / R2 Page in the hint bar", "cross", library_paging) \
+	DM_SCENE("library-paging-page", "R2 pressed twice: a screenful of rows each time, the cursor keeps its place", "cross,r2,r2", library_paging) \
+	DM_SCENE("library-waiting", "A PS4 filter on while pages are still coming and nothing loaded matches yet: skeletons and 'Still loading your library... 30 so far', no button", "cross,up,cross", library_paging) \
+	DM_SCENE("library-options-menu", "OPTIONS in the library: Go to top and Refresh library above Settings", "cross,options", library_paging) \
 	DM_SCENE("library-error", "Every source failed: the error card with Try again", "cross", library_error) \
 	DM_SCENE("library-partial", "One source failed: the cards that did load and a banner", "", library_partial) \
 	DM_SCENE("library-confirm", "Download all asks first: files, size, destination folder and free space", "cross,down,down,right,cross,cross", library_torbox) \

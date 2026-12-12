@@ -234,11 +234,19 @@ LibraryHub::Files LibraryHub::files_state(const Entry &e) const {
 // ---------- the library ----------
 
 const Entry *LibraryHub::find(const std::string &key) const {
-	for (const lib::SourceList &l : lists_)
-		for (const Entry &e : l.items)
-			if (e.key == key)
-				return &e;
-	return nullptr;
+	// the details panel asks every frame: with thousands of entries that must not be a walk through all of them
+	if (index_revision_ != revision_) {
+		index_.clear();
+		for (size_t s = 0; s < lists_.size(); s++)
+			for (size_t i = 0; i < lists_[s].items.size(); i++)
+				index_.emplace(lists_[s].items[i].key, std::make_pair(s, i));   // the first of a key, as a walk finds it
+		index_revision_ = revision_;
+	}
+	auto it = index_.find(key);
+	if (it == index_.end())
+		return nullptr;
+	const std::vector<Entry> &items = lists_[it->second.first].items;
+	return it->second.second < items.size() && items[it->second.second].key == key ? &items[it->second.second] : nullptr;
 }
 
 const LibraryHub::Listing &LibraryHub::listing(Provider current, bool all, const std::string &query, lib::Sort sort, const lib::QuickSet &quick) const {

@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <unordered_map>
 
 namespace dm::lib {
 
@@ -207,6 +208,7 @@ struct SourceList {
 	uint32_t current_version() const { return version; }
 
 private:
+	std::unordered_map<std::string, size_t> index_;   // key -> place in `items`, kept across pages so a page costs its own rows, not the whole list
 	bool more_ = false;
 	bool restart_ = false;   // the last fresh load failed: what is held is from before it, so the next load starts again
 	int next_page_ = 1;

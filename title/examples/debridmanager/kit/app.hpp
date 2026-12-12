@@ -95,7 +95,11 @@ private:
 		Presence amount;     // 0 closed .. 1 open (core/motion.hpp)
 		hui::ui::SpringRect pill;
 	};
-	enum class MenuItem { Settings, ReduceMotion, Close };
+	// One row of the menu: the current section's own entries come first (its menu_actions(), e.g. the library's "Go to top"), then the shell's
+	struct MenuItem {
+		enum class Kind { Section, Settings, ReduceMotion, Close } kind = Kind::Close;
+		int action = 0;   // Section: the index in the section's menu_actions()
+	};
 
 	// layout
 	static hui::gfx::Rect rail_rect();

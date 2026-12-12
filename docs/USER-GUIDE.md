@@ -15,9 +15,9 @@ Open **TorBox**, **Real-Debrid** or **Premiumize**. Each service has one library
 - **△ Search** opens the on-screen keyboard. The search covers the selected service; switch its scope to **All providers** to search every connected service.
 - **□ Sort** offers title, size or date, in either direction. Unknown values stay last.
 - **PS4, PS5, FPKG, PKG and PPSA** are filter chips above the cards: move to one and press ✕ to turn it on or off. PS4 and PS5 together include either platform; the other chips narrow the set further. PKG matches `.pkg` names and PPSA matches PS5 title IDs. These filters inspect names and included filenames, so they do not prove package type or compatibility.
-- **R2 Refresh** asks the service again.
+- **L2 / R2 Page** move a screenful of cards up or down; hold them to go faster. Holding up or down also speeds up after a moment. **Options → Go to top** jumps back to the first card, and **Options → Refresh library** asks the services again.
 
-Large libraries load in pages. Search and sorting cover the items loaded so far; choose **Load more** where offered and watch for the message that coverage is incomplete. A service that is not signed in shows a card that takes you to **Settings → Accounts**.
+Your whole library loads by itself, page after page, for every connected service: there is nothing to press. A line at the end of the cards says how many items have arrived so far, and search and the filters take in each page as it comes. If a page fails, what has loaded stays, the library says which service stopped, and **Options → Refresh library** goes on from that page. A service that is not signed in shows a card that takes you to **Settings → Accounts**.
 
 ## Download and manage files
 

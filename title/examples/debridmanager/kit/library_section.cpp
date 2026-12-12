@@ -4,13 +4,17 @@
 // Layout (the content area is 1368 x 790 at 456,142):
 //   header      title and status line on the left, the Search and Sort pills on the right
 //   banners     one line for each source that failed (at most two)
-//   grid        two columns of 672 x 148 cards, scrolled by a Scroller; the focused card lifts (FocusDepth)
+//   grid        two columns of 672 x 148 cards, scrolled by a Scroller; the focused card lifts (FocusDepth). The whole cloud comes
+//               by itself, page after page (LibraryHub), so a grid may hold thousands of cards: only the rows on screen and a margin are
+//               laid out and drawn (core/grid_nav.hpp). A footer that does not take the focus says that pages are still coming.
 //   details     a 780 px glass panel from the right edge: title, Download all, the files
 //   confirm     a centred glass dialog naming the files and the destination
 //   sort        a small glass menu under the Sort pill
 //   search      a glass panel along the bottom with the kit's on-screen keyboard
 #include "library_section.hpp"
 
+#include "../core/grid_nav.hpp"
+#include "core/held_step.hpp"
 #include "depth.hpp"
 #include "folder_picker.hpp"
 #include "icons.hpp"
@@ -51,6 +55,8 @@ constexpr float kBannerH = 44.0f;
 constexpr float kPanelW = 780.0f;
 constexpr float kRowH = 72.0f, kRowGap = 8.0f;
 constexpr int kSkeletonCards = 6;
+constexpr float kFooterH = 72.0f;   // the line after the last row while pages are still coming
+const GridMetrics kGridMetrics{2, kCardH, kGapY};
 constexpr float kScreenW = hui::gfx::kVirtualWidth, kScreenH = hui::gfx::kVirtualHeight;
 // App::content_rect(): sections draw into SectionDraw::area, but update() is not handed it
 constexpr Rect kArea{456.0f, 142.0f, 1368.0f, 790.0f};
@@ -184,7 +190,7 @@ Glyph glyph_of(const lib::Entry &e) {
 enum class Mode { Loading, SignedOut, Error, Empty, Grid };
 
 // What the one button of a state card does
-enum class Primary { None, SignIn, Retry, LoadMore, ClearSearch, Refresh };
+enum class Primary { None, SignIn, Retry, ClearSearch, Refresh };
 
 // The text of the signed-out card (the 1.x web UI's provider help texts)
 const char *help_of(lib::Provider p) {
@@ -308,6 +314,22 @@ public:
 	void update(const SectionFrame &f) override;
 	void draw(const SectionDraw &d) const override;
 
+	// The OPTIONS menu: a long library needs a way back to the top, and Refresh (it asks the whole cloud again, so it is not on a
+	// trigger that is pulled by accident)
+	std::vector<std::string> menu_actions() const override {
+		if (!status_known_ || !signed_in_)
+			return {};
+		return {"Go to top", "Refresh library"};
+	}
+	void run_menu_action(int index, hui::ui::Feedback &fb) override {
+		if (index == 0) {
+			go_to_top();
+		} else if (index == 1) {
+			refresh();
+		}
+		(void)fb;
+	}
+
 private:
 	using Listing = LibraryHub::Listing;
 
@@ -322,7 +344,8 @@ private:
 			return Mode::SignedOut;
 		if (!l.rows.empty())
 			return Mode::Grid;
-		if (l.loading && l.loaded == 0)
+		// pages are still coming: nothing here yet is not nothing at all (no button: it fills by itself)
+		if (l.fetching)
 			return Mode::Loading;
 		if (!l.failures.empty() && l.loaded == 0)
 			return Mode::Error;
@@ -332,20 +355,16 @@ private:
 		switch (m) {
 		case Mode::SignedOut: return hub().sign_in_available(provider_) ? Primary::SignIn : Primary::None;
 		case Mode::Error: return Primary::Retry;
-		case Mode::Empty:
-			if (l.more)
-				return Primary::LoadMore;
-			return filtering() ? Primary::ClearSearch : Primary::Refresh;
+		case Mode::Empty: return filtering() ? Primary::ClearSearch : Primary::Refresh;
 		default: return Primary::None;
 		}
 	}
-	bool bar_usable(Mode m) const { return m == Mode::Grid || m == Mode::Empty; }
+	bool bar_usable(Mode m) const { return m == Mode::Grid || m == Mode::Empty || (m == Mode::Loading && signed_in_); }
 	bool filtering() const { return !shared_->query.empty() || shared_->quick.any(); }
 	const char *primary_label(Primary p) const {
 		switch (p) {
 		case Primary::SignIn: return "Open Accounts";
 		case Primary::Retry: return "Try again";
-		case Primary::LoadMore: return "Load more";
 		case Primary::ClearSearch: return shared_->query.empty() ? "Clear filters" : shared_->quick.any() ? "Clear search and filters" : "Clear search";
 		case Primary::Refresh: return "Refresh";
 		default: return "";
@@ -356,7 +375,6 @@ private:
 		case Primary::SignIn: context_.navigation.open_accounts(id_); break;
 		case Primary::Retry:
 		case Primary::Refresh: refresh(); break;
-		case Primary::LoadMore: hub().load_more(provider_); break;
 		case Primary::ClearSearch:
 			shared_->query.clear();
 			shared_->quick = lib::QuickSet{};
@@ -382,6 +400,12 @@ private:
 		focus_key_.clear();
 		scroll_.position.target = 0.0f;
 		grid_reset_ = true;
+	}
+	// OPTIONS > Go to top: the first card, with no long glide up through thousands of rows
+	void go_to_top() {
+		reset_focus();
+		scroll_.position.snap(0.0f);
+		bar_ = -1;
 	}
 	void close_layers() {
 		details_open_ = confirm_open_ = sort_open_ = search_open_ = false;
@@ -412,7 +436,9 @@ private:
 		const int col = i % 2, row = i / 2;
 		return {kArea.x + (kArea.w - 2.0f * kCardW - kGapX) / 2.0f + static_cast<float>(col) * (kCardW + kGapX), top + static_cast<float>(row) * (kCardH + kGapY) - scroll, kCardW, kCardH};
 	}
-	static int cell_count(const Listing &l) { return static_cast<int>(l.rows.size()) + (l.more ? 1 : 0); }
+	static int cell_count(const Listing &l) { return static_cast<int>(l.rows.size()); }
+	// how tall the scrolled content is: the rows, and the footer line while pages are still coming
+	static float content_height(const Listing &l, int cells) { return kGridMetrics.content_height(cells) + (l.fetching && cells > 0 ? kFooterH : 0.0f); }
 	float focus_amount(int i) const {
 		if (depth_.focused() < 0)
 			return 0.0f;
@@ -554,8 +580,8 @@ private:
 	void draw_banners(const SectionDraw &d, const Listing &l, float top) const;
 	void draw_grid(const SectionDraw &d, const Listing &l, float top) const;
 	void draw_card(const SectionDraw &d, const lib::Entry &e, int index, const Rect &c) const;
-	void draw_more_card(const SectionDraw &d, const Listing &l, int index, const Rect &c) const;
-	void draw_skeletons(const SectionDraw &d, float top) const;
+	void draw_footer(const SectionDraw &d, const Listing &l, float y) const;
+	void draw_skeletons(const SectionDraw &d, const Listing &l, float top) const;
 	void draw_state_card(const SectionDraw &d, const Listing &l, Mode m) const;
 	void draw_pill(const SectionDraw &d, Button glyph, const std::string &text, float right, float cy, float *left) const;
 	float draw_quick_chips(const SectionDraw &d, float right, float cy) const;
@@ -590,6 +616,9 @@ private:
 	std::string focus_key_, last_focus_;
 	FocusDepth depth_;
 	hui::ui::Scroller scroll_;
+	hui::HeldStep pages_;     // L2 / R2: a screenful at a time, faster while held
+	HoldRamp ramp_;           // up / down held: more rows a step
+	HoldRamp page_ramp_;      // L2 / R2 held: more screenfuls a step
 	int bar_ = -1;       // the focused quick filter chip, or -1 when the pad is on the grid
 	int bar_last_ = 0;   // where the pad comes back to the chips
 	FocusDepth bar_depth_;
@@ -645,23 +674,22 @@ void LibrarySection::update(const SectionFrame &f) {
 	free_text_ = strip_text(f.snapshot).space;
 	want_rail_ = false;
 
-	if (connected_ && status_known_ && signed_in_) {
-		if (shared_->all) {
-			for (int i = 0; i < lib::kProviderCount; i++)
-				if (hub().signed_in(static_cast<lib::Provider>(i)))
-					hub().ensure(static_cast<lib::Provider>(i));
-		} else {
-			hub().ensure(provider_);
-		}
+	// The whole cloud: every signed-in provider is asked for, page after page, as soon as the library is open (the hub goes on by
+	// itself from there, whatever is on screen). Asking again is free.
+	if (connected_ && status_known_) {
+		for (int i = 0; i < lib::kProviderCount; i++)
+			if (hub().signed_in(static_cast<lib::Provider>(i)))
+				hub().ensure(static_cast<lib::Provider>(i));
 	}
 	const Listing &l = listing();
 	mode_ = mode(l);
 	primary_ = primary_of(mode_, l);
 	cells_ = mode_ == Mode::Grid ? cell_count(l) : 0;
 
-	// the focused card keeps its place when the list changes under it
+	// the focused card keeps its place when the list changes under it (pages arrive, a search narrows it). Thousands of rows: look for it
+	// only when it is no longer where it was
 	if (cells_ > 0) {
-		if (!focus_key_.empty()) {
+		if (!focus_key_.empty() && !(static_cast<size_t>(cell_) < l.rows.size() && l.rows[static_cast<size_t>(cell_)]->key == focus_key_)) {
 			for (size_t i = 0; i < l.rows.size(); i++)
 				if (l.rows[i]->key == focus_key_) {
 					cell_ = static_cast<int>(i);
@@ -734,6 +762,12 @@ void LibrarySection::update(const SectionFrame &f) {
 
 	if (depth_.count() != cells_)
 		depth_.resize(cells_);
+	// only the cards on screen (and two rows each side) are stepped; the thousands behind them rest
+	{
+		const float view_h = kArea.y + kArea.h - grid_top(l, mode_);
+		const GridSpan near = visible_span(cells_, kGridMetrics, scroll_.offset(), view_h, 2.0f * (kCardH + kGapY));
+		depth_.window(near.first, near.last);
+	}
 	depth_.focus(f.focused && mode_ == Mode::Grid && bar_ < 0 ? cell_ : -1);
 	depth_.update(dt, reduced);
 	if (!bar_usable(mode_))
@@ -745,11 +779,12 @@ void LibrarySection::update(const SectionFrame &f) {
 
 	const float top = grid_top(l, mode_);
 	const float view = kArea.y + kArea.h - top;
-	const int rows = (cells_ + 1) / 2;
-	const float content = rows > 0 ? static_cast<float>(rows) * (kCardH + kGapY) - kGapY : 0.0f;
+	const float content = content_height(l, cells_);
 	if (cells_ > 0) {
 		const float start = static_cast<float>(cell_ / 2) * (kCardH + kGapY);
-		scroll_.reveal(start, start + kCardH, view, kFadeH + 8.0f, content);
+		// the last row brings the footer into view with it (it cannot take the focus, so nothing else would scroll to it)
+		const bool last_row = cell_ / 2 == (cells_ - 1) / 2;
+		scroll_.reveal(start, last_row ? content : start + kCardH, view, kFadeH + 8.0f, content);
 	}
 	scroll_.update(dt);
 	if (reduced)
@@ -851,12 +886,13 @@ void LibrarySection::build_hints(Mode m, const Listing &l) {
 		return;
 	if (bar_ >= 0)
 		hints_.push_back({Button::cross, shared_->quick.has(static_cast<lib::Quick>(bar_)) ? "Turn off" : "Turn on"});
-	else if (m == Mode::Grid)
-		hints_.push_back({Button::cross, static_cast<size_t>(cell_) >= l.rows.size() ? "Load more"
-		                                  : lib::capabilities(*l.rows[static_cast<size_t>(cell_)]).multiple ? "View files" : "Details"});
+	else if (m == Mode::Grid && static_cast<size_t>(cell_) < l.rows.size())
+		hints_.push_back({Button::cross, lib::capabilities(*l.rows[static_cast<size_t>(cell_)]).multiple ? "View files" : "Details"});
 	hints_.push_back({Button::square, "Sort"});
 	hints_.push_back({Button::triangle, "Search"});
-	hints_.push_back({Button::r2, "Refresh"});
+	// a grid of more than a screenful: L2 / R2 turn pages (Refresh and Go to top are in the OPTIONS menu)
+	if (m == Mode::Grid && bar_ < 0 && l.rows.size() > 8)
+		hints_.push_back({Button::l2, "Page", Button::r2});
 }
 
 // ---------- the pad ----------
@@ -865,6 +901,9 @@ void LibrarySection::input_grid(const SectionFrame &f, const Listing &l, Mode m)
 	const hui::InputFrame &pad = f.pad;
 	using hui::Action;
 	using hui::Direction;
+	// how long up or down (the D-pad or the left stick) and L2 / R2 have been held: the longer, the further a step goes
+	ramp_.update(pad.is_held(Action::up) || pad.stick_y < -0.6f ? -1 : pad.is_held(Action::down) || pad.stick_y > 0.6f ? 1 : 0, f.dt);
+	page_ramp_.update(pad.is_held(Action::jump_next) ? 1 : pad.is_held(Action::jump_prev) ? -1 : 0, f.dt);
 	if (bar_ >= 0 && bar_usable(m)) {
 		// the quick filter chips
 		const int before = bar_;
@@ -893,6 +932,7 @@ void LibrarySection::input_grid(const SectionFrame &f, const Listing &l, Mode m)
 		}
 	} else if (m == Mode::Grid) {
 		int next = cell_;
+		const int step_rows = ramp_.rows();
 		switch (pad.nav) {
 		case Direction::left:
 			if (cell_ % 2 == 0)
@@ -904,34 +944,39 @@ void LibrarySection::input_grid(const SectionFrame &f, const Listing &l, Mode m)
 			if (cell_ % 2 == 0 && cell_ + 1 < cells_)
 				next = cell_ + 1;
 			break;
-		case Direction::down:
-			if (cell_ + 2 < cells_)
-				next = cell_ + 2;
-			else if (cell_ / 2 < (cells_ - 1) / 2)
-				next = cells_ - 1;
-			break;
+		case Direction::down: next = move_rows(cell_, cells_, kGridMetrics, step_rows, 1); break;
 		case Direction::up:
 			if (cell_ >= 2) {
-				next = cell_ - 2;
-			} else {
+				next = move_rows(cell_, cells_, kGridMetrics, step_rows, -1);
+			} else if (!(pad.nav_repeat && step_rows > 1)) {   // a held up that has reached the top does not go on into the chips
 				bar_ = bar_last_;
 				f.feedback.play(Cue::focus);
 			}
 			break;
 		default: break;
 		}
+		// L2 / R2: a screenful of rows up or down, the cursor keeping its place on the screen; held, the steps come faster, and after
+		// about 0.4 s they are several screenfuls
+		if (const int page = pages_.step(pad, f.dt)) {
+			const float view_h = kArea.y + kArea.h - grid_top(l, m);
+			const int to = move_rows(cell_, cells_, kGridMetrics, rows_per_page(view_h, kGridMetrics) * page_ramp_.rows(), page);
+			if (to != cell_) {
+				// the content moves with the cursor, so it stays where it was on the screen (the scroll then keeps it in view)
+				const float moved = static_cast<float>(to / 2 - cell_ / 2) * kGridMetrics.pitch();
+				const float last = std::max(0.0f, content_height(l, cells_) - view_h);
+				scroll_.position.target = std::clamp(scroll_.position.target + moved, 0.0f, last);
+				cell_ = to;
+				next = to;
+				f.feedback.play(pages_.repeating() ? Cue::focus : Cue::tab);
+			}
+		}
 		if (next != cell_) {
 			cell_ = next;
 			f.feedback.play(Cue::focus);
 		}
-		if (pad.is_pressed(Action::confirm)) {
-			if (static_cast<size_t>(cell_) < l.rows.size()) {
-				open_details(*l.rows[static_cast<size_t>(cell_)]);
-				f.feedback.play(Cue::select);
-			} else {
-				hub().load_more(provider_);
-				f.feedback.play(Cue::select);
-			}
+		if (pad.is_pressed(Action::confirm) && static_cast<size_t>(cell_) < l.rows.size()) {
+			open_details(*l.rows[static_cast<size_t>(cell_)]);
+			f.feedback.play(Cue::select);
 		}
 	} else {
 		if (pad.nav == Direction::left)
@@ -952,9 +997,6 @@ void LibrarySection::input_grid(const SectionFrame &f, const Listing &l, Mode m)
 		f.feedback.play(Cue::modal_open);
 	} else if (pad.is_pressed(Action::north)) {
 		open_search(f.feedback);
-	} else if (pad.is_pressed(Action::jump_next)) {
-		refresh();
-		f.feedback.play(Cue::tab);
 	}
 }
 
@@ -1249,7 +1291,7 @@ void LibrarySection::draw_banners(const SectionDraw &d, const Listing &l, float 
 		const Rect r{kArea.x, y, kArea.w, kBannerH};
 		d.list.bordered_rect(r, 14.0f, k.danger.with_alpha(0.10f), 1.5f, k.danger.with_alpha(0.5f));
 		const std::string text = std::string(lib::provider_title(fail.provider)) + " " + lib::source_name(fail.source) + " could not be loaded: " +
-		                         fail.message + ". R2 tries again.";
+		                         fail.message + ". Menu > Refresh library goes on.";
 		hui::ui::text(d.list, context_.fonts.semibold, fitted(context_.fonts.semibold, text, 24.0f, r.w - 40.0f), r.x + 20.0f, baseline(r.cy(), 24.0f), 24.0f,
 		              k.danger);
 		y += kBannerH + 8.0f;
@@ -1315,17 +1357,18 @@ void LibrarySection::draw_card(const SectionDraw &d, const lib::Entry &e, int in
 		draw_chip(d.list, x, cy, fitted(font, state, 24.0f, 180.0f), scope.tint(tone));
 }
 
-void LibrarySection::draw_more_card(const SectionDraw &d, const Listing &l, int index, const Rect &c) const {
+// The line after the last row while pages are still coming. It is not a card and takes no focus.
+void LibrarySection::draw_footer(const SectionDraw &d, const Listing &l, float y) const {
 	const Tokens &k = tokens();
-	DepthScope scope(d.list, c, depth_, index);
-	Painter paint(d.list, context_.fonts, context_.theme);
-	paint.panel(c);
-	if (scope.dim() > 0.0f)
-		d.list.rounded_rect(c, context_.theme.radius_card, Color{0.0f, 0.0f, 0.0f, scope.dim()});
-	light_surface(d.list, d.light, c, context_.theme.radius_card);
-	paint.focus_ring(c, context_.theme.radius_card, focus_amount(index));
-	hui::ui::text(d.list, context_.fonts.semibold, l.loading ? "Loading more..." : "Load more", c.cx(), c.cy() - 4.0f, 30.0f, scope.tint(k.text), Align::center);
-	hui::ui::text(d.list, context_.fonts.regular, "More of your library is available", c.cx(), c.cy() + 34.0f, 24.0f, scope.tint(k.muted), Align::center);
+	const std::string text = "Loading your library\xE2\x80\xA6 " + std::to_string(l.fetched) + " so far";
+	// three dots that breathe, so a long wait does not look stuck (Reduce motion: still)
+	const float cx = kArea.cx(), cy = y + kFooterH / 2.0f + 2.0f;
+	const float w = context_.fonts.regular.measure(text, 26.0f);
+	for (int i = 0; i < 3; i++) {
+		const float pulse = context_.reduced_motion ? 0.7f : 0.45f + 0.55f * hui::ui::breathe(d.time * 1.1f + static_cast<float>(i) * 0.16f, 1.0f);
+		d.list.circle(cx - w / 2.0f - 38.0f + static_cast<float>(i) * 14.0f, cy - 2.0f, 4.0f, k.accent.with_alpha(0.8f * pulse));
+	}
+	hui::ui::text(d.list, context_.fonts.regular, text, cx + 12.0f, baseline(cy, 26.0f), 26.0f, k.muted, Align::center);
 }
 
 void LibrarySection::draw_grid(const SectionDraw &d, const Listing &l, float top) const {
@@ -1333,45 +1376,61 @@ void LibrarySection::draw_grid(const SectionDraw &d, const Listing &l, float top
 	const float scroll = scroll_.offset();
 	const float x0 = kArea.x - 24.0f, w = kArea.w + 48.0f;
 	const int focused = depth_.focused();
+	// what the pad and the update saw last frame may be more than what the listing holds now (a filter was just turned on): never past the rows
+	const int cells = std::min(cells_, static_cast<int>(l.rows.size()));
+
+	// only the cards on screen, and one row of margin (a thousand pages of them would cost a thousand pages of layout): the work follows the
+	// rows the view shows, not the items there are
+	const GridSpan on_screen = visible_span(cells, kGridMetrics, scroll, bottom - top, kCardH + kGapY);
 
 	// the cards that touch the clip, the focused one last so its lift is not cut by a neighbour
 	auto draw_cards = [&](float y0, float y1) {
 		d.list.push_clip({x0, y0, w, y1 - y0});
 		for (int pass = 0; pass < 2; pass++) {
-			for (int i = 0; i < cells_; i++) {
+			for (int i = on_screen.first; i < on_screen.last; i++) {
 				if ((i == focused) != (pass == 1))
 					continue;
 				const Rect c = cell_rect(top, i, scroll);
 				if (c.y + c.h < y0 - 24.0f || c.y > y1 + 24.0f)
 					continue;
-				if (static_cast<size_t>(i) < l.rows.size())
-					draw_card(d, *l.rows[static_cast<size_t>(i)], i, c);
-				else
-					draw_more_card(d, l, i, c);
+				draw_card(d, *l.rows[static_cast<size_t>(i)], i, c);
 			}
+		}
+		// the footer: where the last row ends, while pages are still coming
+		if (l.fetching) {
+			const float y = top + kGridMetrics.content_height(cells) - scroll;
+			if (y < y1 + 24.0f && y + kFooterH > y0 - 24.0f)
+				draw_footer(d, l, y);
 		}
 		d.list.pop_clip();
 	};
 
 	// debrid-manager: Polish P4. A row cut by the edge of the area dissolves over kFadeH instead of ending in a hard line: the cards are
 	// drawn once, and the shell lays the background back over the cut edge, more and more opaque toward it (EdgeFade)
-	const int rows = (cells_ + 1) / 2;
-	const float content_bottom = top + static_cast<float>(rows) * (kCardH + kGapY) - kGapY - scroll;
+	const float content_bottom = top + content_height(l, cells) - scroll;
 	const bool fade_top = scroll > 0.5f;
 	const bool fade_bottom = content_bottom > bottom + 0.5f;
 	draw_cards(fade_top ? top : top - 12.0f, fade_bottom ? bottom : bottom + 6.0f);
 	d.fade = EdgeFade{{x0, top, w, bottom - top}, kFadeH, fade_top, fade_bottom};
 }
 
-void LibrarySection::draw_skeletons(const SectionDraw &d, float top) const {
+void LibrarySection::draw_skeletons(const SectionDraw &d, const Listing &l, float top) const {
+	const Tokens &k = tokens();
 	Painter paint(d.list, context_.fonts, context_.theme);
 	hui::ui::Canvas canvas{d.list, context_.fonts, 0, d.time};
+	float bottom = top;
 	for (int i = 0; i < kSkeletonCards; i++) {
 		const Rect c = cell_rect(top, i, 0.0f);
 		if (c.y + c.h > kArea.y + kArea.h + 20.0f)
 			break;
 		paint.panel(c);
 		skeleton_[static_cast<size_t>(i)].draw(canvas);
+		bottom = c.y + c.h;
+	}
+	// Nothing to show yet, and no button: the pages come by themselves, and a search or a filter takes in each one as it arrives
+	if (signed_in_ && status_known_) {
+		const std::string text = l.fetched > 0 ? "Still loading your library\xE2\x80\xA6 " + std::to_string(l.fetched) + " so far" : "Loading your library\xE2\x80\xA6";
+		hui::ui::text(d.list, context_.fonts.semibold, text, kArea.cx(), baseline(bottom + 54.0f, 30.0f), 30.0f, k.muted, Align::center);
 	}
 }
 
@@ -1398,7 +1457,7 @@ void LibrarySection::draw_state_card(const SectionDraw &d, const Listing &l, Mod
 		else
 			body = where + " matches \"" + shared_->query + "\"" + (shared_->quick.any() ? " with the filters on." : ".");
 		if (l.partial)
-			body += " More may turn up once everything has loaded.";
+			body += " Part of your library did not load, so a match may be missing.";
 	} else {
 		headline = "Nothing here yet";
 		body = std::string("What you add on ") + provider + " shows up here.";
@@ -1440,7 +1499,7 @@ void LibrarySection::draw(const SectionDraw &d) const {
 		draw_banners(d, l, top);
 		draw_grid(d, l, top);
 		break;
-	case Mode::Loading: draw_skeletons(d, top); break;
+	case Mode::Loading: draw_skeletons(d, l, top); break;
 	default: draw_state_card(d, l, m); break;
 	}
 	d.list.pop_opacity();

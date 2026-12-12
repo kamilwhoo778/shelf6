@@ -17,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace dm {
@@ -149,6 +150,9 @@ private:
 	int installs_ = 0;
 
 	uint64_t revision_ = 1;
+	// find() by key without walking every entry: built when asked, after the library changed
+	mutable std::unordered_map<std::string, std::pair<size_t, size_t>> index_;   // key -> (source, place in its items)
+	mutable uint64_t index_revision_ = 0;
 	struct Cache {
 		uint64_t revision = 0;
 		lib::Provider provider = lib::Provider::TorBox;

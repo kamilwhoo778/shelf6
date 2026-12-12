@@ -164,6 +164,11 @@ public:
 	// to follow and to bloom around. A zero-size rect: no preference.
 	virtual hui::gfx::Rect focus_rect() const { return {}; }
 
+	// debrid-manager: the entries this section adds to the OPTIONS menu, above Settings ("Go to top"); the list should not change while
+	// the menu is open. Choosing one calls run_menu_action(index) and closes the menu.
+	virtual std::vector<std::string> menu_actions() const { return {}; }
+	virtual void run_menu_action(int index, hui::ui::Feedback &feedback) {}
+
 	// A signed-out provider asked for its account page: Settings > Accounts with `provider` chosen. Only the
 	// Settings section acts on it (debrid-manager: Task 6; the placeholder just records it until Task 8).
 	virtual void open_accounts(SectionId provider) {}

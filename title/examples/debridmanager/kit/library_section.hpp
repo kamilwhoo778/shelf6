@@ -5,14 +5,17 @@
 //
 //   the grid       two columns of entry cards that lift on focus (focus depth), a status line, the sort and
 //                  search pills, one line per failed source, skeleton cards while loading, empty and
-//                  error states, and "Load more" when a provider has more pages
+//                  error states. The whole cloud loads by itself, page after page (core/library_hub.hpp): a
+//                  footer says "Loading your library... N so far" while pages come, and search and filters
+//                  take in each page as it arrives. Only the rows on screen are laid out and drawn.
+//   L2 / R2        a screenful of rows up or down (held: faster); a held up or down speeds up after 0.4 s
 //   ✕ on a card    the details panel slides in from the right: the files, Download all (or Download),
 //                  As one ZIP (TorBox), and per file ✕ Download / △ Install (.pkg files the service installs)
 //   Download       a confirmation names the destination (the service's default folder) before anything is queued;
 //                  progress and results come back as toasts
 //   △              search: the kit's on-screen keyboard, scope This provider / All providers
 //   □              sort (name, size, date, both directions)
-//   R2             refresh from the provider
+//   OPTIONS        Go to top, Refresh library (the shell's menu lists the section's own entries first)
 //   signed out     a sign-in card; ✕ opens Settings > Accounts for the provider (Navigation::open_accounts)
 #pragma once
 

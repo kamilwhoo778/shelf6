@@ -619,6 +619,17 @@ TEST(five_thousand_items_load_as_five_pages_and_the_listing_is_built_once_per_ch
 	// asking again, frame after frame, is a cache hit: the same listing, the same revision
 	for (int i = 0; i < 100; i++)
 		CHECK(&rig.all() == &l && rig.all().revision == revision);
+	// the details panel looks its entry up by key every frame: by an index, not a walk, and still right after the pages moved things
+	const Entry *last = rig.hub.find("torbox:torrents:104999");
+	CHECK(last != nullptr && last->name == "A item 4999");
+	CHECK(rig.hub.find("torbox:torrents:100000") != nullptr);
+	CHECK(rig.hub.find("torbox:torrents:999999") == nullptr);
+	rig.tag = 'B';
+	rig.hub.refresh(Provider::TorBox);
+	rig.settle();
+	const Entry *again = rig.hub.find("torbox:torrents:104999");
+	CHECK(again != nullptr && again->name == "B item 4999");
+	CHECK_EQ(rig.all().rows.size(), size_t(5000));   // replaced, not added to
 }
 
 TEST_MAIN()

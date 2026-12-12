@@ -87,10 +87,16 @@ Rect App::content_rect() { return {kContentX, 142.0f, kRight - kContentX, 790.0f
 
 std::vector<App::MenuItem> App::menu_items() const {
 	std::vector<MenuItem> items;
-	if (!startup_showing())
-		items.push_back(MenuItem::Settings);
-	items.push_back(MenuItem::ReduceMotion);
-	items.push_back(MenuItem::Close);
+	if (!startup_showing()) {
+		// what the section on screen offers (not under its own dialog: that one has the pad)
+		const Section &section = *sections_[static_cast<size_t>(current_)];
+		if (!section.dialog_open())
+			for (size_t i = 0; i < section.menu_actions().size(); i++)
+				items.push_back({MenuItem::Kind::Section, static_cast<int>(i)});
+		items.push_back({MenuItem::Kind::Settings, 0});
+	}
+	items.push_back({MenuItem::Kind::ReduceMotion, 0});
+	items.push_back({MenuItem::Kind::Close, 0});
 	return items;
 }
 
@@ -321,19 +327,25 @@ void App::update_menu(const InputFrame &input, hui::ui::Feedback &fb) {
 		fb.play(Cue::focus);
 	}
 	if (input.is_pressed(hui::Action::confirm)) {
-		switch (items[static_cast<size_t>(menu_.index)]) {
-		case MenuItem::Settings:
+		const MenuItem item = items[static_cast<size_t>(menu_.index)];
+		switch (item.kind) {
+		case MenuItem::Kind::Section:
+			menu_.open = false;
+			sections_[static_cast<size_t>(current_)]->run_menu_action(item.action, fb);
+			fb.play(Cue::select);
+			break;
+		case MenuItem::Kind::Settings:
 			menu_.open = false;
 			switch_section(static_cast<int>(SectionId::Settings), false, fb);
 			fb.play(Cue::select);
 			break;
-		case MenuItem::ReduceMotion:
+		case MenuItem::Kind::ReduceMotion:
 			// debrid-manager: Task 8. update() keeps it in the preferences, which are saved when they settle
 			context_.settings.reduced_motion = !context_.settings.reduced_motion;
 			context_.settings_changed = true;
 			toggle_cue(fb, context_.settings.reduced_motion);
 			break;
-		case MenuItem::Close:
+		case MenuItem::Kind::Close:
 			close_requested_ = true;
 			fb.play(Cue::back);
 			break;
@@ -1041,15 +1053,21 @@ void App::draw_menu(DrawList &list, std::uint32_t glass) const {
 		const bool focused = static_cast<int>(i) == menu_.index;
 		const float under = smooth01(1.0f - std::fabs(pill.cy() - r.cy()) / 60.0f);
 		const Color ink = mix(k.text, k.accent_text, under);
-		const char *label = "";
+		std::string label;
 		const char *value = nullptr;
-		switch (items[i]) {
-		case MenuItem::Settings: label = "Settings"; break;
-		case MenuItem::ReduceMotion:
+		switch (items[i].kind) {
+		case MenuItem::Kind::Section: {
+			const std::vector<std::string> own = sections_[static_cast<size_t>(current_)]->menu_actions();
+			if (static_cast<size_t>(items[i].action) < own.size())
+				label = own[static_cast<size_t>(items[i].action)];
+			break;
+		}
+		case MenuItem::Kind::Settings: label = "Settings"; break;
+		case MenuItem::Kind::ReduceMotion:
 			label = "Reduce motion";
 			value = context_.settings.reduced_motion ? "On" : "Off";
 			break;
-		case MenuItem::Close: label = "Close Debrid Manager"; break;
+		case MenuItem::Kind::Close: label = "Close Debrid Manager"; break;
 		}
 		hui::ui::text(list, fonts.semibold, label, r.x + 24.0f, base(r.cy(), 28.0f), 28.0f, ink);
 		if (value)
