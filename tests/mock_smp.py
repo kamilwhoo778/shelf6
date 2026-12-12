@@ -18,7 +18,8 @@ Test control (not part of the real API):
     GET  /control?key=value&...   limit, install_ms, caps (comma list), version_status, mkdir_fail, copy_fail, no_register,
                                   drop_eboot, inplace (1: the game is registered from its source), fail (comma list of title ids
                                   whose install fails), skip_register (title ids that finish without being installed),
-                                  patch_version (what an installed patch reports), no_icon, delay_ms (every answer waits)
+                                  patch_version (what an installed patch reports), no_icon, delay_ms (every answer waits),
+                                  blank_base_version (an installed base reports no base_version, which SMP documents as possible)
     POST /control/queue           put an entry into the queue as another client would: {"path", "title_id", ...}
     POST /control/storage         the "mounts" and "destinations" of the storage listing, as JSON
     GET  /control/state           the games, the queue, the jobs started
@@ -191,7 +192,7 @@ def register_install(meta):
                                  "path": "/user/app/%s/app.pkg" % tid, "source_type": "pkg", "patch": {"installed": False, "version": "", "size_bytes": 0},
                                  "dlc": []})
     if meta["kind"] == "base":
-        g.update(installed=True, installed_pkg=True, version=meta["version"], base_version=meta["version"])
+        g.update(installed=True, installed_pkg=True, version=meta["version"], base_version="" if S.cfg.get("blank_base_version") else meta["version"])
     elif meta["kind"] == "patch":
         g["patch"] = {"installed": True, "version": S.cfg.get("patch_version", meta["version"]), "size_bytes": 1}
     elif meta["kind"] == "dlc":

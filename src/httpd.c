@@ -89,6 +89,7 @@ void http_send_json(int fd, int status, const sbuf *b) {
 }
 
 static void handle(int fd) {
+    int titled = 0; // this request carries the title's header: it counts as the title being open until it is answered
     char *head = malloc(MAX_HEADER + 1);
     http_req req;
     memset(&req, 0, sizeof req);
@@ -127,7 +128,10 @@ static void handle(int fd) {
         char *h = line + 2;
         if (!strncasecmp(h, "Content-Length:", 15)) clen = strtoul(h + 15, NULL, 10);
         // The old name is accepted too: a page left open across the update still sends it.
-        else if (!strncasecmp(h, "X-Debrid-Manager-Title:", 23)) title_seen_note();
+        else if (!strncasecmp(h, "X-Debrid-Manager-Title:", 23)) {
+            if (!titled) title_request_begin();
+            titled = 1;
+        }
         else if (!strncasecmp(h, "X-Debrid-Manager:", 17) || !strncasecmp(h, "X-TorBox-PS5:", 13)) req.has_app_header = 1;
         else if (!strncasecmp(h, "Range:", 6)) {
             const char *v = h + 6;
@@ -155,6 +159,7 @@ static void handle(int fd) {
     req.body_len = blen;
     api_handle(&req);
 out:
+    if (titled) title_request_end();
     if (req.body) {
         memset(req.body, 0, req.body_len); // may hold the API key
         free(req.body);
@@ -211,10 +216,25 @@ void httpd_init_signals(void) {
     catch_signal(SIGCONT, on_resume);
 }
 
-static _Atomic int64_t g_title_seen_ms; // plat_now_ms() of the latest request from the title, 0 = never
+// Is the title open? Its requests carry a header. One counts from the moment its header is read until it is answered (or
+// the connection fails), however long that takes: the title waits up to 20 seconds on a provider and 5 minutes for a
+// service update, and during that time it sends nothing else. The last request's start or end also counts for a few
+// seconds, so the gap between two requests is not a closed title.
+static _Atomic int64_t g_title_seen_ms; // plat_now_ms() of the latest start or end of a request from the title, 0 = never
+static _Atomic int g_title_inflight;    // requests from the title being handled now
 
 void title_seen_note(void) {
     atomic_store(&g_title_seen_ms, plat_now_ms() + 1); // +1 keeps 0 free to mean "never"
+}
+
+void title_request_begin(void) {
+    atomic_fetch_add(&g_title_inflight, 1);
+    title_seen_note();
+}
+
+void title_request_end(void) {
+    atomic_fetch_sub(&g_title_inflight, 1);
+    title_seen_note();
 }
 
 int64_t title_seen_ms_ago(void) {
@@ -225,8 +245,9 @@ int64_t title_seen_ms_ago(void) {
 }
 
 int title_running(void) {
+    if (atomic_load(&g_title_inflight) > 0) return 1;
     int64_t ago = title_seen_ms_ago();
-    return ago >= 0 && ago <= 5000;
+    return ago >= 0 && ago <= TITLE_PRESENT_MS;
 }
 
 int httpd_listen(int port) {

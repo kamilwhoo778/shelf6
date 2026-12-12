@@ -73,6 +73,7 @@ typedef struct job {
     char *password;  // for its archive: in memory only, never saved or logged
     char *move_to;   // state "moving": the folder it is going to
     int64_t x_done, x_total; // unpacking or moving
+    int unpacked;    // an archive that was unpacked completely (no warning): what it held is on disk now, runtime only
 } job;
 
 static job *g_jobs[MAX_JOBS];
@@ -1961,7 +1962,7 @@ static void completed_locked(job *j) {
     j->complete = 1;
     j->waiting_parts = 0;
     j->finished_ms = plat_now_ms();
-    j->remove_after_ms = g_auto_remove ? j->finished_ms + 30000 : 0;
+    j->remove_after_ms = g_auto_remove ? j->finished_ms + test_env_int("DEBRID_TEST_AUTO_REMOVE_MS", 30000) : 0;
 }
 
 // The file is there: unpack it if it is an archive, once the other parts of its set are there too.
@@ -1970,6 +1971,7 @@ static void finish_download(job *j) {
     pthread_mutex_lock(&g_lock);
     j->flags = 0;
     j->complete = j->waiting_parts = 0;
+    j->unpacked = 0;
     j->remove_after_ms = 0;
     j->err[0] = 0;
     int unpack = g_unpack && arc_kind(j->name, key, sizeof key);
@@ -2019,6 +2021,7 @@ static void run_unpack(job *j) {
     if (rc == ARC_OK) {
         // ARC_OK with a warning means a nested archive did not finish. It is not a successful completion.
         j->state = err[0] ? J_FAILED : J_DONE;
+        j->unpacked = !err[0];
         if (!err[0]) completed_locked(j);
         else j->complete = j->waiting_parts = 0, j->remove_after_ms = 0;
         snprintf(j->note, sizeof j->note, "%.*s", (int)sizeof j->note - 1, err[0] ? err : "unpacked");
@@ -2029,6 +2032,7 @@ static void run_unpack(job *j) {
             if (!same_set(o, j, dir, key) || (o->state != J_DONE && o->state != J_FAILED && o->state != J_UNPACKING))
                 continue;
             o->state = err[0] ? J_FAILED : J_DONE, o->flags = 0;
+            o->unpacked = !err[0];
             snprintf(o->err, sizeof o->err, "%s", err);
             if (!err[0]) completed_locked(o);
             else o->complete = o->waiting_parts = 0, o->remove_after_ms = 0;
@@ -2726,6 +2730,7 @@ dl_output *dl_outputs(int *count) {
         o->root_is_file = !j->subdir[0];
         char key[600];
         o->is_archive = arc_kind(j->name, key, sizeof key);
+        o->unpacked = j->unpacked;
         o->ready = j->state == J_DONE && j->complete && !j->waiting_parts && !j->owners;
         const char *why = "";
         switch (j->state) {
@@ -2742,6 +2747,22 @@ dl_output *dl_outputs(int *count) {
     pthread_mutex_unlock(&g_lock);
     *count = n;
     return out;
+}
+
+// A number that changes whenever dl_outputs() would answer something else (a job came or went, finished, was moved or is
+// being worked on again). Cheap and without allocation: smp.c asks it every second to know whether to look again.
+unsigned dl_outputs_signature(void) {
+    unsigned h = 2166136261u;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < g_njobs; i++) {
+        const job *j = g_jobs[i];
+        unsigned v[6] = {(unsigned)j->id, (unsigned)j->state, (unsigned)(j->complete | j->waiting_parts << 1 | (j->owners != 0) << 2 | j->unpacked << 3),
+                         j->subdir[0] != 0, (unsigned)strlen(j->path), j->name[0] != 0};
+        for (int k = 0; k < 6; k++) h = (h ^ v[k]) * 16777619u;
+        for (const char *c = j->path; *c; c++) h = (h ^ (unsigned char)*c) * 16777619u;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return h;
 }
 
 void dl_settings_json(sbuf *o) {

@@ -3,9 +3,11 @@
 
     fake_smp.py PORT LOG_FILE
 
-Every request is appended to LOG_FILE as one line: "<method> <path> <body>". It answers {"status":0}.
+Every request is appended to LOG_FILE as one line: "<method> <path> <body>". It answers {"status":0}, except games/info
+when the file LOG_FILE.info exists: that file's text is the answer (the host tests make SMP list a title from a folder).
 """
 import http.server
+import os
 import sys
 
 LOG = sys.argv[2]
@@ -17,6 +19,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with open(LOG, "a") as f:
             f.write("POST %s %s\n" % (self.path, body))
         out = b'{"status":0}'
+        info = LOG + ".info"
+        if self.path.endswith("/games/info") and os.path.exists(info):
+            with open(info, "rb") as f:
+                out = f.read()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out)))

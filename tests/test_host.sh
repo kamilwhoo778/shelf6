@@ -80,6 +80,7 @@ check "health: a request with the title header is noted" bash -c "[[ \$(curl -s 
 sleep 1
 check "health: the title's age grows" bash -c "[[ \$(curl -s $base/api/health | jq_ '900 <= d[\"title_seen_ms_ago\"] < 3000') == True ]]"
 check "health: the plain app header is not the title header" bash -c "curl -s -H 'X-Debrid-Manager: 1' $base/api/health > /dev/null; [[ \$(curl -s $base/api/health | jq_ 'd[\"title_seen_ms_ago\"] >= 900') == True ]]"
+check "health: a boot id, the same on every call" bash -c "a=\$(curl -s $base/api/health | jq_ 'd[\"boot_id\"]'); b=\$(curl -s $base/api/health | jq_ 'd[\"boot_id\"]'); [[ -n \$a && \$a == \$b ]]"
 lan_ip=$(python3 -I -c 'import socket
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 try:
@@ -684,6 +685,71 @@ waited=$((SECONDS - t0))
 check "title update: ... within 5 s of the last request plus a moment ($waited s)" test "$waited" -le 12 -a "$waited" -ge 3
 check "title update: ... the new title is live" bash -c "grep -q 09.009.009 $brew/PPSA97630/sce_sys/param.json"
 
+# ShadowMountPlus lists the title from another folder (a USB drive): installing here would leave two copies, so it is refused.
+make_live 02.000.000
+scenario v9.9.9 good release
+echo "{\"status\":0,\"path\":\"$work/usb0/homebrew/PPSA97630\"}" > "$work/smp.log.info"
+check "title update: a title that ShadowMountPlus lists from another folder is refused" bash -c "[[ \$(post title/update -X POST -o $work/other.json -w '%{http_code}') == 409 ]] && grep -q 'installed in another folder' $work/other.json"
+check "title update: ... and nothing was changed" bash -c "live_is 02.000.000 && nothing_left_over"
+echo "{\"status\":0,\"path\":\"$brew/PPSA97630/\"}" > "$work/smp.log.info"
+
+# A request of the title that is still being answered keeps the title open however long it takes (a slow provider call makes
+# the title silent for that time): the swap waits for it, and starts 5 s after it is answered.
+title_slow_request() { # seconds: a request with the title's header that is answered only after that long
+    python3 -I - "$port" "$1" <<'PY' &
+import socket, sys, time
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
+s.sendall(b"GET /api/health HTTP/1.1\r\nHost: x\r\nX-Debrid-Manager-Title: 2.0.0\r\nContent-Length: 4\r\nConnection: close\r\n\r\nab")
+time.sleep(float(sys.argv[2]))
+s.sendall(b"cd")
+while s.recv(4096):
+    pass
+PY
+    slow=$!
+    pids+=($slow)
+}
+log_count() { grep -c "$1" "$work/app/log.txt" || true; }
+c_started=$(log_count 'the title would be started now')
+title_pinger
+post title/update -X POST > /dev/null
+check "title update: (slow request) it waits for the title to close" wait_tphase waiting_for_title_exit 30
+stop_pinger
+title_slow_request 11
+sleep 8
+check "title update: a request of the title still being answered keeps the swap waiting (8 s, the window is 5 s)" bash -c "[[ \$(tget phase) == waiting_for_title_exit ]]"
+check "title update: ... the live title is untouched meanwhile" live_is 02.000.000
+wait "$slow" 2>/dev/null || true
+t0=$SECONDS
+check "title update: ... it installs once that request is answered and the window has passed" wait_tphase done 30
+waited=$((SECONDS - t0))
+check "title update: ... about 5 s after it was answered ($waited s)" test "$waited" -le 12
+check "title update: ... the new title is live" bash -c "grep -q 09.009.009 $brew/PPSA97630/sce_sys/param.json"
+check "title update: it was open when the update was asked for, so it is started again" test "$(log_count 'the title would be started now')" -eq $((c_started + 1))
+rm -f "$work/smp.log.info"
+
+# Not open when the update was asked for (the update was not started from the title): the new version is installed, nothing is started.
+sleep 6
+make_live 02.000.000
+scenario v9.9.9 good release
+c_started=$(log_count 'the title would be started now')
+c_not=$(log_count 'the title was not open when the update was asked for')
+post title/update -X POST > /dev/null
+check "title update: (not asked for from the title) it installs" wait_tphase done 30
+check "title update: ... and the title is not started" test "$(log_count 'the title would be started now')" -eq "$c_started" -a "$(log_count 'the title was not open when the update was asked for')" -eq $((c_not + 1))
+
+# Asked for from the title, which then closed long before the swap (the user went on to a game): not started over it.
+kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
+start_app DEBRID_TITLE_RELAUNCH_MS=1000
+make_live 02.000.000
+scenario v9.9.9 good release
+c_started=$(log_count 'the title would be started now')
+title_pinger
+post title/update -X POST > /dev/null
+check "title update: (closed early) it waits for the title to close" wait_tphase waiting_for_title_exit 30
+stop_pinger
+check "title update: ... it installs once the title is gone" wait_tphase done 30
+check "title update: ... a title that was closed long before the swap is not started" bash -c "[[ \$(grep -c 'the title would be started now' $work/app/log.txt) == $c_started ]] && grep -q 'the title has been closed for a while' $work/app/log.txt"
+
 # A title that stays open too long: the update is given up, nothing is installed.
 kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
 start_app DEBRID_TITLE_WAIT_MS=3000
@@ -1141,7 +1207,7 @@ mkrec() { python3 -I "$here/tests/make_console_records.py" "$@"; }
 iu=$work/inst/user
 
 # --- the allow-list: one function builds every request, from a table of the endpoints that may be used
-for ep in games/delete games/uninstall games/content/uninstall sources/delete storage/eject backports/delete packages/stream \
+for ep in games/delete games/uninstall games/content/uninstall sources/delete storage/eject backports/delete packages/stream packages/install manual/add \
     games/unpack games/move games/copy "games/storage/status/../delete" "version/../games/delete" "../games/delete" "games/info/x" "Version" ""; do
     r=$(curl -s -G "$ibase/api/installs/selftest" --data-urlencode "what=call" --data-urlencode "endpoint=$ep" | jq_ 'd["http"]')
     check "allow-list: '$ep' is refused and not sent" test "$r" = 0
@@ -1672,8 +1738,231 @@ sleep 2
 mkrec install "$iu" PPSA85007 base 01.000
 check "no ShadowMountPlus: a confirmed shsrv install is cleaned up (nothing to ask about a queue)" wait_field r9.pkg cleanup deleted 30
 check "no ShadowMountPlus: ... confirmed, its package gone, the other one still there" bash -c "[[ \$(ifield r9.pkg confirmed) == True ]] && test ! -e $r9 && test -s $s9"
+
+# ---------- the final review's fixes, without ShadowMountPlus ----------
+mkrow() { # TITLE_ID: a row for it in the app database of the install tests
+    python3 -I - "$work/inst/app.db" "$1" "$iu" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+tid = sys.argv[2]
+db.execute("INSERT INTO tbl_contentinfo VALUES (?,?,?,?,0,0)", (tid, "UP0000-%s_00-FIXTURE000000000" % tid, "Game " + tid, "%s/appmeta/%s/sce_sys" % (sys.argv[3], tid)))
+db.commit()
+PY
+}
+# delete after install takes the archives of the same download along only when they were unpacked: with unpacking off an
+# archive holds files nobody has seen
+ipost settings -d unpack=0 -d delete_after_install=1 -d auto_install=0 > /dev/null
+mkrow PPSA86101
+mkrec pkg "$work/served/f1game.pkg" PPSA86101 base 01.000
+mkpack f1extras.zip "raw,extra.bin,3000"
+ifetch f1game.pkg f1 > /dev/null
+ifetch f1extras.zip f1 > /dev/null
+ipost installs/rescan -X POST > /dev/null
+wait_item f1game.pkg 15 || true
+ireq f1game.pkg > /dev/null
+sleep 2
+mkrec install "$iu" PPSA86101 base 01.000
+check "archives: the package is installed and its files removed" wait_field f1game.pkg cleanup deleted 40
+sleep 1
+check "archives: ... with unpacking off the archive of the same download is kept" bash -c "test -s $idl/f1/f1extras.zip && test ! -e $idl/f1/f1game.pkg"
+ipost settings -d unpack=1 -d delete=0 > /dev/null
+mkrow PPSA86102
+mkpack f1b.zip "realpkg,f1b.pkg,PPSA86102,base,01.000"
+ifetch f1b.zip f1b > /dev/null
+ipost installs/rescan -X POST > /dev/null
+wait_item f1b.pkg 15 || true
+check "archives: (unpacking on, archives kept) the archive is there next to what it held" test -s "$idl/f1b/f1b.zip"
+ireq f1b.pkg > /dev/null
+sleep 2
+mkrec install "$iu" PPSA86102 base 01.000
+check "archives: the package is installed and its files removed (unpacked)" wait_field f1b.pkg cleanup deleted 40
+for _ in $(seq 50); do [[ -e $idl/f1b/f1b.zip ]] || break; sleep 0.1; done
+check "archives: ... an archive that was unpacked goes with it" test ! -e "$idl/f1b/f1b.zip"
+ipost settings -d unpack=1 -d delete=1 -d delete_after_install=0 > /dev/null
+
+# without ShadowMountPlus there is no queue to put the base ahead in: no offer, and "base first" is refused
+mkpack f2.zip "realpkg,f2base.pkg,PPSA86103,base,01.000" "realpkg,f2patch.pkg,PPSA86103,patch,01.001"
+ifetch f2.zip f2 > /dev/null
+ipost installs/rescan -X POST > /dev/null
+wait_item f2patch.pkg 15 || true
+sleep 1
+r=$(ireq f2patch.pkg)
+check "base first: without ShadowMountPlus the patch is refused with no offer to install the base first" bash -c "[[ \$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1].rsplit(\" \",1)[0]); print(d[\"code\"], d[\"offer_base_first\"])' '$r') == 'base_missing False' ]]"
+r=$(ireq f2patch.pkg -d base_first=1)
+check "base first: asking for it anyway is refused in plain words" bash -c "[[ \$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1].rsplit(\" \",1)[0]); print(d[\"code\"], d[\"error\"])' '$r') == 'base_first_needs_smp Install the base game first, then this.' ]]"
+check "base first: ... and nothing was started" bash -c "[[ \$(ifield f2base.pkg state) == ready && \$(ifield f2patch.pkg state) == ready ]]"
+
+# a second copy of the app with a data folder of its own, to look at what stays on the Install screen
+xport=18084
+xbase=http://127.0.0.1:$xport
+xdl=$work/inst/dl3
+mkdir -p "$xdl"
+xenv=("${ienv[@]}" TORBOX_PORT=$xport TORBOX_APP_DIR=$work/app-x TORBOX_DOWNLOADS=$xdl DEBRID_TEST_AUTO_REMOVE_MS=1500 TORBOX_INSTALL_QUIET_MS=5000)
+x_start() { # [VAR=value ...]
+    env "${xenv[@]}" ${1+"$@"} "$bin" >> "$work/app-x.log" 2>&1 &
+    xpid=$!
+    pids+=($xpid)
+    for _ in $(seq 50); do curl -s "$xbase/api/status" > /dev/null && return 0; sleep 0.1; done
+    return 1
+}
+x_stop() { kill "$xpid" 2>/dev/null || true; wait "$xpid" 2>/dev/null || true; }
+xget() { curl -s -m 20 "$xbase/api/$1"; }
+xpost() { local p=$1; shift; curl -s -m 20 -H 'X-Debrid-Manager: 1' "$@" "$xbase/api/$p"; }
+xitems() { xget installs | jq_ "' '.join(sorted(i['name'] for i in d['items']))"; }
+xfield() { xget installs | jq_ "([i for i in d['items'] if i['name']=='$1'] or [{}])[0].get('$2')"; }
+xpath() { xget installs | jq_ "[i['path'] for i in d['items'] if i['name']=='$1'][0]"; }
+x_wait_items() { # "names" seconds
+    for _ in $(seq $(($2 * 10))); do [[ $(xitems) == "$1" ]] && return 0; sleep 0.1; done
+    echo "     the Install screen lists: $(xitems)"; return 1
+}
+x_wait_field() { # name field value seconds
+    for _ in $(seq $(($4 * 10))); do [[ $(xfield "$1" "$2") == "$3" ]] && return 0; sleep 0.1; done
+    echo "     $1 $2 is $(xfield "$1" "$2")"; return 1
+}
+x_no_jobs() { for _ in $(seq $(($1 * 10))); do [[ $(xget jobs | jq_ 'len(d["jobs"])') == 0 ]] && return 0; sleep 0.1; done; return 1; }
+x_fetch() { # zip subdir: downloads it into the second copy's folder and waits until it is done (or already removed)
+    local id st
+    id=$(xpost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/local/$1" -d "name=$1" --data-urlencode "folder=$xdl" \
+        --data-urlencode "subdir=$2" | jq_ 'd.get("id", d.get("error"))')
+    for _ in $(seq 300); do
+        st=$(xget jobs | jq_ "([j['state'] for j in d['jobs'] if j['id']==$id] or ['gone'])[0]")
+        [[ $st == done || $st == gone ]] && return 0
+        sleep 0.1
+    done
+    return 1
+}
+x_start
+xpost settings -d auto_remove_completed=1 -d delete_after_install=0 -d auto_install=0 -d unpack=1 -d delete=1 > /dev/null
+mkpack x1.zip "realpkg,x1.pkg,PPSA86201,base,01.000"
+x_fetch x1.zip x1
+check "kept: a finished download is on the Install screen" x_wait_items "x1.pkg" 15
+check "kept: 'Automatically remove completed entries' removes the job from the Downloads list" x_no_jobs 15
+xpost installs/rescan -X POST > /dev/null
+sleep 3
+check "kept: ... and it is still on the Install screen" x_wait_items "x1.pkg" 5
+xpost settings -d auto_remove_completed=0 > /dev/null
+mkpack x2.zip "realpkg,x2.pkg,PPSA86202,base,01.000"
+x_fetch x2.zip x2
+check "kept: a second download is listed too" x_wait_items "x1.pkg x2.pkg" 15
+xpost jobs/clear -X POST > /dev/null
+check "kept: 'Clear finished' empties the Downloads list" x_no_jobs 5
+sleep 1.5
+xpost installs/rescan -X POST > /dev/null
+sleep 3
+check "kept: ... and both are still on the Install screen" x_wait_items "x1.pkg x2.pkg" 5
+check "kept: the list is written to the service's data folder, without a leftover temporary file" bash -c "test -s $work/app-x/installs.txt && test ! -e $work/app-x/installs.txt.tmp && grep -q 'x1' $work/app-x/installs.txt"
+boot_before=$(xget health | jq_ 'd["boot_id"]')
+x_stop
+x_start
+check "health: the boot id is new after a restart" bash -c "[[ -n '$boot_before' && \$(curl -s $xbase/api/health | jq_ 'd[\"boot_id\"]') != '$boot_before' ]]"
+check "kept: a restart of the service (a title update brings one) keeps them" x_wait_items "x1.pkg x2.pkg" 15
+# the install of a kept item works as before
+mkrow PPSA86202
+xpost settings -d delete_after_install=1 > /dev/null
+check "kept: a kept item can be installed after the restart" bash -c "[[ \$(curl -s -m 20 -H 'X-Debrid-Manager: 1' --data-urlencode 'path=$(xpath x1.pkg)' $xbase/api/installs/add) == *'\"ok\":true'* ]]"
+check "kept: ... through shsrv, and it runs" x_wait_field x1.pkg state installing 10
+xpost installs/cancel -X POST > /dev/null
+check "cancel all: stops an install through shsrv too (it is cancelled, not left to finish)" x_wait_field x1.pkg state ready 15
+check "cancel all: ... with its note, and its files are kept" test "$(xfield x1.pkg note)" = "Cancelled." -a -s "$(xpath x1.pkg)"
+# cleaned up after an install: it leaves the list
+curl -s -m 20 -H 'X-Debrid-Manager: 1' --data-urlencode "path=$(xpath x2.pkg)" "$xbase/api/installs/add" > /dev/null
+sleep 2
+mkrec install "$iu" PPSA86202 base 01.000
+check "kept: an installed item is confirmed and its files removed" x_wait_field x2.pkg cleanup deleted 60
+sleep 1
+x_stop
+x_start
+check "kept: ... and a cleaned-up item is not on the list after a restart" x_wait_items "x1.pkg" 15
+check "kept: ... only what is left is written down" bash -c "! grep -q 'x2' $work/app-x/installs.txt && grep -q 'x1' $work/app-x/installs.txt"
+# dismissed: off the screen, files untouched, and it stays off
+x1p=$(xpath x1.pkg)
+check "dismiss: an item is taken off the Install screen" bash -c "[[ \$(curl -s -m 20 -H 'X-Debrid-Manager: 1' --data-urlencode 'path=$x1p' -w '%{http_code}' -o /dev/null $xbase/api/installs/dismiss) == 200 ]]"
+check "dismiss: ... it is gone from the list" x_wait_items "" 5
+check "dismiss: ... and its files are exactly where they were" test -s "$x1p"
+xpost installs/rescan -X POST > /dev/null
+sleep 3
+check "dismiss: ... it does not come back with a new listing" x_wait_items "" 2
+x_stop
+x_start
+sleep 3
+check "dismiss: ... or after a restart" x_wait_items "" 2
+check "dismiss: an item that is not on the list is refused" bash -c "[[ \$(curl -s -m 20 -H 'X-Debrid-Manager: 1' --data-urlencode 'path=$x1p' -w '%{http_code}' -o /dev/null $xbase/api/installs/dismiss) == 404 ]]"
+# files gone: it leaves the list
+mkpack x3.zip "realpkg,x3.pkg,PPSA86203,base,01.000"
+x_fetch x3.zip x3
+check "gone: another download is listed" x_wait_items "x3.pkg" 15
+x3p=$(xpath x3.pkg)
+xpost jobs/clear -X POST > /dev/null
+rm -f "$x3p"
+xpost installs/rescan -X POST > /dev/null
+check "gone: when its files are gone it leaves the Install screen" x_wait_items "" 15
+x_stop
+x_start
+sleep 3
+check "gone: ... and it is not remembered after a restart" bash -c "! grep -q 'x3' $work/app-x/installs.txt"
+check "gone: ... nothing is listed after the restart" x_wait_items "" 3
+x_stop
+
 ictl version_status=200
 ictl "caps=$(python3 -I -c 'print(",".join(["web_ui","storage_space","list_images","list_games","game_info","game_data_sizes","pkg_install","pkg_browser_stream","game_icon","install_game_source","storage_job_status","storage_job_cancel","add_manual_source","rescan"]))')"
+
+# ---------- the final review's fixes, with ShadowMountPlus ----------
+# cancelling an item that is not being installed does not stop the install that runs
+mkpack m1.zip "pkg,PPSA86301-base.pkg,PPSA86301,base,01.000.000" "pkg,PPSA86302-base.pkg,PPSA86302,base,01.000.000"
+ifetch m1.zip m1 > /dev/null
+ipost installs/rescan -X POST > /dev/null
+wait_item PPSA86302-base.pkg 15 || true
+sleep 1
+ictl install_ms=6000
+ireq PPSA86302-base.pkg > /dev/null
+check "cancel: an install runs" wait_field PPSA86302-base.pkg state installing 10
+ipost installs/cancel --data-urlencode "path=$(ipath PPSA86301-base.pkg)" > /dev/null
+sleep 1.5
+check "cancel: cancelling another item (not being installed) does not stop it" bash -c "[[ \$(ifield PPSA86302-base.pkg state) == installing ]]"
+check "cancel: ... it finishes" wait_field PPSA86302-base.pkg state installed 30
+check "cancel: ... and the other item is untouched" bash -c "[[ \$(ifield PPSA86301-base.pkg state) == ready && \$(ifield PPSA86301-base.pkg note) == '' ]]"
+ictl install_ms=600
+
+# a base that ShadowMountPlus lists as installed and then as not installed (it was uninstalled): the mark goes
+mkpack m4.zip "pkg,PPSA86501-base.pkg,PPSA86501,base,01.000.000"
+ifetch m4.zip m4 > /dev/null
+curl -s -H 'Content-Type: application/json' --data '{"title_id":"PPSA86501","title_name":"Gone","version":"01.000.000","base_version":"01.000.000","installed":true,"installed_pkg":true,"path":"/user/app/PPSA86501/app.pkg","source_type":"pkg","patch":{"installed":false,"version":"","size_bytes":0},"dlc":[]}' "$imockurl/control/game" > /dev/null
+ipost installs/rescan -X POST > /dev/null
+wait_item PPSA86501-base.pkg 15 || true
+check "uninstalled: a base that ShadowMountPlus lists as installed is marked" wait_field PPSA86501-base.pkg already_installed True 15
+curl -s -H 'Content-Type: application/json' --data '{"title_id":"PPSA86501","title_name":"Gone","version":"01.000.000","base_version":"01.000.000","installed":false,"installed_pkg":false,"path":"/user/app/PPSA86501/app.pkg","source_type":"pkg","patch":{"installed":false,"version":"","size_bytes":0},"dlc":[]}' "$imockurl/control/game" > /dev/null
+sleep 2.5
+ipost installs/rescan -X POST > /dev/null
+check "uninstalled: ... and the mark goes when it is listed as not installed any more" wait_field PPSA86501-base.pkg already_installed False 15
+check "uninstalled: ... with no version left over" bash -c "[[ \$(ifield PPSA86501-base.pkg installed_version) == '' ]]"
+
+# listing again is capped: ten requests in a second are not ten listings
+sleep 2.5
+: > "$work/imock.log"
+for _ in $(seq 10); do ipost installs/rescan -X POST > /dev/null; sleep 0.1; done
+sleep 6
+check "rescan: ten requests in a second list a download at most twice" bash -c "[[ \$(grep -cE 'packages \{\"path\": ?\"$idl/m1\"' $work/imock.log) -le 2 ]]"
+check "rescan: ... and it was listed again" bash -c "[[ \$(grep -cE 'packages \{\"path\": ?\"$idl/m1\"' $work/imock.log) -ge 1 ]]"
+
+# a base whose installed version ShadowMountPlus does not give: the console's own records say (a copy of the app that
+# waits long enough for them to settle)
+x_stop 2>/dev/null || true
+x_start DEBRID_TEST_VERIFY_MS=12000 DEBRID_TEST_SETTLE_MS=1500 TORBOX_APP_DIR=$work/app-m3 TORBOX_DOWNLOADS=$work/inst/dl4
+xpost settings -d delete_after_install=1 -d auto_install=0 > /dev/null
+ictl blank_base_version=1
+mkpack m3.zip "pkg,PPSA86401-base.pkg,PPSA86401,base,01.000.000" "pkg,PPSA86402-base.pkg,PPSA86402,base,01.000.000"
+xdl=$work/inst/dl4
+x_fetch m3.zip m3
+check "no base version: both are listed" x_wait_items "PPSA86401-base.pkg PPSA86402-base.pkg" 15
+mkrow PPSA86402
+mkrec install "$iu" PPSA86402 base 01.000.000 size=100000
+curl -s -m 20 -H 'X-Debrid-Manager: 1' --data-urlencode "path=$(xpath PPSA86401-base.pkg)" "$xbase/api/installs/add" > /dev/null
+check "no base version: nothing in the records: it is installed, but not confirmed" x_wait_field PPSA86401-base.pkg cleanup kept 60
+check "no base version: ... with the reason, and its files kept" test "$(xfield PPSA86401-base.pkg confirmed)" = False -a "$(xfield PPSA86401-base.pkg kept_reason)" = "The installed version of the game could not be read." -a -s "$(xpath PPSA86401-base.pkg)"
+curl -s -m 20 -H 'X-Debrid-Manager: 1' --data-urlencode "path=$(xpath PPSA86402-base.pkg)" "$xbase/api/installs/add" > /dev/null
+check "no base version: the records agree: it is confirmed and removed, as a patch is" x_wait_field PPSA86402-base.pkg cleanup deleted 60
+ictl blank_base_version=
+x_stop
 
 ipost quit -X POST > /dev/null
 sleep 1

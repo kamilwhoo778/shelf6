@@ -38,7 +38,7 @@ and every call it makes is in this table, with the tests, ShadowMountPlus's use 
 | `POST download`, `POST install`, `POST stream`, `GET streams`, `POST stream/remove` | downloads and Stream Install |
 | `GET jobs`, `POST jobs/<action>` | the queue: pause, resume, cancel, remove, retry, password, move |
 | `GET/POST settings`, `GET space`, `GET dirs`, `POST mkdir` | settings and the folder picker |
-| `GET installs`, `GET installs/destinations`, `GET installs/icon`, `GET installs/art`, `POST installs/add`, `POST installs/cancel`, `POST installs/rescan` | the Install screen (see *Installing finished downloads*) |
+| `GET installs`, `GET installs/destinations`, `GET installs/icon`, `GET installs/art`, `POST installs/add`, `POST installs/cancel`, `POST installs/dismiss`, `POST installs/rescan` | the Install screen (see *Installing finished downloads*) |
 | `GET/POST update` | the service's own update check and install through Payload Manager |
 | `GET/POST title/update` | the title's update (see *Title updates*) |
 | `GET log`, `GET sha256`, `POST quit` | diagnostics: the log tail, a file's checksum, and `quit` (stops a running copy; a new copy asks an old server on the legacy port this) |
@@ -153,8 +153,12 @@ from the home screen.
 
 `GET /api/health` answers from memory only (no provider, no disk): `ok`, `app`, `version`, `protocol` (`DM_PROTOCOL`),
 `pid`, `port`, `mode`, `uptime_s` and `title_seen_ms_ago`. Any request that carries `X-Debrid-Manager-Title: <version>`
-updates the time the title was last seen; `title_seen_ms_ago` is -1 when none ever arrived, and the service treats the
-title as running when the last one is under 5 seconds old.
+updates the time the title was last seen; `title_seen_ms_ago` is -1 when none ever arrived. The service treats the
+title as running while such a request is still being answered (however long that takes: the title waits up to 20 s on
+a provider and 5 minutes for a service update, and sends nothing else on that connection) and for 5 seconds after the
+latest one began or ended. The title also sends `GET /api/health` with the header every 2 seconds from a thread of its
+own, so a slow provider call never looks like a closed title. `health` also carries `boot_id`, which is new for every
+start of the service: the title forgets what it knows about jobs when it changes (job numbers start again at 1).
 
 ## Title updates
 
@@ -183,12 +187,17 @@ The job: download to `<app dir>/title-update/`; check the SHA-256 against the as
 (a name starts with `PPSA97630/`, no `..`, no absolute name, no backslash, no links or devices, 2 GiB package, 4 GiB
 unpacked, `eboot.bin` and `sce_sys/param.json` present, `titleId` `PPSA97630`, `contentVersion` equal to the release's
 tag); unpack to `/data/homebrew/.PPSA97630.staged` with files the service creates itself (mode 755 or 644, never
-set-uid); wait while the title is running (a request with `X-Debrid-Manager-Title` in the last 5 seconds), at most 30
-minutes; then remove `.PPSA97630.previous`, rename `PPSA97630` to it, rename `.staged` to `PPSA97630` and check the
+set-uid); wait while the title is running (a request with `X-Debrid-Manager-Title` being answered, or begun or ended in
+the last 5 seconds), at most 30 minutes; then remove `.PPSA97630.previous`, rename `PPSA97630` to it, rename `.staged` to `PPSA97630` and check the
 live folder. A failed rename or check renames the folders back and says so. The live folder is never deleted, and a
-crash during the swap is repaired at the next start (a missing live folder gets `.previous` back). Afterwards the
-service POSTs `{"reset_attempts":true}` to ShadowMountPlus (`127.0.0.1:10101/api/v1/scan`, best effort) and starts the
-title (`sceSystemServiceLaunchApp`, PS5 only). Host builds read `DEBRID_HOMEBREW_DIR` (never on the console), plus
+crash during the swap is repaired at the next start (a missing live folder gets `.previous` back); when it removes
+`.previous` or `.staged` it does not cross into another drive. If ShadowMountPlus lists `PPSA97630` from another
+folder (for instance a USB drive's `homebrew` folder), the update is refused with a plain message instead of
+installing a second copy. Afterwards the service asks ShadowMountPlus to scan again (`scan` with
+`{"reset_attempts":true}`, through the same client as the installs, best effort) and starts the title
+(`sceSystemServiceLaunchApp`, PS5 only), but only when the title was open when the update was asked for and was still
+seen within a minute of the swap (`DEBRID_TITLE_RELAUNCH_MS` on the host): a title that was closed to play something
+is not started over it, and the new version is simply installed. Host builds read `DEBRID_HOMEBREW_DIR` (never on the console), plus
 `DEBRID_SMP_PORT`, `DEBRID_TITLE_WAIT_MS` and `DEBRID_TEST_TITLE_FAIL_*` files that make a step fail, for the tests.
 
 ## Installing finished downloads (ShadowMountPlus)
@@ -200,8 +209,8 @@ not); without it the `.pkg` files are found by their extension only. Only the ou
 listed or installed: a download that is still downloading, unpacking or moving is refused with the reason.
 
 **The SMP client.** One function builds every request and only the endpoints in a fixed table are sent: `version`,
-`packages`, `packages/icon` (GET), `packages/install`, `packages/queue`, `sources/install`, `games/storage/status`,
-`games/storage/cancel`, `scan`, `manual/add`, `storage`, `files/mkdir` and `games/info`. Anything else (every
+`packages`, `packages/icon` (GET), `packages/queue`, `sources/install`, `games/storage/status`,
+`games/storage/cancel`, `scan`, `storage`, `files/mkdir` and `games/info` (only what is called). Anything else (every
 uninstall, delete, eject, move or copy endpoint, a path with `..`, a different case) is refused and logged, and never
 leaves the process. Requests go to `127.0.0.1:10101` (`DEBRID_SMP_PORT` on the host), one per connection, as JSON
 of at most 4096 bytes, with a 1 s connect and a 10 s total time limit. `version` and its capabilities (`pkg_install`,
@@ -211,7 +220,19 @@ install runs or the title asks (every 3 s), and only then.
 
 **Paths from the client.** `installs/add`, `installs/icon` and `installs/art` take a path only when its real path
 (`realpath`, so links and `..` are resolved first) is inside the output of a finished download job under the
-download folder. `403 not_a_download` otherwise, `409 busy` while the job is not finished, `404 missing`.
+download folder, or of a download the Install screen kept (below). `403 not_a_download` otherwise, `409 busy` while the
+job is not finished, `404 missing`.
+
+**What stays on the Install screen.** The output of a finished download that holds something installable is written
+down in `installs.txt` in the service's data folder (whole file to a temporary name, then renamed), so the Install
+screen does not depend on the Downloads list: **Automatically remove completed entries**, **Clear finished** and a
+restart of the service (a title update brings one) leave it as it is. An output leaves the file when its files are gone,
+when nothing installable is left in it (all of it was installed and cleaned up, or dismissed), and a dismissed item
+(`POST /api/installs/dismiss`, `path=`) is remembered as dismissed until its file is gone. Dismissing only forgets the
+item: its files are never touched (`409` while it is being installed, `404` when it is not on the list). What was kept
+before a restart is not installed by itself when **Install automatically** is on. Listing everything again
+(`installs/rescan`) is done at most every 2 seconds, and the worker does not look at the downloads again while nothing
+changed (a signature of the jobs, a request to list again, ShadowMountPlus appearing or going, or 30 seconds).
 
 ### Routes
 
@@ -283,7 +304,8 @@ status and `{"ok":false,"error":"<sentence>","code":"...","needs_confirmation":f
 | `needs_smp` | 409 | Installing game folders and images needs ShadowMountPlus. (When it runs but is too old for this, it adds "The version that runs cannot do it: update it.") |
 | `already_installed` | 409 | Already installed. (`needs_confirmation`: send `confirm=1` to install it again) |
 | `older` | 409 | A newer version 01.010.000 is already installed. Installing this older one needs your confirmation. (`needs_confirmation`) |
-| `base_missing` | 409 | The base game is not installed. (`offer_base_first` and `base_path` when a finished download has the base: send `base_first=1` to add the base first, then this) |
+| `base_missing` | 409 | The base game is not installed. (`offer_base_first` and `base_path` when a finished download has the base and ShadowMountPlus can queue it: send `base_first=1` to add the base first, then this) |
+| `base_first_needs_smp` | 409 | Install the base game first, then this. (`base_first=1` without ShadowMountPlus: two installs through shsrv would start at once) |
 | `space` | 507 | There is not enough room on the console (or "on USB drive 1") to install this. It needs about 3.0 GB and 2.1 GB is free. |
 | `destination` | 400 | Choose one of the listed drives. |
 | `no_drives` | 400 | The drives could not be listed. Try again in a moment. |
@@ -292,8 +314,11 @@ Room needed is the installed size plus 5 % plus 1 GiB, on the destination drive 
 console's `/user` for a PKG. A refused request never reaches SMP; the worker checks again with fresh numbers.
 Auto-install skips what is installed already (same or newer) and what lacks its base.
 
-`POST /api/installs/cancel` with `path=` (or no path: everything) answers `{"ok":true}`; it removes the item from SMP's
-queue or cancels the running copy job (`games/storage/cancel`), and a PKG install running through shsrv is stopped.
+`POST /api/installs/cancel` with `path=` (or no path: everything) answers `{"ok":true}`; it stops what belongs to the
+item and nothing else: it removes the item from SMP's queue, cancels the SMP job that is running it (a package that is
+the queue's current entry, or the copy job of a folder or image), or stops its shsrv install. An item that is not being
+installed, or that has left the queue and is being checked, is left alone, and so is a job SMP runs for anything else.
+With no path, every install of ours is stopped the same way (the user's own entries in SMP's queue stay).
 `404` with an error for a path that is not an item. `POST /api/installs/rescan` lists the downloads again (their installed state changes
 while the title is away) and answers `{"ok":true}`.
 
@@ -321,7 +346,8 @@ that is not `pic0` or `pic1` is `400`.
 `POST /api/settings` takes these form fields too, and `GET /api/settings` reports them (they are kept in
 `settings.txt`):
 
-- `auto_install=0|1` (default 0): when a download is classified, its installable `.pkg` files go to SMP's queue by
+- `auto_install=0|1` (default 0): needs ShadowMountPlus (without it nothing is installed by itself; the title says
+  "Needs ShadowMountPlus" on that row). When a download is classified, its installable `.pkg` files go to SMP's queue by
   themselves, base first, then patches, then DLC, also when the title is closed. Only what finished while it was on
   (so turning it on never installs old downloads); what is installed already, or lacks its base, is skipped; game
   folders and images are never copied by themselves.
@@ -333,7 +359,7 @@ that is not `pic0` or `pic1` is `400`.
 With `delete_after_install` on, the item's own files are removed only after a positive check, never on doubt:
 
 - PKG through SMP: the queue ran it without an error and a fresh `games/info` agrees (retried for 30 s). Base: it is
-  installed with the package's version. Patch: `patch.installed` and `patch.version` equal to the package's. DLC: the
+  installed with the package's version, or, when SMP gives no `base_version`, as the console's own records say (as for a patch). Patch: `patch.installed` and `patch.version` equal to the package's. DLC: the
   package's `content_id` is in `dlc`.
 - Folder or image through `sources/install`: the job finished without an error, the copy has `eboot.bin` and
   `sce_sys/param.json` with the same `titleId` and `contentVersion` as the source, and `games/info` lists the title
@@ -344,7 +370,8 @@ With `delete_after_install` on, the item's own files are removed only after a po
   after an install through shsrv.
 
 What is removed is that one `.pkg`, folder or image, plus the job's archives when every item of the job is installed
-and removed. The one remover (`remove_download`) uses `lstat`, never follows a link, does not cross devices, and refuses
+and removed and the archive was unpacked completely (with **Unpack archives** off, or for an archive whose content was
+never extracted, it is kept). Just before it deletes, the service looks again that the download is still finished. The one remover (`remove_download`) uses `lstat`, never follows a link, does not cross devices, and refuses
 a path that is not inside the job's output, an output that is not inside the download folder, the download folder
 itself, and anything another queued or running install still uses.
 
@@ -507,7 +534,7 @@ APIs used:
   `/api/transfer/list`, `/api/transfer/directdl`.
 - GitHub: the latest release of this repository (update check) and its assets `PPSA97630.zip` (+ `.sha256`).
 - ShadowMountPlus: `POST /api/v1/scan` with `{"reset_attempts":true}` after a title update (best effort); for installing:
-  `version`, `packages`, `packages/icon`, `packages/queue`, `packages/install`, `sources/install`, `games/info`,
+  `version`, `packages`, `packages/icon`, `packages/queue`, `sources/install`, `games/info`,
   `games/storage/status`, `games/storage/cancel`, `storage`, `files/mkdir` (see the section above).
 
 ## Credits and license

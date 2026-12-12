@@ -45,6 +45,10 @@
 #define MAX_DESTS 16
 #define VERIFY_MS verify_ms() // how long to wait for SMP to show an installation (30 s)
 #define GIB (1024ll * 1024 * 1024)
+#define RESCAN_MIN_MS 2000       // the title asks for a new listing each time the Install screen is wanted: at most this often
+#define ROOTS_REFRESH_MS 30000   // the roots are looked at again at least this often (kept files may have gone)
+#define MAX_KNOWN 256
+#define MAX_DISMISSED 256
 
 // ---------- small helpers ----------
 
@@ -133,17 +137,16 @@ static void strip_slash(char *s) {
 // ---------- the SMP client ----------
 
 // The only endpoints this service may call. A path that is not here is a programming error: it is refused and logged.
-// The first ten are the ones the spec names; storage, files/mkdir and games/info are read or create-a-folder calls the
-// install needs (drives and their space, the homebrew folder, the check that an install shows). None of them can
-// delete or uninstall anything.
+// Only what is called is listed. `scan` asks it to look again (after a title update) and games/info, storage and
+// files/mkdir are read or create-a-folder calls the install needs (drives and their space, the homebrew folder, the check
+// that an install shows). None of them can delete or uninstall anything.
 static const struct {
     const char *name;
     int get; // 1: GET with a query, 0: POST with a JSON body
 } k_endpoints[] = {
-    {"version", 0},           {"packages", 0},      {"packages/icon", 1},          {"packages/install", 0},
-    {"packages/queue", 0},    {"sources/install", 0}, {"games/storage/status", 0}, {"games/storage/cancel", 0},
-    {"scan", 0},              {"manual/add", 0},    {"storage", 0},                {"files/mkdir", 0},
-    {"games/info", 0},
+    {"version", 0},           {"packages", 0},        {"packages/icon", 1},          {"packages/queue", 0},
+    {"sources/install", 0},   {"games/storage/status", 0}, {"games/storage/cancel", 0}, {"scan", 0},
+    {"storage", 0},           {"files/mkdir", 0},     {"games/info", 0},
 };
 
 static int endpoint_allowed(const char *name, int get) {
@@ -289,6 +292,7 @@ typedef struct {
     char token[33];            // installing through shsrv: the stream's token
     long long smp_job;         // the SMP storage job that does it
     int cancel_requested, auto_tried, q_completed_seen, queued_in_smp, ok_evidence;
+    int was_head, q_ahead;     // seen as the entry the queue is working on; how many entries were ahead of it when last seen
     int64_t done, total;       // progress
     int cleanup, confirmed;
     char kept_reason[200];
@@ -300,7 +304,8 @@ typedef struct {
 typedef struct {
     char path[1800], folder[1024], busy[64];
     int root_is_file, ready, first_job, mode, dirty, seen;
-} root_t; // mode: how it was classified (1 through SMP, 2 by extension), 0 not yet
+    int remembered; // no job of the Downloads list is behind it: it is on the list of kept outputs (see "what stays")
+} root_t; // mode: how it was classified (1 through SMP, 2 by extension), 0 not yet; dirty: a count of the requests to list it again
 
 typedef struct {
     char path[1024], title_id[16], title_name[160], kind[8], version[24], icon_rev[64];
@@ -356,6 +361,11 @@ static int g_nactions;
 static int64_t g_polled_ms, g_asked_ms;
 static int g_started, g_fails; // the worker runs; consecutive polls SMP did not answer
 static unsigned g_revision;
+static unsigned g_roots_sig;    // dl_outputs_signature() when the roots were last made
+static int g_roots_valid;
+static int64_t g_roots_ms;      // when they were last made
+static int64_t g_rescan_ms;     // when a rescan was last applied
+static int g_rescan_pending;    // one came sooner than RESCAN_MIN_MS after that
 
 static int caps_usable(const caps_t *c) { return c->ok && c->pkg_install; }
 
@@ -393,6 +403,16 @@ static void caps_refresh(int force) {
     if (c.ok != g_caps.ok || c.pkg_install != g_caps.pkg_install || c.install_source != g_caps.install_source) g_revision++;
     g_caps = c;
     pthread_mutex_unlock(&g_lock);
+}
+
+// Asks ShadowMountPlus to scan again and forget its failed attempts (the title update does this once the new title is in
+// place): best effort, 1 when it answered.
+int smp_scan(void) {
+    smp_resp r;
+    smp_post("scan", "{\"reset_attempts\":true}", &r);
+    int ok = r.http >= 200 && r.http < 300;
+    resp_free(&r);
+    return ok;
 }
 
 // ---------- the drives ----------
@@ -669,6 +689,20 @@ static int game_info(const char *title_id, smp_resp *r) {
     return r->ok && r->body.data;
 }
 
+// The folder ShadowMountPlus lists a title from. 1 when it answered (path is "" when it does not list the title), 0 when
+// it did not answer.
+int smp_game_path(const char *title_id, char *path, size_t len) {
+    path[0] = 0;
+    smp_resp r;
+    int ok = game_info(title_id, &r);
+    if (ok) {
+        jstr(r.body.data, "path", path, len);
+        strip_slash(path);
+    }
+    resp_free(&r);
+    return ok;
+}
+
 // What an item's own installation looks like in a games/info answer: 0 not installed, 1 the same version is
 // installed (or one whose version cannot be told), 2 a newer one is. ver gets the installed version.
 static int relation(const item *it, const char *info, char *ver, size_t vlen) {
@@ -724,6 +758,140 @@ static void drop_item_locked(int i) {
     g_nitems--;
 }
 
+// ---------- what stays on the Install screen ----------
+
+// A finished download's output that holds something installable is remembered here, in a small file of the service's own
+// data folder, so the Install screen does not depend on the Downloads list: "Automatically remove completed entries",
+// "Clear finished" and a restart of the service (a title update brings one) leave it as it is. An output leaves the list
+// when its files are gone, when nothing installable is left in it (all of it was installed and cleaned up, or dismissed),
+// and an item the user dismissed is remembered as dismissed (its files are never touched) until its file is gone.
+// The file is written whole to a temporary name and renamed over the old one. Lines, tab separated:
+//   R <1 when the output is a file> <download folder> <output>
+//   D <path of a dismissed item>
+typedef struct {
+    char root[1800], folder[1024];
+    int root_is_file;
+} known_t;
+
+static known_t g_known[MAX_KNOWN];
+static int g_nknown;
+static char g_dismissed[MAX_DISMISSED][1024];
+static int g_ndismissed;
+static int g_known_dirty;
+static pthread_mutex_t g_known_file_lock = PTHREAD_MUTEX_INITIALIZER; // taken before g_lock, never inside it
+
+static int plain_path(const char *p) { return p[0] == '/' && !strpbrk(p, "\t\r\n"); }
+
+static const char *known_file(void) {
+    static char path[700];
+    snprintf(path, sizeof path, "%s/installs.txt", plat_app_dir());
+    return path;
+}
+
+static int known_find_locked(const char *root) {
+    for (int i = 0; i < g_nknown; i++)
+        if (!strcmp(g_known[i].root, root)) return i;
+    return -1;
+}
+
+static void known_add_locked(const char *root, const char *folder, int root_is_file) {
+    if (known_find_locked(root) >= 0 || g_nknown >= MAX_KNOWN || !plain_path(root) || !plain_path(folder)) return;
+    known_t *k = &g_known[g_nknown++];
+    snprintf(k->root, sizeof k->root, "%s", root);
+    snprintf(k->folder, sizeof k->folder, "%s", folder);
+    k->root_is_file = root_is_file;
+    g_known_dirty = 1;
+}
+
+static void known_remove_locked(const char *root) {
+    int i = known_find_locked(root);
+    if (i < 0) return;
+    memmove(&g_known[i], &g_known[i + 1], (size_t)(g_nknown - i - 1) * sizeof g_known[0]);
+    g_nknown--;
+    g_known_dirty = 1;
+}
+
+static int dismissed_find_locked(const char *path) {
+    for (int i = 0; i < g_ndismissed; i++)
+        if (!strcmp(g_dismissed[i], path)) return i;
+    return -1;
+}
+
+static void dismissed_add_locked(const char *path) {
+    if (dismissed_find_locked(path) >= 0 || !plain_path(path) || strlen(path) >= sizeof g_dismissed[0]) return;
+    if (g_ndismissed == MAX_DISMISSED) { // the oldest goes
+        memmove(g_dismissed[0], g_dismissed[1], (size_t)(MAX_DISMISSED - 1) * sizeof g_dismissed[0]);
+        g_ndismissed--;
+    }
+    snprintf(g_dismissed[g_ndismissed++], sizeof g_dismissed[0], "%s", path);
+    g_known_dirty = 1;
+}
+
+// Writes the list if it changed. Called without g_lock.
+static void known_flush(void) {
+    pthread_mutex_lock(&g_known_file_lock);
+    sbuf b;
+    sb_init(&b);
+    pthread_mutex_lock(&g_lock);
+    int dirty = g_known_dirty;
+    g_known_dirty = 0;
+    if (dirty) {
+        for (int i = 0; i < g_nknown; i++) sb_printf(&b, "R\t%d\t%s\t%s\n", g_known[i].root_is_file, g_known[i].folder, g_known[i].root);
+        for (int i = 0; i < g_ndismissed; i++) sb_printf(&b, "D\t%s\n", g_dismissed[i]);
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (dirty) {
+        char tmp[720];
+        snprintf(tmp, sizeof tmp, "%s.tmp", known_file());
+        int ok = 0;
+        int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd >= 0) {
+            size_t at = 0;
+            while (at < b.len) {
+                ssize_t n = write(fd, b.data + at, b.len - at);
+                if (n <= 0) break;
+                at += (size_t)n;
+            }
+            ok = at == b.len && fsync(fd) == 0;
+            close(fd);
+        }
+        if (!ok || rename(tmp, known_file())) {
+            plat_log("installs: could not save the list of kept downloads (%s)", strerror(errno));
+            unlink(tmp);
+            pthread_mutex_lock(&g_lock);
+            g_known_dirty = 1; // tried again with the next change
+            pthread_mutex_unlock(&g_lock);
+        }
+    }
+    sb_free(&b);
+    pthread_mutex_unlock(&g_known_file_lock);
+}
+
+// At start: what was kept. Each line is checked; one that is not what it should be is ignored.
+static void known_load(void) {
+    FILE *f = fopen(known_file(), "rb");
+    if (!f) return;
+    char line[4000];
+    pthread_mutex_lock(&g_lock);
+    while (fgets(line, sizeof line, f)) {
+        size_t n = strlen(line);
+        if (n && line[n - 1] == '\n') line[--n] = 0;
+        if (line[0] == 'R' && line[1] == '\t') {
+            char *file = line + 2, *folder = strchr(file, '\t');
+            if (!folder) continue;
+            *folder++ = 0;
+            char *root = strchr(folder, '\t');
+            if (!root) continue;
+            *root++ = 0;
+            if (plain_path(folder) && plain_path(root) && strcmp(folder, root) && inside(folder, root) && plat_path_allowed(folder))
+                known_add_locked(root, folder, file[0] == '1');
+        } else if (line[0] == 'D' && line[1] == '\t' && plain_path(line + 2)) dismissed_add_locked(line + 2);
+    }
+    g_known_dirty = 0;
+    pthread_mutex_unlock(&g_lock);
+    fclose(f);
+}
+
 // Lists a root again and brings the table up to date; what an install has recorded about an item is kept.
 static void classify_root(int ri) {
     root_t rt;
@@ -764,13 +932,15 @@ static void classify_root(int ri) {
     for (int i = 0; i < g_nitems; i++)
         if (!strcmp(g_items[i].root, rt.path)) g_items[i].listed = 0;
     for (int i = 0; i < nf; i++) {
+        if (dismissed_find_locked(f[i].path) >= 0) continue; // the user took it off the list; its files are as they were
         item *it = find_item_locked(f[i].path);
         if (!it) {
             if (g_nitems >= MAX_ITEMS) continue;
             it = &g_items[g_nitems++];
             memset(it, 0, sizeof *it);
             snprintf(it->path, sizeof it->path, "%s", f[i].path);
-            it->auto_tried = !auto_on; // only what turns up while the setting is on is installed by itself
+            // Only what turns up while the setting is on is installed by itself: not what was downloaded before a restart.
+            it->auto_tried = !auto_on || rt.remembered;
         }
         snprintf(it->root, sizeof it->root, "%s", rt.path);
         snprintf(it->folder, sizeof it->folder, "%s", rt.folder);
@@ -800,10 +970,20 @@ static void classify_root(int ri) {
         drop_item_locked(i);
     }
     g_roots[ri].mode = mode;
-    g_roots[ri].dirty = 0;
+    // A request to list it again that came while this ran stays (the count is not the one this started from).
+    if (g_roots[ri].dirty == rt.dirty) g_roots[ri].dirty = 0;
+    // The output is kept for the Install screen while something installable is in it, and forgotten when nothing is.
+    int live = 0;
+    for (int i = 0; i < g_nitems; i++) {
+        const item *it = &g_items[i];
+        if (!strcmp(it->root, rt.path) && it->cleanup != CL_DELETED && (it->listed || item_busy(it) || it->verifying)) live++;
+    }
+    if (live) known_add_locked(rt.path, rt.folder, rt.root_is_file);
+    else known_remove_locked(rt.path);
     g_revision++;
     pthread_mutex_unlock(&g_lock);
     free(f);
+    known_flush();
     if (mode != 1) { // without SMP: what is installed, from the console's own records
         pthread_mutex_lock(&g_lock);
         int cnt = g_nitems;
@@ -846,7 +1026,17 @@ static void classify_root(int ri) {
     pthread_mutex_unlock(&g_lock);
     for (int i = 0; snap && i < n; i++) {
         item *it = &snap[i];
-        if (strcmp(it->root, rt.path) || !it->title_id[0] || !(it->installed || it->base_installed || strcmp(it->kind, "base"))) continue;
+        if (strcmp(it->root, rt.path) || !it->title_id[0]) continue;
+        if (!(it->installed || it->base_installed || strcmp(it->kind, "base"))) { // SMP lists it as not installed (any more)
+            pthread_mutex_lock(&g_lock);
+            item *gone = find_item_locked(it->path);
+            if (gone) {
+                gone->rel = 0;
+                gone->installed_version[0] = 0;
+            }
+            pthread_mutex_unlock(&g_lock);
+            continue;
+        }
         int k;
         for (k = 0; k < ngi && strcmp(gi[k].id, it->title_id); k++) {}
         if (k == ngi) {
@@ -1064,6 +1254,17 @@ static int verify_item(const item *it, char *why, size_t wlen, long long *seen) 
             if (ver[0] && it->version[0] && ver_cmp(ver, it->version) != 0) {
                 snprintf(why, wlen, "A different version of the game is installed.");
                 rc = V_INSTALLED;
+            } else if (!ver[0]) { // installed, but ShadowMountPlus gives no version: the console's records may say
+                char rwhy[300] = "";
+                long long rseen = 0;
+                if (verify_from_records(it, rwhy, sizeof rwhy, &rseen) == V_SETTLING) {
+                    rc = V_SETTLING;
+                    *seen = rseen;
+                    snprintf(why, wlen, "%s", rwhy);
+                } else {
+                    snprintf(why, wlen, "The installed version of the game could not be read.");
+                    rc = V_INSTALLED;
+                }
             } else rc = V_STRICT;
         }
     } else { // a folder or image copied by SMP to dest, which registers the copy
@@ -1320,14 +1521,27 @@ static int locate(const char *path, char *real, size_t rl, char *root, size_t ro
             if (!strcmp(o[k].root, o[i].root) && !o[k].ready && busy < 0) busy = k;
         if (busy >= 0) break;
     }
+    char kept[1800] = "";
+    if (found < 0) { // no job of the Downloads list: a kept output (what stays on the Install screen) may hold it
+        pthread_mutex_lock(&g_lock);
+        known_t *known = malloc((size_t)(g_nknown ? g_nknown : 1) * sizeof *known);
+        int nknown = known ? g_nknown : 0;
+        if (known) memcpy(known, g_known, (size_t)nknown * sizeof *known);
+        pthread_mutex_unlock(&g_lock);
+        for (int k = 0; k < nknown && !kept[0]; k++) {
+            char rr[PATH_MAX];
+            if (realpath(known[k].root, rr) && inside(rr, rp)) snprintf(kept, sizeof kept, "%s", known[k].root);
+        }
+        free(known);
+    }
     int rc = 0;
-    if (found < 0) {
+    if (found < 0 && !kept[0]) {
         refuse(r, 403, "not_a_download", "That is not part of a finished download.");
         rc = -1;
     } else if (busy >= 0) {
         refuse(r, 409, "busy", "This download is not ready to install. %s", o[busy].busy);
         rc = -1;
-    } else snprintf(root, rootl, "%s", o[found].root);
+    } else snprintf(root, rootl, "%s", found >= 0 ? o[found].root : kept);
     free(o);
     return rc;
 }
@@ -1402,9 +1616,11 @@ static int add_checked(const char *path, const char *dest_arg, int confirm, int 
     } else {
         int base = -1, bs = base_status_locked(it, &base);
         if (bs == 2) refuse(r, 409, "base_missing", "The base game is not installed.");
+        else if (bs == 1 && base_first && !caps_usable(&caps)) // two installs through shsrv would start at once
+            refuse(r, 409, "base_first_needs_smp", "Install the base game first, then this.");
         else if (bs == 1 && !base_first) {
             refuse(r, 409, "base_missing", "The base game is not installed.");
-            r->offer_base = 1;
+            r->offer_base = caps_usable(&caps); // without ShadowMountPlus there is no queue to put it ahead in
             snprintf(r->base_path, sizeof r->base_path, "%s", g_items[base].path);
         } else rc = 0;
         if (rc == 0 && bs == 1) snprintf(r->base_path, sizeof r->base_path, "%s", g_items[base].path);
@@ -1468,6 +1684,7 @@ static int add_checked(const char *path, const char *dest_arg, int confirm, int 
     it->queued_in_smp = 0;
     it->verifying = 0;
     it->ok_evidence = 0;
+    it->was_head = it->q_ahead = 0;
     it->settle_size = it->settle_since_ms = 0;
     it->done = it->total = 0;
     snprintf(it->dest, sizeof it->dest, "%s", dest_path);
@@ -1605,7 +1822,7 @@ static void item_set_failed(const char *path, const char *msg) {
 
 static void roots_dirty_locked(const char *root) {
     for (int i = 0; i < g_nroots; i++)
-        if (!strcmp(g_roots[i].path, root)) g_roots[i].dirty = 1;
+        if (!strcmp(g_roots[i].path, root)) g_roots[i].dirty++;
 }
 
 static void roots_dirty(const char *root) {
@@ -1753,32 +1970,75 @@ static void run_install(const char *path) {
     free(snap);
 }
 
+// Does the job SMP is working on belong to an install of ours? Called with g_lock held.
+static int cur_job_is_ours_locked(const item *only) {
+    if (!g_cur.valid || !g_cur.active) return 0;
+    for (int i = 0; i < g_nitems; i++) {
+        const item *o = &g_items[i];
+        if ((only && o != only) || !item_busy(o) || o->verifying) continue;
+        if ((o->smp_job && o->smp_job == g_cur.job_id) || (g_cur.source[0] && !strcmp(g_cur.source, o->path))) return 1;
+    }
+    return 0;
+}
+
+// Stops what belongs to the item, and nothing else: a job that SMP runs for another reason, or the next package of a
+// batch whose entry for this one has finished, is left alone.
 static void run_cancel(const char *path) {
     pthread_mutex_lock(&g_lock);
     item *it = path[0] ? find_item_locked(path) : NULL;
-    int which = 0; // 1 take it out of the queue, 2 cancel the running job, 3 stop its shsrv install
-    long long job = 0;
-    char token[33] = "";
+    int remove_one = 0;      // take it out of SMP's queue
+    long long job = 0;       // cancel this SMP job
+    int clear_ours = 0;      // cancel everything of ours that waits in SMP's queue
+    char tokens[16][33];     // stop these shsrv installs
+    int ntok = 0;
+    char waiting[32][1024];  // ours that wait in SMP's queue
+    int nwaiting = 0;
     if (it && it->state == IS_STARTING) {
         it->state = IS_READY;
         snprintf(it->note, sizeof it->note, "Cancelled.");
     } else if (it) {
-        it->cancel_requested = 1;
-        if (it->token[0]) which = 3, snprintf(token, sizeof token, "%s", it->token);
-        else if (it->state == IS_QUEUED && !(g_queue.running && g_queue.n && !strcmp(g_queue.e[0].path, path))) which = 1;
-        else {
-            job = it->smp_job ? it->smp_job : g_cur.job_id;
-            which = 2;
+        int head = it->queued_in_smp && g_queue.running && g_queue.n && !strcmp(g_queue.e[0].path, path);
+        if (it->token[0] && !it->verifying) {
+            snprintf(tokens[ntok++], sizeof tokens[0], "%s", it->token);
+            it->cancel_requested = 1;
+        } else if (it->state == IS_QUEUED && it->queued_in_smp && !head) {
+            remove_one = 1;
+            it->cancel_requested = 1;
+        } else if (it->verifying || !item_busy(it)) {
+            // nothing of it runs any more (it left the queue, or it is not being installed): there is nothing to stop
+        } else if (strcmp(it->source_type, "pkg")) { // a folder or image: the SMP job it started is its own
+            if (it->smp_job) job = it->smp_job;
+            it->cancel_requested = 1;
+        } else if (head && cur_job_is_ours_locked(it)) {
+            job = it->smp_job && it->smp_job == g_cur.job_id ? it->smp_job : g_cur.job_id;
+            it->cancel_requested = 1;
         }
-    } else if (!path[0]) { // everything: the running job and what waits
-        which = 2;
-        job = g_cur.active ? g_cur.job_id : 0;
-        for (int i = 0; i < g_nitems; i++)
-            if (item_busy(&g_items[i])) g_items[i].cancel_requested = 1;
+    } else if (!path[0]) { // everything of ours: what runs and what waits
+        if (cur_job_is_ours_locked(NULL)) job = g_cur.job_id;
+        for (int i = 0; i < g_nitems; i++) {
+            item *o = &g_items[i];
+            if (!item_busy(o) || o->verifying) continue;
+            o->cancel_requested = 1;
+            if (o->token[0] && ntok < 16) snprintf(tokens[ntok++], sizeof tokens[0], "%s", o->token);
+            else if (!o->token[0] && !strcmp(o->source_type, "pkg") && o->queued_in_smp && o->state == IS_QUEUED && nwaiting < 32)
+                snprintf(waiting[nwaiting++], sizeof waiting[0], "%s", o->path);
+            else if (!o->token[0] && strcmp(o->source_type, "pkg") && o->smp_job && o->smp_job != job) {
+                // a folder or image job runs next to the package queue: its own job is cancelled with the rest (below)
+                clear_ours = 1;
+            }
+        }
     }
+    // the SMP jobs of folders and images, for everything
+    long long folder_jobs[8];
+    int nfolder = 0;
+    if (!path[0] && clear_ours)
+        for (int i = 0; i < g_nitems && nfolder < 8; i++)
+            if (item_busy(&g_items[i]) && !g_items[i].token[0] && strcmp(g_items[i].source_type, "pkg") && g_items[i].smp_job &&
+                g_items[i].smp_job != job)
+                folder_jobs[nfolder++] = g_items[i].smp_job;
     g_revision++;
     pthread_mutex_unlock(&g_lock);
-    if (which == 1) {
+    if (remove_one) {
         sbuf req;
         sb_init(&req);
         sb_puts(&req, "{\"action\":\"remove\",\"path\":");
@@ -1788,20 +2048,28 @@ static void run_cancel(const char *path) {
         smp_post("packages/queue", req.data, &r);
         sb_free(&req);
         resp_free(&r);
-    } else if (which == 2) {
-        if (!path[0]) {
-            smp_resp r;
-            smp_post("packages/queue", "{\"action\":\"clear\"}", &r);
-            resp_free(&r);
-        }
-        if (job) {
-            char req[64];
-            snprintf(req, sizeof req, "{\"job_id\":%lld}", job);
-            smp_resp r;
-            smp_post("games/storage/cancel", req, &r);
-            resp_free(&r);
-        }
-    } else if (which == 3) stream_remove(token, 1);
+    }
+    for (int i = 0; i < nwaiting; i++) { // only ours: the user's own entries in SMP's queue stay
+        sbuf req;
+        sb_init(&req);
+        sb_puts(&req, "{\"action\":\"remove\",\"path\":");
+        sb_json_str(&req, waiting[i]);
+        sb_puts(&req, "}");
+        smp_resp r;
+        smp_post("packages/queue", req.data, &r);
+        sb_free(&req);
+        resp_free(&r);
+    }
+    for (int i = 0; i <= nfolder; i++) {
+        long long id = i < nfolder ? folder_jobs[i] : job;
+        if (!id) continue;
+        char req[64];
+        snprintf(req, sizeof req, "{\"job_id\":%lld}", id);
+        smp_resp r;
+        smp_post("games/storage/cancel", req, &r);
+        resp_free(&r);
+    }
+    for (int i = 0; i < ntok; i++) stream_remove(tokens[i], 1);
 }
 
 // POST /api/installs/cancel: path names one item; none cancels the install that runs and everything waiting.
@@ -1822,13 +2090,55 @@ int smp_cancel(const char *path, sbuf *out) {
     return 200;
 }
 
-// POST /api/installs/rescan: list the finished downloads again (their installed state changes while the title waits).
+// Lists every kept output again (their installed state changes while the title waits). The title asks each time the
+// Install screen is wanted, so a request that comes sooner than RESCAN_MIN_MS after the one before waits for its turn
+// instead of listing everything again at once.
+static void rescan_locked(void) {
+    for (int i = 0; i < g_nroots; i++) g_roots[i].dirty++;
+    g_caps.checked_ms = 0;
+    g_rescan_ms = now_ms();
+    g_rescan_pending = 0;
+}
+
+// POST /api/installs/rescan
 void smp_rescan(void) {
     pthread_mutex_lock(&g_lock);
-    for (int i = 0; i < g_nroots; i++) g_roots[i].dirty = 1;
-    g_caps.checked_ms = 0;
+    if (now_ms() - g_rescan_ms >= RESCAN_MIN_MS) rescan_locked();
+    else g_rescan_pending = 1;
     pthread_cond_signal(&g_cv);
     pthread_mutex_unlock(&g_lock);
+}
+
+// POST /api/installs/dismiss: takes an item off the Install screen, for good (until its file is replaced by another). Its
+// files are not touched, ever: this only forgets the item.
+int smp_dismiss(const char *path, sbuf *out) {
+    pthread_mutex_lock(&g_lock);
+    int idx = -1;
+    for (int i = 0; i < g_nitems && idx < 0; i++)
+        if (!strcmp(g_items[i].path, path)) idx = i;
+    if (idx < 0) {
+        pthread_mutex_unlock(&g_lock);
+        sb_puts(out, "{\"ok\":false,\"error\":\"That is not on the list.\"}");
+        return 404;
+    }
+    if (item_busy(&g_items[idx]) || g_items[idx].verifying) {
+        pthread_mutex_unlock(&g_lock);
+        sb_puts(out, "{\"ok\":false,\"error\":\"This is being installed. Cancel it first.\"}");
+        return 409;
+    }
+    char root[1800];
+    snprintf(root, sizeof root, "%s", g_items[idx].root);
+    if (g_items[idx].cleanup != CL_DELETED) dismissed_add_locked(path); // (its files are gone after a clean-up)
+    drop_item_locked(idx);
+    int left = 0;
+    for (int i = 0; i < g_nitems; i++)
+        if (!strcmp(g_items[i].root, root) && g_items[i].cleanup != CL_DELETED) left++;
+    if (!left) known_remove_locked(root);
+    g_revision++;
+    pthread_mutex_unlock(&g_lock);
+    known_flush();
+    sb_puts(out, "{\"ok\":true}");
+    return 200;
 }
 
 // ---------- following the installs ----------
@@ -1865,7 +2175,9 @@ static void apply_smp(const curjob *others, int nothers) {
             int idx = queue_index_locked(it->path);
             if (idx >= 0) {
                 it->q_completed_seen = g_queue.completed;
+                it->q_ahead = idx;
                 int head = idx == 0 && g_queue.running;
+                if (head) it->was_head = 1;
                 it->state = head ? IS_INSTALLING : IS_QUEUED;
                 if (!it->smp_job && g_queue.running && g_cur.valid && g_cur.active) it->smp_job = g_cur.job_id;
                 if (head && g_cur.valid && g_cur.active) it->done = g_cur.processed, it->total = g_cur.total;
@@ -1884,8 +2196,11 @@ static void apply_smp(const curjob *others, int nothers) {
             } else if (!it->smp_job && it->state == IS_QUEUED) {
                 finish_stopped_locked(it, "It is no longer in the install queue.", 0);
             } else { // it left the queue: finished, which a check of the game confirms
-                it->ok_evidence = g_queue.completed > it->q_completed_seen ||
-                                  (g_cur.valid && g_cur.job_id == it->smp_job && !strcmp(g_cur.state, "completed") && !g_cur.result_status);
+                // Its own completion only: the queue counted every entry ahead of it and then it. An entry that left for
+                // another reason (SMP removes the dependents of a base that failed, or the user removed it there) has none.
+                it->ok_evidence = g_queue.completed - it->q_completed_seen >= it->q_ahead + 1 ||
+                                  (it->was_head && g_cur.valid && g_cur.job_id == it->smp_job && !strcmp(g_cur.state, "completed") &&
+                                   !g_cur.result_status);
                 it->verifying = 1;
                 it->state = IS_INSTALLING;
                 it->verify_deadline_ms = now + VERIFY_MS;
@@ -2003,7 +2318,12 @@ static void clean_up(const char *path) {
         pthread_mutex_lock(&g_lock); // the queue as it is now
         busy = in_use_locked(snap);
         pthread_mutex_unlock(&g_lock);
+        char real[PATH_MAX], again[1800];
+        refusal ref;
+        memset(&ref, 0, sizeof ref);
         if (busy) snprintf(why, sizeof why, "Another install still needs these files.");
+        else if (locate(snap->path, real, sizeof real, again, sizeof again, &ref) || strcmp(again, snap->root)) // a new download into it?
+            snprintf(why, sizeof why, "%s", ref.error[0] ? ref.error : "This download is being worked on again.");
         else removed = remove_download(snap->folder, snap->root, snap->path, why, sizeof why) == 0;
     }
     pthread_mutex_lock(&g_lock);
@@ -2018,7 +2338,8 @@ static void clean_up(const char *path) {
         }
         g_revision++;
     }
-    // Everything the downloaded archives held is installed and removed: the archives themselves can go.
+    // Everything the downloaded archives held is installed and removed: the archives themselves can go. Only an archive that
+    // was unpacked completely: with unpacking off, or for an archive whose content was never extracted, it is the only copy.
     int all_gone = removed;
     for (int i = 0; i < g_nitems; i++)
         if (!strcmp(g_items[i].root, snap->root) && g_items[i].cleanup != CL_DELETED) all_gone = 0;
@@ -2028,7 +2349,8 @@ static void clean_up(const char *path) {
         dl_output *o = dl_outputs(&n);
         for (int i = 0; o && i < n; i++) {
             char w[200];
-            if (o[i].is_archive && !strcmp(o[i].root, snap->root) && o[i].ready) remove_download(o[i].folder, o[i].root, o[i].path, w, sizeof w);
+            if (o[i].is_archive && o[i].unpacked && !strcmp(o[i].root, snap->root) && o[i].ready)
+                remove_download(o[i].folder, o[i].root, o[i].path, w, sizeof w);
         }
         free(o);
     }
@@ -2177,14 +2499,54 @@ static void restart_queue(void) {
 
 // ---------- the worker ----------
 
-// Which finished downloads there are, and listing the ones that are new or changed.
+// Which finished downloads there are, and listing the ones that are new or changed. The roots come from the jobs of the
+// Downloads list and from the list of kept outputs (what stays on the Install screen), so an output whose job was
+// removed is still there. It is not done again while nothing changed: the jobs (dl_outputs_signature), a request to list
+// something again, the answer of ShadowMountPlus being there or not, or ROOTS_REFRESH_MS.
 static void update_roots(void) {
+    caps_t caps;
+    caps_copy(&caps);
+    unsigned sig = dl_outputs_signature();
+    int64_t now = now_ms();
+    pthread_mutex_lock(&g_lock);
+    if (g_rescan_pending && now - g_rescan_ms >= RESCAN_MIN_MS) rescan_locked();
+    int need = !g_roots_valid || sig != g_roots_sig || now - g_roots_ms >= ROOTS_REFRESH_MS;
+    for (int i = 0; i < g_nroots && !need; i++) {
+        const root_t *r = &g_roots[i];
+        need = r->ready && (!r->mode || r->dirty || (r->mode == 2 && caps_usable(&caps)) || (r->mode == 1 && !caps_usable(&caps)));
+    }
+    known_t *known = need ? malloc((size_t)(g_nknown ? g_nknown : 1) * sizeof *known) : NULL;
+    int nknown = 0;
+    if (known) {
+        memcpy(known, g_known, (size_t)g_nknown * sizeof *known);
+        nknown = g_nknown;
+    }
+    char (*dismissed)[1024] = need ? malloc((size_t)(g_ndismissed ? g_ndismissed : 1) * sizeof *dismissed) : NULL;
+    int ndismissed = 0;
+    if (dismissed) {
+        memcpy(dismissed, g_dismissed, (size_t)g_ndismissed * sizeof *dismissed);
+        ndismissed = g_ndismissed;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!need || !known || !dismissed) {
+        free(known);
+        free(dismissed);
+        return;
+    }
+    // What the kept outputs and dismissed items still have on disk.
+    int known_there[MAX_KNOWN], gone_dismissed[MAX_DISMISSED];
+    struct stat st;
+    for (int i = 0; i < nknown; i++) known_there[i] = !lstat(known[i].root, &st);
+    for (int i = 0; i < ndismissed; i++) gone_dismissed[i] = lstat(dismissed[i], &st) != 0;
+
     int n = 0, nn = 0;
     dl_output *o = dl_outputs(&n);
     root_t *nr = calloc(MAX_ROOTS, sizeof *nr);
     int todo[MAX_ROOTS], ntodo = 0;
     if (!nr) {
         free(o);
+        free(known);
+        free(dismissed);
         return;
     }
     for (int i = 0; o && i < n; i++) {
@@ -2207,14 +2569,36 @@ static void update_roots(void) {
         }
     }
     free(o);
-    caps_t caps;
-    caps_copy(&caps);
     pthread_mutex_lock(&g_lock);
+    for (int k = 0; k < nknown; k++) { // the kept outputs no job stands behind
+        int live = 0;
+        for (int i = 0; i < nn && !live; i++) live = !strcmp(nr[i].path, known[k].root);
+        if (!known_there[k]) known_remove_locked(known[k].root);
+        else if (!live && nn < MAX_ROOTS) {
+            root_t *r = &nr[nn++];
+            snprintf(r->path, sizeof r->path, "%s", known[k].root);
+            snprintf(r->folder, sizeof r->folder, "%s", known[k].folder);
+            r->root_is_file = known[k].root_is_file;
+            r->ready = r->remembered = 1;
+        }
+    }
+    for (int i = 0; i < ndismissed; i++) // a dismissed item whose file is gone is forgotten
+        if (gone_dismissed[i]) {
+            int at = dismissed_find_locked(dismissed[i]);
+            if (at >= 0) {
+                memmove(g_dismissed[at], g_dismissed[at + 1], (size_t)(g_ndismissed - at - 1) * sizeof g_dismissed[0]);
+                g_ndismissed--;
+                g_known_dirty = 1;
+            }
+        }
     for (int i = 0; i < nn; i++)
         for (int k = 0; k < g_nroots; k++)
             if (!strcmp(nr[i].path, g_roots[k].path)) nr[i].mode = g_roots[k].mode, nr[i].dirty = g_roots[k].dirty;
     memcpy(g_roots, nr, sizeof nr[0] * (size_t)nn);
     g_nroots = nn;
+    g_roots_sig = sig;
+    g_roots_valid = 1;
+    g_roots_ms = now;
     // Items of downloads that went away or are being worked on again are dropped, unless an install uses them.
     for (int i = g_nitems - 1; i >= 0; i--) {
         item *it = &g_items[i];
@@ -2232,6 +2616,9 @@ static void update_roots(void) {
     }
     pthread_mutex_unlock(&g_lock);
     free(nr);
+    free(known);
+    free(dismissed);
+    known_flush();
     for (int i = 0; i < ntodo; i++) classify_root(todo[i]);
 }
 
@@ -2313,6 +2700,7 @@ void smp_init(void) {
     int start = g_items && !g_started;
     if (start) g_started = 1;
     pthread_mutex_unlock(&g_lock);
+    if (start) known_load(); // what the Install screen kept before this start
     if (start && plat_start_thread(worker, NULL)) plat_log("installs: the worker did not start");
 }
 

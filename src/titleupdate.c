@@ -11,12 +11,14 @@
 //   2 verify       SHA-256 against the release's digest (or its .sha256 file), then every entry name, link, size and
 //                  the title's own param.json are checked before one byte is unpacked
 //   3 stage        unpacked into .PPSA97630.staged with files this service creates itself (never a set-uid mode)
-//   4 wait         while title_running() (the title's requests carry its header), at most 30 minutes
+//   4 wait         while title_running() (the title's requests carry its header; one still being answered counts),
+//                  at most 30 minutes
 //   5 swap         remove the old .previous, rename live -> previous, rename staged -> live, check the live folder.
 //                  If staged -> live fails, previous -> live is renamed back and checked. If the check fails, the new
 //                  folder goes back to the staged name and previous -> live is renamed back. The live folder is never
 //                  deleted: only .previous and the scratch folders are ever removed.
-//   6 rescan       ShadowMountPlus is asked to scan again (best effort), then the title is started
+//   6 rescan       ShadowMountPlus is asked to scan again (best effort), then the title is started, but only when it
+//                  was open when the update was asked for and was open until the swap (see job.launch)
 // A crash during the swap leaves live missing and previous present: at the next start previous is renamed back.
 #include "app.h"
 
@@ -26,6 +28,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -51,7 +54,7 @@ int sceSystemServiceLaunchApp(const char *title_id, char **argv, app_launch_ctx_
 #define MAX_ENTRIES 20000
 #define MAX_PARAM_BYTES (64 * 1024)
 #define WAIT_FOR_TITLE_MS (30ll * 60 * 1000)
-#define SMP_PORT 10101
+#define RELAUNCH_WITHIN_MS (60ll * 1000) // the title is started again only if it was open this recently at the swap
 
 // ---------- where things are ----------
 
@@ -88,6 +91,14 @@ static int test_hook(const char *env) {
 #endif
 }
 
+static long long relaunch_within_ms(void) {
+#ifndef __PROSPERO__
+    const char *e = getenv("DEBRID_TITLE_RELAUNCH_MS"); // host tests do not wait a minute
+    if (e && atoll(e) > 0) return atoll(e);
+#endif
+    return RELAUNCH_WITHIN_MS;
+}
+
 static long long wait_limit_ms(void) {
 #ifndef __PROSPERO__
     const char *e = getenv("DEBRID_TITLE_WAIT_MS"); // host tests do not wait half an hour
@@ -108,13 +119,15 @@ static int is_dir(const char *path) {
     return lstat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-static void rm_inner(const char *path, int depth) {
+// Removes what is below path: links are removed, never followed, and nothing on another device is entered.
+static void rm_inner(const char *path, dev_t dev, int depth) {
     struct stat st;
     if (lstat(path, &st) != 0) return;
     if (!S_ISDIR(st.st_mode) || depth > 40) { // links are removed, never followed
         unlink(path);
         return;
     }
+    if (st.st_dev != dev) return; // another drive mounted below: not ours to empty
     DIR *d = opendir(path);
     if (d) {
         struct dirent *e;
@@ -122,7 +135,7 @@ static void rm_inner(const char *path, int depth) {
             if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
             char child[1400];
             snprintf(child, sizeof child, "%s/%s", path, e->d_name);
-            rm_inner(child, depth + 1);
+            rm_inner(child, dev, depth + 1);
         }
         closedir(d);
     }
@@ -137,7 +150,8 @@ static int remove_tree(const char *path) {
         plat_log("title update: refused to remove %s", path);
         return -1;
     }
-    rm_inner(path, 0);
+    struct stat st;
+    if (lstat(path, &st) == 0) rm_inner(path, st.st_dev, 0);
     return exists(path) ? -1 : 0;
 }
 
@@ -498,37 +512,7 @@ static int walk_zip(const char *zip, walk *w, char *err, size_t elen) {
     return rc;
 }
 
-// ---------- ShadowMountPlus and starting the title ----------
-
-static size_t discard(char *d, size_t s, size_t n, void *u) { (void)d, (void)u; return s * n; }
-
-// Asks ShadowMountPlus to scan again and forget its failed attempts: best effort. 1 when it answered.
-static int rescan(void) {
-    int port = SMP_PORT;
-#ifndef __PROSPERO__
-    const char *e = getenv("DEBRID_SMP_PORT"); // host tests run a stand-in
-    if (e && atoi(e) > 0 && atoi(e) < 65536) port = atoi(e);
-#endif
-    char url[96];
-    snprintf(url, sizeof url, "http://127.0.0.1:%d/api/v1/scan", port);
-    CURL *c = curl_easy_init();
-    if (!c) return 0;
-    struct curl_slist *h = curl_slist_append(NULL, "Content-Type: application/json");
-    curl_easy_setopt(c, CURLOPT_URL, url);
-    curl_easy_setopt(c, CURLOPT_NOPROXY, "*");
-    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(c, CURLOPT_HTTPHEADER, h);
-    curl_easy_setopt(c, CURLOPT_POSTFIELDS, "{\"reset_attempts\":true}");
-    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 2L);
-    curl_easy_setopt(c, CURLOPT_TIMEOUT, 4L);
-    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, discard);
-    CURLcode rc = curl_easy_perform(c);
-    long status = 0;
-    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
-    curl_slist_free_all(h);
-    curl_easy_cleanup(c);
-    return rc == CURLE_OK && status >= 200 && status < 300;
-}
+// ---------- starting the title ----------
 
 // Starts the title. 0 when the system accepted it. A no-op on the host.
 static int launch_title(void) {
@@ -634,9 +618,10 @@ void titleupdate_init(void) {
 typedef struct {
     char zip_url[512], sha_url[512], digest[65], tag[64];
     long long size;
+    int launch; // start the title once it is installed: it was open when the update was asked for (and still is at the swap)
 } job;
 
-static int run_job(const job *j, char *err, size_t elen) {
+static int run_job(job *j, char *err, size_t elen) {
     char zip[700], part[720], want[65] = "", have[65], tagv[40], found[64] = "", why[200];
     snprintf(zip, sizeof zip, "%s/" TITLE_ZIP, g_work);
     snprintf(part, sizeof part, "%s.part", zip);
@@ -731,6 +716,12 @@ static int run_job(const job *j, char *err, size_t elen) {
         plat_sleep_ms(500);
     }
 
+    // A title that was closed long before the swap (the user went on to a game) is not started over what they are doing.
+    int64_t seen = title_seen_ms_ago();
+    if (j->launch && (seen < 0 || seen > relaunch_within_ms())) {
+        j->launch = 0;
+        plat_log("title update: the title has been closed for a while; it will not be started after the update");
+    }
     set_phase("installing", 0, 0);
     pthread_mutex_lock(&g_fs_lock);
     if (!exists(g_live) && exists(g_previous)) recover_previous(); // a crash during an earlier swap, not yet seen
@@ -746,6 +737,7 @@ static void *job_main(void *arg) {
     char err[400] = "";
     paths();
     int rc = run_job(j, err, sizeof err);
+    int launch = j->launch;
     free(j);
     pthread_mutex_lock(&g_fs_lock);
     if (exists(g_staged)) remove_tree(g_staged);
@@ -762,12 +754,14 @@ static void *job_main(void *arg) {
     }
     set_phase("rescanning", 0, 0);
     char warning[300] = "";
-    if (!rescan()) {
+    if (!smp_scan()) {
         plat_log("title update: ShadowMountPlus did not answer");
         snprintf(warning, sizeof warning, "ShadowMountPlus did not answer, so the new title may show up after its next scan.");
     }
     plat_sleep_ms(1500); // it mounts the new folder in the background
-    int launched = launch_title() == 0;
+    int launched = !launch;
+    if (!launch) plat_log("title update: the title was not open when the update was asked for, so it is not started; the new version is installed");
+    else launched = launch_title() == 0;
     for (int tries = 1; !launched && tries < 8 && !httpd_stopped(); tries++) {
         plat_sleep_ms(1500);
         launched = launch_title() == 0;
@@ -786,6 +780,17 @@ static void *job_main(void *arg) {
 }
 
 // ---------- the API ----------
+
+// Are a and b the same folder, by name or by real path? A trailing slash does not matter.
+static int same_place(const char *a, const char *b) {
+    char x[1100], y[1100], rx[PATH_MAX], ry[PATH_MAX];
+    snprintf(x, sizeof x, "%s", a);
+    snprintf(y, sizeof y, "%s", b);
+    for (size_t n = strlen(x); n > 1 && x[n - 1] == '/';) x[--n] = 0;
+    for (size_t n = strlen(y); n > 1 && y[n - 1] == '/';) y[--n] = 0;
+    if (!strcmp(x, y)) return 1;
+    return realpath(x, rx) && realpath(y, ry) && !strcmp(rx, ry);
+}
 
 static void installed_version(char *out, size_t len, char *raw, size_t rawlen) { // "" when there is no title
     char why[100], content[64] = "";
@@ -850,8 +855,14 @@ int titleupdate_start(char *err, size_t elen) {
     display_version(rel.tag[0] == 'v' || rel.tag[0] == 'V' ? rel.tag + 1 : rel.tag, latest, sizeof latest);
     if (!latest[0]) return say(err, elen, "The release's version could not be read.");
     if (inst[0] && update_version_cmp(latest, inst) <= 0) return say(err, elen, "The title is already up to date.");
+    // ShadowMountPlus lists the title from some other folder (a USB drive's homebrew folder): installing here would leave
+    // two copies of one title. It is the user's to move.
+    char where[1100] = "";
+    if (smp_game_path(APP_TITLE_ID, where, sizeof where) == 1 && where[0] && !same_place(where, g_live))
+        return say(err, elen, "Debrid Manager is installed in another folder (%s). Move it to %s, or remove that copy, and try again.", where, g_live);
     job *j = calloc(1, sizeof *j);
     if (!j) return say(err, elen, "Out of memory.");
+    j->launch = title_running(); // the title is open now (the request that asked for this came from it, as a rule)
     snprintf(j->zip_url, sizeof j->zip_url, "%s", rel.zip_url);
     snprintf(j->sha_url, sizeof j->sha_url, "%s", rel.sha_url);
     snprintf(j->digest, sizeof j->digest, "%s", rel.has_digest ? rel.digest : "");

@@ -34,13 +34,14 @@ A `.pkg` file can also offer **△ Install** (Stream Install) in the file list w
 When a download finishes (and is unpacked), the **Install** screen lists what it holds: packages (base games, patches and DLC), game folders and disk images, with their icons. A finished download's own **Install** button in Downloads opens this screen on that download.
 
 - Press ✕ on a card for the details, with the game's artwork behind the panel. **Install** sends a package to the console's installer. **Add to library** takes a game folder or disk image and asks which drive it goes to; each drive shows its free space and the last one you used is preselected. **△** looks for things to install again.
-- While something installs, the screen shows the current one, how many wait and **Cancel**. A failed install keeps its files, says why, and offers **Retry**.
+- While something installs, the screen shows the current one, how many wait and **Cancel**. A failed install keeps its files, says why, and offers **Retry**. **Cancel all** asks first.
+- A finished download stays on this screen when you remove it from Downloads (**Clear finished**, automatic removal) and after the service restarts. **Remove from list** takes an item off the screen after a question; it never deletes the files.
 - The app checks before it starts. There must be room on the destination (the size plus a margin). Something already installed is marked, and installing the same or an older version asks you to confirm. A patch or DLC without its base game says so and offers to install the base game first when a finished download has it. A download that is still being downloaded, unpacked or moved cannot be installed yet.
 - **ShadowMountPlus** does the installing when it is running. Without it, `.pkg` files still go through the console's own installer (shsrv) and the app reads what the console records to tell whether something is installed; game folders and disk images need ShadowMountPlus, and a banner says what works.
 
 Two settings in **Settings → Downloads** automate this:
 
-- **Install automatically after download** (off by default): packages that finish downloading go to the installer by themselves, base games before patches before DLC, even with the app closed. Game folders and disk images are never added automatically, and what is already installed is skipped.
+- **Install automatically after download** (off by default): packages that finish downloading go to the installer by themselves, base games before patches before DLC, even with the app closed. This needs ShadowMountPlus; without it the row says "Needs ShadowMountPlus" and nothing is installed by itself. Game folders and disk images are never added automatically, and what is already installed is skipped.
 - **Delete after successful installation** (off by default): the downloaded files of an item are deleted only after the console confirms the installation. If it cannot be confirmed (a different version, a failed install, a game that runs from the downloaded files), the files are kept and the item says why ("Installed, files kept: ..."). After a clean-up the item shows "Installed and cleaned up".
 
 ## Storage, archives and completed entries

@@ -263,11 +263,14 @@ void dl_install_settings(int auto_install, int delete_after_install, const char 
 void dl_install_settings_get(int *auto_install, int *delete_after_install, char *destination, size_t len);
 // One row per job, for finding what can be installed. root: where its files are (its sub-folder, or its own file when
 // it has none); ready: the job finished completely, so its files can be used. busy says why not, in plain words.
+// unpacked: an archive whose unpacking ended completely in this run, so what it held is on disk; an archive that was not
+// unpacked (unpacking off, or a part still missing) holds content nobody has seen.
 typedef struct {
-    int id, ready, root_is_file, is_archive;
+    int id, ready, root_is_file, is_archive, unpacked;
     char folder[1024], root[1800], path[1800], busy[64];
 } dl_output;
 dl_output *dl_outputs(int *count); // free() it
+unsigned dl_outputs_signature(void); // changes when dl_outputs() would answer something else
 int dl_retry(int id);
 int dl_remove(int id);
 void dl_clear_finished(void);
@@ -289,9 +292,12 @@ int httpd_listen(int port); // binds and listens on 127.0.0.1 (a host build: all
 int httpd_port(void);       // the port served on
 // The title (the full-screen front end) sends "X-Debrid-Manager-Title: <version>" with every request; the time of the
 // latest one is kept so the service knows whether the title is open.
+#define TITLE_PRESENT_MS 5000 // the title is open this long after its latest request began or ended
 void title_seen_note(void);       // a request carrying the title header arrived (any thread)
-int64_t title_seen_ms_ago(void);  // milliseconds since the last one, -1 if none ever arrived
-int title_running(void);          // 1 if one arrived within the last 5 seconds
+void title_request_begin(void);   // ... and is being handled
+void title_request_end(void);     // ... and has been answered
+int64_t title_seen_ms_ago(void);  // milliseconds since the latest began or ended, -1 if none ever arrived
+int title_running(void);          // 1 while one is being handled, and for 5 seconds after the latest began or ended
 void api_init(void);              // records the start time that /api/health reports as uptime
 int httpd_run(int listen_fd); // serves until httpd_stop() is called or the process is asked to stop (SIGTERM)
 void httpd_stop(void);
@@ -339,6 +345,9 @@ void smp_destinations_json(sbuf *out);  // GET /api/installs/destinations
 int smp_add(const char *path, const char *dest, int confirm, int base_first, sbuf *out);
 int smp_cancel(const char *path, sbuf *out); // POST /api/installs/cancel ("" = everything)
 void smp_rescan(void);                        // POST /api/installs/rescan
+int smp_dismiss(const char *path, sbuf *out);  // POST /api/installs/dismiss: off the Install screen; the files are never touched
+int smp_scan(void);                           // asks ShadowMountPlus to scan again (after a title update): 1 when it answered
+int smp_game_path(const char *title_id, char *path, size_t len); // where it lists a title from: 1 when it answered, path "" if not listed
 void smp_icon(http_req *r);                   // GET /api/installs/icon?path=
 void smp_art(http_req *r);                    // GET /api/installs/art?path=&kind=pic0|pic1
 #ifndef __PROSPERO__

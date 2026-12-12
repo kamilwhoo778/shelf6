@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <time.h>
 #include <unistd.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -57,16 +58,25 @@ static int req_provider(http_req *r) {
 
 static int64_t g_started_ms;
 
-void api_init(void) { g_started_ms = plat_now_ms(); }
+/* A new value at every start of the service: the title forgets what it knows about jobs when it changes (job numbers
+   start again at 1 after a restart, so a number alone does not say which job it was). */
+static char g_boot_id[40];
+
+void api_init(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    g_started_ms = plat_now_ms();
+    snprintf(g_boot_id, sizeof g_boot_id, "%llx-%lx-%x", (unsigned long long)ts.tv_sec, (unsigned long)ts.tv_nsec, (unsigned)getpid());
+}
 
 // Answers from memory only (no provider, no disk): the title polls this to find the service and to see its version.
 static void route_health(http_req *r) {
     sbuf b;
     sb_init(&b);
     sb_printf(&b, "{\"ok\":true,\"app\":\"" APP_NAME "\",\"version\":\"%s\",\"protocol\":%d,\"pid\":%d,\"port\":%d,"
-                  "\"mode\":\"%s\",\"uptime_s\":%lld,\"title_seen_ms_ago\":%lld}",
+                  "\"mode\":\"%s\",\"uptime_s\":%lld,\"title_seen_ms_ago\":%lld,\"boot_id\":\"%s\"}",
               APP_VERSION, DM_PROTOCOL, (int)getpid(), httpd_port(), plat_mode(),
-              (long long)((plat_now_ms() - g_started_ms) / 1000), (long long)title_seen_ms_ago());
+              (long long)((plat_now_ms() - g_started_ms) / 1000), (long long)title_seen_ms_ago(), g_boot_id);
     http_send_json(r->fd, 200, &b);
     sb_free(&b);
 }
@@ -563,7 +573,10 @@ static void route_job_action(http_req *r, const char *action) {
 // Installing what finished downloads hold, through ShadowMountPlus (smp.c).
 static void route_installs_add(http_req *r) {
     char *path = malloc(1100), dest[1024] = "", confirm[8] = "", base[8] = "";
-    if (!path) return;
+    if (!path) {
+        json_err(r->fd, 500, "Out of memory.");
+        return;
+    }
     form_get(r->body, "path", path, 1100);
     form_get(r->body, "destination", dest, sizeof dest);
     form_get(r->body, "confirm", confirm, sizeof confirm);
@@ -575,6 +588,17 @@ static void route_installs_add(http_req *r) {
     http_send_json(r->fd, status, &b);
     sb_free(&b);
     free(path);
+}
+
+static void route_installs_dismiss(http_req *r) {
+    char path[1100] = "";
+    form_get(r->body, "path", path, sizeof path);
+    sbuf b;
+    sb_init(&b);
+    int status = path[0] ? smp_dismiss(path, &b) : 400;
+    if (!path[0]) sb_puts(&b, "{\"ok\":false,\"error\":\"Choose what to take off the list.\"}");
+    http_send_json(r->fd, status, &b);
+    sb_free(&b);
 }
 
 static void route_installs_cancel(http_req *r) {
@@ -813,6 +837,7 @@ void api_handle(http_req *r) {
     else if (get && !strcmp(p, "installs/art")) smp_art(r);
     else if (post && !strcmp(p, "installs/add")) route_installs_add(r);
     else if (post && !strcmp(p, "installs/cancel")) route_installs_cancel(r);
+    else if (post && !strcmp(p, "installs/dismiss")) route_installs_dismiss(r);
     else if (post && !strcmp(p, "installs/rescan")) {
         smp_rescan();
         json_ok(r->fd);
