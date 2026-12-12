@@ -47,6 +47,7 @@ struct Scene {
 	const char *description; // one line, for `preview.sh --list`
 	const char *input;       // the scene's own pad script, as DM_PREVIEW_INPUT takes it ("" for none); preview.sh plays it by default
 	SceneSetup (*make)(const SceneEnv &);
+	int frames;              // the frame preview.sh writes by default (DM_SCENE_AT: a scene that must land mid-motion), 0: it decides
 };
 
 // The registered scenes (scenes.cpp)

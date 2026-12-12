@@ -12,7 +12,7 @@
 #
 #   <scene>      a name registered in examples/debridmanager/preview/scenes.cpp (--list prints them)
 #   --out        where the PNG goes [title/build/preview/<scene>.png]
-#   --frames     the frame to write [120, or long enough for --input]
+#   --frames     the frame to write [120, or long enough for --input, or the scene's own DM_SCENE_AT frame]
 #   --input      pad presses, one every 6 frames from frame 150: up down left right cross circle triangle
 #                square l1 r1 l2 r2 options, and waitN (N slots with no press) [the scene's own script from scenes.cpp]
 #   --daemon     start tests/fake_daemon.py on 127.0.0.1 and pass its port to the scene
@@ -46,12 +46,17 @@ while (( $# )); do
     esac
 done
 if $list; then
-    sed -n 's/^[[:space:]]*DM_SCENE("\([^"]*\)", "\([^"]*\)".*/\1  \2/p' "$title/examples/debridmanager/preview/scenes.cpp"
+    sed -n 's/^[[:space:]]*DM_SCENE\(_AT\)\{0,1\}("\([^"]*\)", "\([^"]*\)".*/\2  \3/p' "$title/examples/debridmanager/preview/scenes.cpp"
     exit 0
 fi
 # a scene brings its own pad script (the third DM_SCENE argument) unless --input says otherwise
 if [[ -z $input ]]; then
-    input=$(sed -n 's/^[[:space:]]*DM_SCENE("'"$scene"'", "[^"]*", "\([^"]*\)".*/\1/p' "$title/examples/debridmanager/preview/scenes.cpp" | head -n 1)
+    input=$(sed -n 's/^[[:space:]]*DM_SCENE\(_AT\)\{0,1\}("'"$scene"'", "[^"]*", "\([^"]*\)".*/\2/p' "$title/examples/debridmanager/preview/scenes.cpp" | head -n 1)
+fi
+# a scene that must land mid-motion names its own frame (DM_SCENE_AT: the fourth argument), unless --frames says otherwise
+# (debrid-manager: Polish P2: transition-section-mid, transition-panel-mid)
+if [[ -z $frames ]]; then
+    frames=$(sed -n 's/^[[:space:]]*DM_SCENE_AT("'"$scene"'", "[^"]*", "[^"]*", \([0-9][0-9]*\),.*/\1/p' "$title/examples/debridmanager/preview/scenes.cpp" | head -n 1)
 fi
 [[ -n $scene ]] || fail "usage: preview.sh <scene> [--out file.png] [--frames N] [--input list] [--daemon] (--list shows the scenes)"
 if [[ -z $frames ]]; then

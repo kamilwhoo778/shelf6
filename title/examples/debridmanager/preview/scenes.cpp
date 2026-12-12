@@ -1,7 +1,8 @@
 /*
  * Debrid Manager - the Mac preview's scenes.
  *
- * Adding a scene is one line in DM_SCENES below: DM_SCENE(name, description, input, factory). `input` is the
+ * Adding a scene is one line in DM_SCENES below: DM_SCENE(name, description, input, factory), or DM_SCENE_AT(name, description,
+ * input, frames, factory) for a scene that must be written at a given frame (mid-motion). `input` is the
  * scene's own pad script ("cross,down", as --input takes it; "" for none): preview.sh plays it unless --input
  * is given. The factory gets a
  * SceneEnv (the fake service's port, the fixtures folder) and returns a SceneSetup: the data source the shell
@@ -397,6 +398,8 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("library-torbox", "TorBox library: two columns of cards, the card with a very long name focused", "cross,down,down,right", library_torbox) \
 	DM_SCENE("atmosphere-focus-left", "The atmosphere with the focus on a card in the left column: the amber light gathers there", "cross,down", library_torbox) \
 	DM_SCENE("atmosphere-focus-right", "The same screen with the focus moved to the right column: the light has followed", "cross,down,right", library_torbox) \
+	DM_SCENE_AT("transition-section-mid", "R1 was pressed: the TorBox library fading out and sliding up while Real-Debrid rises in (7 frames into the move)", "r1", 157, library_torbox) \
+	DM_SCENE_AT("transition-panel-mid", "The details panel half open: scaling up from 96% and fading in over the dimmed grid", "cross,down,down,right,cross", 178, library_torbox) \
 	DM_SCENE("library-details", "TorBox details panel of the long-named entry: Download all, As one ZIP and its files", "cross,down,down,right,cross", library_torbox) \
 	DM_SCENE("library-search", "Search with the on-screen keyboard: pkg typed, matches filtered live", "cross,triangle,up,left,cross,down,left,left,cross,left,left,left,cross", library_torbox) \
 	DM_SCENE("library-signed-out", "TorBox signed out: the sign-in card that opens Settings > Accounts", "cross", library_signed_out) \
@@ -440,14 +443,17 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("downloads-empty", "Nothing downloaded yet: the empty state", "", downloads_empty) \
 	DM_SCENE("install-ready", "Install: two columns of cards with icon, kind, version, size and state; Tidal Vault focused", "cross", install_ready) \
 	DM_SCENE("install-details-art", "Install details of a game folder: its art dimmed behind the glass panel, Add to library", "cross,cross", install_ready) \
+	DM_SCENE("install-details-glass", "Install details with the art settled (zoom done): the panel is frosted art, blurred where it lies behind the glass", "cross,cross,wait14", install_ready) \
 	DM_SCENE("install-destination", "Add to library: the drive picker with free space, the last drive preselected", "cross,cross,cross,wait6", install_ready) \
 	DM_SCENE("install-progress", "Install running: the queue strip with its filament and Cancel, and the cards' own progress", "cross", install_progress) \
 	DM_SCENE("install-no-smp", "ShadowMountPlus is missing: the banner, and packages left to the console's installer", "cross", install_no_smp)
 
 const std::vector<Scene> registry = {
-#define DM_SCENE(name, description, input, factory) { name, description, input, factory },
+#define DM_SCENE(name, description, input, factory) { name, description, input, factory, 0 },
+#define DM_SCENE_AT(name, description, input, frames, factory) { name, description, input, factory, frames },
 	DM_SCENES
 #undef DM_SCENE
+#undef DM_SCENE_AT
 };
 
 } // namespace
