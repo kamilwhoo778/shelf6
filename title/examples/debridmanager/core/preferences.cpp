@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "daemon.hpp"
 #include "json.hpp"
 
 namespace dm {
@@ -66,9 +67,14 @@ const char *quick_id(lib::Quick q) {
 	return "";
 }
 
+bool whats_new_due(const std::string &last_seen_version, const std::string &title_version) {
+	return !last_seen_version.empty() && valid_version(last_seen_version) && valid_version(title_version) &&
+	       compare_versions(title_version, last_seen_version) > 0;
+}
+
 std::string serialise_preferences(const Preferences &p) {
 	std::string out = "{\"version\":" + std::to_string(kPreferencesVersion) + ",\"reduce_motion\":" + (p.reduce_motion ? "true" : "false") +
-	                  ",\"library\":{\"provider\":" + json::quote(provider_id(p.provider) ? provider_id(p.provider) : "torbox") +
+	                  ",\"last_seen_version\":" + json::quote(p.last_seen_version) + ",\"library\":{\"provider\":" + json::quote(provider_id(p.provider) ? provider_id(p.provider) : "torbox") +
 	                  ",\"sort\":" + json::quote(sort_id(p.sort)) + ",\"quick\":[";
 	bool first = true;
 	for (int i = 0; i < lib::kQuickCount; i++) {
@@ -98,6 +104,10 @@ PreferencesParse parse_preferences(const std::string &text) {
 		r.value.reduce_motion = v["reduce_motion"].as_bool();
 	else if (v.has("reduce_motion"))
 		r.note += "reduce_motion ignored; ";
+	if (v["last_seen_version"].is_string())
+		r.value.last_seen_version = v["last_seen_version"].as_string();
+	else if (v.has("last_seen_version"))
+		r.note += "last_seen_version ignored; ";
 	const json::Value &lib_node = v["library"];
 	const std::string provider = lib_node.str("provider");
 	for (int i = 0; i < kSectionCount; i++) {

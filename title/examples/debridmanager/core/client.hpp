@@ -99,6 +99,9 @@ Request health();
 Request status();
 Request update_check(bool fresh);  // GET update[?fresh=1]
 Request update_install();          // POST update
+// The title's own update (Task 9): GET title/update[?fresh=1 asks GitHub again | ?cached=1 never does], POST title/update starts it
+Request title_update_info(bool fresh, bool cached);
+Request title_update_start();
 Request list(const std::string &kind, int limit, int offset, bool fresh);  // TorBox: torrents, webdl, usenet
 Request rd_torrents(int page, int limit);
 Request rd_downloads(int page, int limit);

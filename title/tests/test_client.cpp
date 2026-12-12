@@ -82,6 +82,20 @@ TEST(api_posts) {
 	CHECK(r.total_ms > 60000); // the service downloads and checks the release before it answers
 }
 
+TEST(api_title_update) {
+	Request r = api::title_update_info(false, false);
+	CHECK(!r.post);
+	CHECK_EQ(r.path, std::string("title/update"));
+	CHECK_EQ(api::title_update_info(true, false).path, std::string("title/update?fresh=1"));
+	r = api::title_update_info(true, true);   // a progress poll never asks GitHub, whatever else is set
+	CHECK_EQ(r.path, std::string("title/update?cached=1"));
+	CHECK(r.total_ms <= 5000);
+	r = api::title_update_start();
+	CHECK(r.post);
+	CHECK_EQ(r.path, std::string("title/update"));
+	CHECK(r.form.empty());
+}
+
 TEST(api_download) {
 	DownloadSpec d;
 	d.kind = "torrents";

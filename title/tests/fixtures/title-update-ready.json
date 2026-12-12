@@ -1,0 +1,21 @@
+{
+ "ok": true,
+ "title_id": "PPSA97630",
+ "installed": "2.0.0",
+ "installed_content_version": "02.000.000",
+ "latest": "2.1.0",
+ "tag": "v2.1.0",
+ "newer": true,
+ "asset": true,
+ "checksum": true,
+ "available": true,
+ "size": 30245629,
+ "check_error": "",
+ "running": true,
+ "phase": "waiting_for_title_exit",
+ "done": 0,
+ "total": 0,
+ "error": "",
+ "warning": "",
+ "version": "02.001.000"
+}

@@ -57,6 +57,8 @@ core_sources=("$core"/json.cpp "$core"/http.cpp "$core"/daemon.cpp "$core"/clien
 "${CC:-/usr/bin/clang}" -O1 -w -c "$title/third_party/qrcodegen/qrcodegen.c" -o "$out/qrcodegen.o"
 core_sources+=("$core"/qr.cpp "$out/qrcodegen.o" "$core"/accounts.cpp "$core"/signin.cpp "$core"/download_settings.cpp
     "$core"/folder_browser.cpp "$core"/preferences.cpp "$core"/amber_burst.cpp "$core"/service_update.cpp "$core"/text_doc.cpp)
+# debrid-manager: Task 9: the title's own update
+core_sources+=("$core"/title_update.cpp)
 mkdir -p "$out/tmp"
 export DM_FIXTURES="$here/fixtures" DM_ART="$title/art" DM_TMP="$out/tmp" DM_REPO="$repo"
 status=0

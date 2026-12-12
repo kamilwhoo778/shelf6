@@ -354,11 +354,14 @@ TEST(the_title_update_placeholder_does_nothing_and_says_so) {
 	CHECK(p.state().phase == TitleUpdatePhase::Unavailable);
 	TitleUpdateState a;
 	a.phase = TitleUpdatePhase::Available;
+	a.installable = true;
 	CHECK(a.can_check());
 	CHECK(a.can_install());
 	a.phase = TitleUpdatePhase::Installing;
+	a.installable = false;
 	CHECK(!a.can_check());
 	CHECK(!a.can_install());
+	CHECK(a.busy());
 }
 
 TEST_MAIN()

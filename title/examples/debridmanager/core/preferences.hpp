@@ -7,7 +7,7 @@
 // of one. Loading never fails: a missing, unreadable or corrupt file gives the defaults; one field that is wrong gives
 // that field's default and keeps the others.
 //
-//   {"version":1,"reduce_motion":false,"library":{"provider":"torbox","sort":"date-desc","quick":["ps5","pkg"]}}
+//   {"version":1,"reduce_motion":false,"last_seen_version":"2.0.0","library":{"provider":"torbox","sort":"date-desc","quick":["ps5","pkg"]}}
 #pragma once
 
 #include "library.hpp"
@@ -24,9 +24,12 @@ struct Preferences {
 	SectionId provider = SectionId::TorBox;   // the provider section the library was last open on
 	lib::Sort sort = lib::Sort::DateDesc;
 	lib::QuickSet quick;
+	// The title version What's new was last shown for ("" on a first run). A title update starts the next run with a newer
+	// version than this one, which is the cue to show What's new once and store the new version here.
+	std::string last_seen_version;
 
 	bool operator==(const Preferences &o) const {
-		if (reduce_motion != o.reduce_motion || provider != o.provider || sort != o.sort)
+		if (reduce_motion != o.reduce_motion || provider != o.provider || sort != o.sort || last_seen_version != o.last_seen_version)
 			return false;
 		for (int i = 0; i < lib::kQuickCount; i++)
 			if (quick.on[i] != o.quick.on[i])
@@ -35,6 +38,10 @@ struct Preferences {
 	}
 	bool operator!=(const Preferences &o) const { return !(*this == o); }
 };
+
+// Is What's new due? The title was updated since it was last shown: a stored version that is older than this title's own. Nothing
+// stored (a first run), the same version or a newer stored one (a downgrade) is not an update: the version is only stored.
+bool whats_new_due(const std::string &last_seen_version, const std::string &title_version);
 
 std::string serialise_preferences(const Preferences &p);
 

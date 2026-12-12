@@ -94,6 +94,11 @@ Request status() { return get_request("status", kLongTotalMs); } // the first ca
 Request update_check(bool fresh) { return get_request(fresh ? "update?fresh=1" : "update", kLongTotalMs); }
 Request update_install() { return post_request("update", {}, 5 * 60 * 1000); }
 
+Request title_update_info(bool fresh, bool cached) {
+	return get_request(cached ? "title/update?cached=1" : fresh ? "title/update?fresh=1" : "title/update", cached ? kDefaultTotalMs : kLongTotalMs);
+}
+Request title_update_start() { return post_request("title/update", {}, kLongTotalMs); }
+
 Request list(const std::string &kind, int limit, int offset, bool fresh) {
 	return get_request("list?kind=" + encode_component(kind) + "&limit=" + number(limit) + "&offset=" + number(offset) +
 	                       (fresh ? "&fresh=1" : ""),

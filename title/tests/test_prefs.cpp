@@ -38,6 +38,7 @@ Preferences busy_prefs() {
 	p.sort = lib::Sort::SizeAsc;
 	p.quick.on[static_cast<int>(lib::Quick::Ps5)] = true;
 	p.quick.on[static_cast<int>(lib::Quick::Fpkg)] = true;
+	p.last_seen_version = "2.1.0";
 	return p;
 }
 
@@ -46,7 +47,7 @@ Preferences busy_prefs() {
 TEST(preferences_round_trip) {
 	const Preferences p = busy_prefs();
 	const std::string text = serialise_preferences(p);
-	CHECK_EQ(text, "{\"version\":1,\"reduce_motion\":true,\"library\":{\"provider\":\"premiumize\",\"sort\":\"size-asc\",\"quick\":[\"ps5\",\"fpkg\"]}}\n");
+	CHECK_EQ(text, "{\"version\":1,\"reduce_motion\":true,\"last_seen_version\":\"2.1.0\",\"library\":{\"provider\":\"premiumize\",\"sort\":\"size-asc\",\"quick\":[\"ps5\",\"fpkg\"]}}\n");
 	const PreferencesParse r = parse_preferences(text);
 	CHECK(r.ok);
 	CHECK(r.value == p);
@@ -54,7 +55,7 @@ TEST(preferences_round_trip) {
 	// the defaults round trip too
 	const Preferences d;
 	CHECK(parse_preferences(serialise_preferences(d)).value == d);
-	CHECK_EQ(serialise_preferences(d), "{\"version\":1,\"reduce_motion\":false,\"library\":{\"provider\":\"torbox\",\"sort\":\"date-desc\",\"quick\":[]}}\n");
+	CHECK_EQ(serialise_preferences(d), "{\"version\":1,\"reduce_motion\":false,\"last_seen_version\":\"\",\"library\":{\"provider\":\"torbox\",\"sort\":\"date-desc\",\"quick\":[]}}\n");
 	// every sort and provider
 	for (int i = 0; i < lib::kSortCount; i++) {
 		Preferences q;
@@ -94,6 +95,46 @@ TEST(one_wrong_field_keeps_the_others) {
 	const PreferencesParse s = parse_preferences(R"({"version":1,"library":{"provider":"realdebrid"}})");
 	CHECK(s.value.provider == SectionId::RealDebrid);
 	CHECK(!s.value.reduce_motion);
+}
+
+TEST(the_version_whats_new_was_shown_for_is_kept) {
+	// a file from before this field has none: the title treats it as a first run (nothing to compare)
+	const PreferencesParse old = parse_preferences(R"({"version":1,"reduce_motion":true,"library":{"provider":"torbox"}})");
+	CHECK(old.ok);
+	CHECK_EQ(old.value.last_seen_version, "");
+	CHECK_EQ(old.note, "");
+	const PreferencesParse seen = parse_preferences(R"({"version":1,"last_seen_version":"2.0.0"})");
+	CHECK_EQ(seen.value.last_seen_version, "2.0.0");
+	// a wrong type is ignored, the other fields stay
+	const PreferencesParse wrong = parse_preferences(R"({"version":1,"reduce_motion":true,"last_seen_version":7})");
+	CHECK(wrong.ok);
+	CHECK(wrong.value.reduce_motion);
+	CHECK_EQ(wrong.value.last_seen_version, "");
+	CHECK(!wrong.note.empty());
+	// it takes part in the comparison, so a change is saved
+	Preferences a, b;
+	CHECK(a == b);
+	b.last_seen_version = "2.1.0";
+	CHECK(a != b);
+}
+
+TEST(whats_new_is_due_only_after_an_update) {
+	CHECK(whats_new_due("2.0.0", "2.1.0"));
+	CHECK(whats_new_due("2.0.0", "2.0.1"));
+	CHECK(whats_new_due("1.9.9", "2.0.0"));
+	CHECK(whats_new_due("2.9.0", "2.10.0"));      // numbers, not text
+	CHECK(!whats_new_due("2.1.0", "2.1.0"));      // the same version: shown before
+	CHECK(!whats_new_due("", "2.1.0"));            // a first run: nothing is new yet, the version is only stored
+	CHECK(!whats_new_due("2.2.0", "2.1.0"));       // a downgrade
+	CHECK(!whats_new_due("garbage", "2.1.0"));     // a stored value that is not a version
+	CHECK(!whats_new_due("2.0.0", ""));
+	// the round trip through the file: shown once, then stored, so the next run does not show it again
+	Preferences p;
+	p.last_seen_version = "2.0.0";
+	const std::string title = "2.1.0";
+	CHECK(whats_new_due(parse_preferences(serialise_preferences(p)).value.last_seen_version, title));
+	p.last_seen_version = title;
+	CHECK(!whats_new_due(parse_preferences(serialise_preferences(p)).value.last_seen_version, title));
 }
 
 TEST(ids_are_stable) {
