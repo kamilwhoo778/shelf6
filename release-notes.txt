@@ -1,4 +1,13 @@
-Debrid Manager 1.8.0
+Debrid Manager 2.0.0
 
-- Clearer update guidance when a payload was uploaded locally or its source is missing.
-- Install from the Debrid Manager source in Payload Manager to receive in-app updates.
+- Debrid Manager is now a full-screen app on the PS5 home screen. Open it like a game and use the controller. The phone and browser page is gone: everything now happens in the app on the PS5.
+- L1 and R1 switch between TorBox, Real-Debrid, Premiumize, Downloads, Install and Settings. The buttons you can press are shown at the bottom.
+- Sign in with a QR code and a short code. Scan it with your phone and approve it there. Nothing to type on the PS5.
+- Search, sort and filter each library, then download one file or a whole item.
+- Downloads shows speed, time left and a short speed history. Pause, resume, retry, move or remove a download, and type an archive password on screen.
+- New Install screen for finished games and packages, with their icons and artwork. Install a package, or add a game folder or disk image and choose the drive. Folders and disk images need ShadowMountPlus.
+- Before it installs, the app checks there is room. It warns you about a game that is already installed, an older version, or a patch without its base game.
+- New in Settings > Downloads: Install automatically after download (packages only) and Delete after successful installation. Files are deleted only after the console confirms the install. Otherwise they are kept and the app says why.
+- The app starts its background service by itself. Downloads carry on after you close the app. If no payload loader is running, the app tells you.
+- Settings > Service and updates shows new versions and installs them. What's new appears after an update.
+- The old Debrid Manager tile under Media is no longer added. If you still have it, you can delete it.

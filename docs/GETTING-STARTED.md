@@ -2,38 +2,56 @@
 
 [Home](../README.md) · [Using Debrid Manager](USER-GUIDE.md)
 
-Debrid Manager runs as a PS5 payload and serves its interface in the console browser. The home-screen tile opens that page. Start the payload after a reboot before opening the tile, unless your loader is configured to start it for you.
+Debrid Manager is a full-screen app on the PS5 home screen. You use it with the controller. It comes with a background service that does the downloading; the app starts that service by itself.
 
 ## Before you start
 
-Have a jailbroken PS5 with a compatible ELF loader, a network connection, and at least one TorBox, Real-Debrid or Premiumize account. Your phone can approve sign-in, but the interface also works from a PC on the same network. If another program uses port 8089, use the address shown in the startup notification; Debrid Manager may choose 8090–8098.
+Have a jailbroken PS5 with these running:
 
-## Install with Payload Manager
+- a **payload loader** that accepts ELF files on port 9021 (for example elfldr). The app uses it to start the background service. After a console restart, start the loader before you open the app.
+- **ShadowMountPlus**, which puts homebrew titles from `/data/homebrew` on the home screen. The Install screen uses it too. Without it, `.pkg` files can still be installed through the console's own installer (shsrv), but game folders and disk images need it.
 
-This route enables updates from within Debrid Manager.
+You also need a network connection and at least one TorBox, Real-Debrid or Premiumize account. A phone is handy for approving the sign-in, but nothing is typed or opened on it except the code.
 
-1. Open Payload Manager on the PS5 or at `http://<console-ip>:8084`.
-2. Go to **Settings → Manage Sources → Add Source** and add `https://github.com/JohninNLD/debrid-manager-ps5/releases/latest/download/payloads.json`.
-3. Open **Get Payloads** and install **Debrid Manager** from that source.
-4. Start the installed payload. If desired, add that catalog-installed copy to Payload Manager's autoload list.
-5. Open **Debrid Manager** under **Media**, or visit the address in the startup notification from a phone or PC.
+## Install the app
 
-For in-app updating, enable the Payload Manager API in its settings and use Payload Manager 0.6.5 or later. Keep the source configured. An ELF sent directly or imported locally is not associated with the source until you install and start the catalog copy.
+1. Download `PPSA97630.zip` from the [latest release](https://github.com/JohninNLD/debrid-manager-ps5/releases/latest).
+2. Unpack it on your PC. The result is one folder named `PPSA97630`.
+3. Copy that folder to `/data/homebrew/PPSA97630` on the console (for example with an FTP client; the console's FTP server is usually on port 2120).
+4. Let ShadowMountPlus pick it up, for example by starting it again or asking it to scan. **Debrid Manager** appears on the home screen.
 
-## Install with a payload sender
+The service, `debrid-manager.elf`, is inside the app. You do not send it to the console yourself.
 
-Download `debrid-manager.elf` from the [latest release](https://github.com/JohninNLD/debrid-manager-ps5/releases/latest) and send it to the console using your ELF sender or elfldr. Open the address in the startup notification. The payload registers the home-screen entry; it does not make the tile a payload launcher.
+## Open it the first time
 
-You can update a directly loaded copy by sending a newer ELF. To use the in-app update button, install through Payload Manager as above.
+1. Open **Debrid Manager** from the home screen. The mark on the start screen turns while the app looks for its service. When none is running, the app sends the one it carries to the payload loader and waits for it to answer.
+2. If something is missing, the start screen says what in plain words, for example that no payload loader is running. Fix that, then open the app again.
+3. The app opens on the first section. L1 and R1 move between sections, and the bottom of the screen always shows what each button does.
 
-If you are moving from TorBox for PS5 1.2.0 or earlier, stop its server first and remove its old tile if installed. Debrid Manager moves the old app data to `/data/debrid-manager` on first start, including queue and settings. Existing downloads stay in their original folder. Premiumize takes the place of AllDebrid, and the account sign-in flow changes to device codes.
+Closing the app does not stop the service: downloads and installs carry on. A console restart does, so start the loader again and open the app.
 
 ## Connect a service
 
-1. Pick TorBox, Real-Debrid or Premiumize at the top of the interface and choose **Sign in**.
-2. Scan the QR code or open the displayed service URL on a phone or PC and enter the short code.
-3. Approve access on the service site. The interface shows when that service is connected. Repeat for other accounts.
+1. Open **Settings → Accounts** (or choose **Sign in** on a service's own screen, which takes you there).
+2. Pick TorBox, Real-Debrid or Premiumize and press ✕ to sign in. A card shows a QR code and a short code.
+3. Scan the QR code with a phone, or open the address shown on a phone or PC and type the code. Approve access on the service's site.
+4. The card shows a check mark when the service is connected. Repeat for other accounts.
 
-The code expires after a short time; request a new one if needed. Signing out of one service leaves the others connected. Credentials are stored on the console; see [Security notes](TECHNICAL.md#security-notes) for the local network boundary.
+The code expires after a short time; choose **Try again** for a new one. Signing out of one service leaves the others connected, and asks first. Credentials are stored on the console; see [Security notes](TECHNICAL.md#security-notes).
+
+## Updating
+
+After the first install, updates come from inside the app. **Settings → Service and updates** shows when a new version is out. **Update now** downloads it, checks it and prepares it; the app then asks you to close it, and the new version is put in place while the app is closed. The service then starts the app again; if it does not, open it from the home screen. The first launch after an update shows **What's new**.
+
+## Upgrading from 1.x
+
+Version 2.0 replaces the web page that older versions served in the console browser. The page, its address and its home-screen tile are gone.
+
+- Stop the old payload if it is still running; the new service replaces a running older copy by itself.
+- The old **Debrid Manager** tile under **Media** is no longer added or used. If you still have it, delete it from the home screen.
+- Your accounts, queue and settings stay in `/data/debrid-manager` and carry over. Downloads stay in their folders.
+- The app now carries the matching service and replaces an older running one by itself. **Settings → Service and updates** can still install a newer service through Payload Manager's source.
+
+If you are coming from TorBox for PS5 1.2.0 or earlier, stop its server first and remove its old tile if installed. Debrid Manager moves the old app data to `/data/debrid-manager` on first start, including queue and settings. Premiumize takes the place of AllDebrid, and the account sign-in flow changes to device codes.
 
 Next: [find and manage downloads](USER-GUIDE.md).

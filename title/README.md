@@ -17,8 +17,8 @@ python3 ../PS5_VulkanTemplate/ps5/tools/new-title.py title --title-id PPSA97630 
   `ps5/tools/setup-sdk.sh`).
 - Trimmed from the generated copy: the template's screenshots and reel (`ps5/screenshots/`) and glm's
   `doc/` and `test/` folders. Nothing the build or the licence notices need was removed.
-- Changed from the generated copy: `param.json` (`contentVersion` `02.000.000`), `icon0.png` (the app's
-  `web/icon0.png`), the Roboto font (kept in the repository), and a few scripts. Every script change is marked with a `# debrid-manager:` comment.
+- Changed from the generated copy: `param.json` (`contentVersion` `02.000.000`), `icon0.png` (made from
+  `art/home-monolith.png`), the Roboto font (kept in the repository), and a few scripts. Every script change is marked with a `# debrid-manager:` comment.
   They resolve the sibling PS5 repositories from `<repo>/..` (the title lives in `<repo>/title`), take the
   native tool from `PS5_NATIVE_TOOL`, and read the title's licence texts from this folder instead of a
   separate repository.
@@ -34,23 +34,30 @@ DDS files are build outputs and are not committed.
 ## How it relates to `debrid-manager.elf`
 
 `debrid-manager.elf` (built from `src/` in the repository root) stays the resident background service:
-queue, transfers, extraction, Stream Install and provider requests. This title is its controller-driven
-front end and talks to it only over loopback HTTP. The title is a separate program: the ELF contains
-code with other licences and is shipped beside the title, never linked into it.
+queue, transfers, extraction, Stream Install, installs and provider requests. This title is its controller-driven
+front end and talks to it only over loopback HTTP (`docs/TECHNICAL.md`, *Process split and IPC*). The title is a
+separate program: the ELF contains code with other licences, so it is carried beside the title as
+`assets/debrid-manager.elf` (the title sends it to the payload loader when the service is not running), never linked
+into it. The Premiumize client ID is compiled into that ELF only, never into the title.
 
-At this stage the title is still the generated "settings" design from the template; the Debrid Manager
-screens replace it in later work.
+The screens are Debrid Manager's own (`examples/debridmanager/`): `core/` is the logic that needs no GPU and has host
+tests in `tests/`, `kit/` draws the sections, and `preview/scenes.cpp` registers the scenes `tools/preview.sh` renders.
 
 ## Building
 
-On an Apple Silicon Mac, from the repository root:
+On an Apple Silicon Mac, from the repository root, the release is built with `./build.sh title`: it builds the service
+payload first, then this title with it, and packs `build/PPSA97630.zip` with its `.sha256`. To build only the title
+(the service payload must exist: `./build.sh payload`, or set `DM_PAYLOAD_ELF`):
 
 ```bash
 bash title/tools/build-mac.sh
 ```
 
+Host tests: `bash title/tests/run.sh`. A screen to a PNG on the Mac: `title/tools/preview.sh --list`, then
+`title/tools/preview.sh <scene>`.
+
 It writes `title/dist/PPSA97630/`: the signed `eboot.bin`, `sce_sys/` (`param.json`, `icon0.png`),
-`sce_module/libc.prx`, the assets, and `LEGAL.txt` with `licenses/`. Build files go to `title/build/`
+`sce_module/libc.prx`, the assets (among them `debrid-manager.elf` and `dm/release-notes.txt`), and `LEGAL.txt` with `licenses/`. Build files go to `title/build/`
 and the SDK fork install to `title/.deps/`; all three folders are git-ignored.
 
 The script creates its own shims in `title/build/mac-shims/` (a no-op `flock`, GNU make as `make`, and a
@@ -71,6 +78,7 @@ repository, i.e. in `<repo>/..`):
 | `PS5_MESA_FORK` | `<stack>/PS5_Mesa` | read for the notices |
 | `COMPILER_RT_ROOT` | `~/Library/Caches/ps5vr-temporal-upscale/compiler-rt-18.1.8` | `lib/linux/libclang_rt.builtins-x86_64.a` |
 | `PS5_NATIVE_TOOL` | `<stack>/PS5VR/app/tools/native-mac/ps5-native-tool` | the macOS tool that signs the ELF into `eboot.bin` |
+| `DM_PAYLOAD_ELF` | `<repo>/build/debrid-manager.elf` | the service payload the title carries |
 
 It also needs Homebrew LLVM 18 (`/opt/homebrew/opt/llvm@18`), GNU make 4 (`/opt/local/bin/gmake`), GNU
 coreutils (`/opt/homebrew/opt/coreutils`), `cmake`, `ninja` and `python3`. The script stops with one line

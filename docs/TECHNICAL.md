@@ -1,6 +1,54 @@
 # Technical reference
 
-For installation and everyday use, see [Getting started](GETTING-STARTED.md) and [Using Debrid Manager](USER-GUIDE.md). This reference preserves the service, transfer, build and API details from the previous README.
+For installation and everyday use, see [Getting started](GETTING-STARTED.md) and [Using Debrid Manager](USER-GUIDE.md). This reference covers the process split, the service, transfers, builds and the API. The design of the interface is in [UI.md](UI.md); what is implemented and what still needs a console is in [NATIVE-TITLE-ARCHITECTURE.md](NATIVE-TITLE-ARCHITECTURE.md).
+
+## Process split and IPC
+
+Two programs make up Debrid Manager:
+
+- **The title** (`PPSA97630`, `title/`): the full-screen interface. It draws the screens, takes the controller and
+  nothing else. It never downloads, never holds a provider credential and never writes `/data/debrid-manager`.
+  Its own state is a few preferences (sort order, filters, Reduce motion) in its save data.
+- **The service** (`debrid-manager.elf`, `src/`): a resident payload that owns the queue, transfers, extraction,
+  Stream Install, installs through ShadowMountPlus, the provider requests and link refresh, the credentials and the
+  title's updates. Provider resolution stays here so that retries and resumed downloads work while the title is
+  closed.
+
+**Starting the service.** The title carries the service as `/app0/assets/debrid-manager.elf`. On every launch it asks
+`GET /api/health` on ports 8089 to 8098 and accepts an answer only when `"app"` is `Debrid Manager`. When none
+answers it streams the bundled ELF to the payload loader at `127.0.0.1:9021` (once per launch) and waits up to 15 s for
+the health answer; a successful send alone proves nothing. When the running service reports an older `version` than the
+bundled one, it sends the bundled ELF once per launch and the service's single-instance lock replaces the old copy.
+Closing the title never stops the service. After a console restart the loader has to be started again.
+
+**Talking to it.** Loopback HTTP and JSON, nothing else. The service binds `127.0.0.1` only (`DEBRID_LISTEN_ANY=1` is
+for host debugging, never on the console). Every request of the title carries `X-Debrid-Manager: 1` and
+`X-Debrid-Manager-Title: <version>`; the first is required by every `POST` (a web page cannot add it without CORS),
+the second tells the service the title is open (see *Health and title presence*). `DM_PROTOCOL` (`src/app.h`, 1) is the
+version of this API; `GET /api/health` reports it. The title's client is `title/examples/debridmanager/core/client.cpp`
+and every call it makes is in this table, with the tests, ShadowMountPlus's use and a few diagnostics:
+
+| Route | What it is for |
+|---|---|
+| `GET health` | the service is there, its version, protocol, port and when the title was last seen |
+| `GET status` | which services are signed in and who the user is, the default folder |
+| `GET list`, `GET rd/*`, `GET pm/*` | the libraries (TorBox, Real-Debrid, Premiumize) |
+| `GET/POST signin`, `POST signin/cancel`, `POST logout` | device-code sign-in |
+| `POST download`, `POST install`, `POST stream`, `GET streams`, `POST stream/remove` | downloads and Stream Install |
+| `GET jobs`, `POST jobs/<action>` | the queue: pause, resume, cancel, remove, retry, password, move |
+| `GET/POST settings`, `GET space`, `GET dirs`, `POST mkdir` | settings and the folder picker |
+| `GET installs`, `GET installs/destinations`, `GET installs/icon`, `GET installs/art`, `POST installs/add`, `POST installs/cancel`, `POST installs/rescan` | the Install screen (see *Installing finished downloads*) |
+| `GET/POST update` | the service's own update check and install through Payload Manager |
+| `GET/POST title/update` | the title's update (see *Title updates*) |
+| `GET log`, `GET sha256`, `GET speedtest`, `POST quit` | diagnostics: the log tail, a file's checksum, a speed test, and `quit` (stops a running copy; a new copy asks an old server on the legacy port this) |
+
+`GET /` answers one line of plain text, "Debrid Manager runs as an app on your PS5's home screen.", and nothing else is
+served: the service has no page of its own since 2.0 (the web UI was removed).
+
+**Release layout.** A release publishes `PPSA97630.zip` (the title with the service inside it) and its
+`PPSA97630.zip.sha256`, and the standalone `debrid-manager.elf` with `payloads.json` for Payload Manager's catalog.
+On the console the live title is `/data/homebrew/PPSA97630`; during an update the service also makes
+`.PPSA97630.staged` and keeps `.PPSA97630.previous`.
 
 ## Services in detail
 
@@ -16,7 +64,7 @@ For installation and everyday use, see [Getting started](GETTING-STARTED.md) and
 - The sign-in is Real-Debrid's device code flow for open-source apps. The token it gives runs out after a few
   hours, so the console also keeps what renews it (in `realdebrid-refresh.txt`) and renews the token before it runs
   out or when Real-Debrid refuses it. When a renewal is refused for good, the error says to log in again.
-- Real-Debrid gives one link per *selected* file of a torrent; the page pairs them, so *Download* next to a file
+- Real-Debrid gives one link per *selected* file of a torrent; the title pairs them, so *Download* next to a file
   fetches that file and *Download all files* keeps the torrent's folder structure. When the counts differ (the
   files were packed into an archive), the links are listed on their own.
 - A download asks Real-Debrid to unrestrict its hoster link when it starts, and again on every retry: direct links
@@ -60,20 +108,21 @@ The server you get matters more than the setting. Premiumize was not measured.
   app asks for up to 2 MiB; the console grants 512 KiB.
 - Writes go through their own thread in blocks of up to 2 MiB, so a slow disk never holds up the network.
 - USB drives (usually exFAT) are written strictly in order, which exFAT needs to stay fast.
-- If you get much less, check the console's own link first. The service listens on `127.0.0.1` only, so run it with
-  `DEBRID_LISTEN_ANY=1` (host debugging only), then open `http://<console-ip>:8089/api/speedtest?mb=200` on a wired PC.
+- If you get much less, check the console's own link first. The service listens on `127.0.0.1` only, so run a host
+  build with `DEBRID_LISTEN_ANY=1` (host debugging only) and open `http://<host-ip>:8089/api/speedtest?mb=200` from a
+  wired PC to measure that link.
 
 ## Stream Install: install a `.pkg` while it downloads
 
-Next to every `.pkg` file there is a **Stream Install** button. The PS5's package installer reads the package
+A `.pkg` file offers **Stream Install** (△ Install in the title's file list). The PS5's package installer reads the package
 straight from the service, through this server, while it installs: no `.pkg` file is saved, so only the installed
 game takes space.
 
-- It needs **shsrv** (the shell server, port 2323) running on the console. Without it, the button says so.
+- It needs **shsrv** (the shell server, port 2323) running on the console. Without it, the app says so.
 - The installer reads the package in 18 MiB ranges, two at a time; the server reads ahead with up to 16 connections.
 - Measured on firmware 13.60 from Real-Debrid: a 15.7 GB game installed in about 2.5 minutes (100 to 130 MB/s).
 - A server restart in the middle of an install is survived: the installer continues with the same address.
-- *Stop* on the page stops sending the package. The PS5's own download list has the final word.
+- *Stop* in Downloads stops sending the package. The PS5's own download list has the final word.
 - API: `POST /api/install` (kind `rd`, `pm`, `pmfile`, `url`, or a TorBox kind with `id=` and `file_id=`),
   `GET /api/streams`, `POST /api/stream/remove`.
 
@@ -89,13 +138,15 @@ game takes space.
 /data/debrid-manager/settings.txt            connections, files at a time
 /data/debrid-manager/streams.tsv             install streams; never direct links
 /data/debrid-manager/log.txt                 event log (never contains a key, a token, a device code or download links)
+/data/debrid-manager/title-update/           a title package while it is downloaded and checked (removed afterwards)
+/data/homebrew/PPSA97630                     the live title (and .PPSA97630.staged / .PPSA97630.previous during updates)
 <folder>/<name>.part(.state)             a download in progress and its segment table
 ```
 
 ## Home-screen tile
 
 The service no longer creates the web-wrapper home-screen tile (`DBMG00001`) that opened the page in the browser:
-the full-screen title replaces it. A tile left by an earlier version is not touched or removed; it can be deleted
+the full-screen title replaces it (it appears on the home screen through ShadowMountPlus like any homebrew title). A tile left by an earlier version is not touched or removed; it can be deleted
 from the home screen.
 
 ## Health and title presence
@@ -358,37 +409,64 @@ and `/user`), `DEBRID_TEST_APP_DB`, `DEBRID_TEST_VERIFY_MS`, `DEBRID_TEST_SETTLE
 
 The PS5 toolchains are used in place, not copied into this repository. By default they are looked for in `../deps`:
 
-- `deps/ps5-sdk-full`: payload SDK with libcurl 8 and OpenSSL 3 (for the server payload). Another PS5 payload SDK
-  that has libcurl works too: set `PS5_PAYLOAD_SDK` to its folder.
+- `deps/ps5-sdk-full`: payload SDK with libcurl 8 and OpenSSL 3 (for the service payload). Another PS5 payload SDK
+  that has libcurl works too: set `PS5_PAYLOAD_SDK` to its folder. When `PS5_PAYLOAD_SDK` is unset and `../deps` has
+  none, the build uses the SDK cached on the Mac (`~/Library/Caches/ps5vr-temporal-upscale/ffmpeg-n9.1/ps5-payload-sdk`)
+  when it exists.
 - python3, clang/gcc with C++, and for the host build libcurl (`HOST_CURL`) and libarchive (`HOST_ARCHIVE`) and SQLite 3 (`libsqlite3`, with its header; the payload SDK has it).
 - **Premiumize's sign-in needs this app's Premiumize OAuth client ID**: `PREMIUMIZE_CLIENT_ID` in the environment,
-  or else `PREMIUMIZE_CLIENT_ID` in the project `.env` (with `../PS5VR/.env` as a legacy fallback). Only the public client ID is parsed and compiled in; the file is never sourced. Never commit `.env`; any client
-  secret in that file is ignored and is not included in the payload. Without it the build warns and Premiumize cannot be signed in to;
-  TorBox and Real-Debrid are not affected.
+  or else `PREMIUMIZE_CLIENT_ID` in the project `.env` (with `../PS5VR/.env` as a legacy fallback). Only the public
+  client ID is parsed (as data: the file is never sourced) and compiled into `debrid-manager.elf`, and nothing else
+  carries it: not the title's own code, not the repository, not the build output. Never commit `.env`.
+  Premiumize's device code flow (`POST /token` with `response_type=device_code` and `client_id`, then `grant_type=device_code`
+  with the code and `client_id`) takes **no client secret**, so a `PREMIUMIZE_CLIENT_SECRET` in the file is ignored: it is
+  never read, compiled in or printed. Without the ID a developer build warns and Premiumize cannot be signed in to
+  (TorBox and Real-Debrid are not affected); a release build (`./build.sh title`) stops with one line.
+  `DEBRID_ENV_FILE` names the one file to read instead (empty: none), which is how the tests build without an ID.
 
 ```sh
 ./build.sh host      # build for the PC, for testing        -> build/host/debrid-manager
 ./build.sh payload   # PS5 server payload                   -> build/debrid-manager.elf
 ./build.sh package   # zip with payload and README          -> build/debrid-manager-<version>.zip
-./build.sh all
+./build.sh title     # the release (macOS): payload + title    -> build/PPSA97630.zip and .sha256
+./build.sh all       # host, payload, package, and the title where its inputs exist
 tests/test_host.sh   # end-to-end test of the PC build against tests/mock_torbox.py
 tests/test_unpack.sh # unpacking, on real zip and rar files
+bash title/tests/run.sh   # the title's logic, against a fake service (run outside the sandbox: it binds ports)
+title/tools/preview.sh <scene>   # renders a screen to a PNG on the Mac (--list names the scenes)
 ```
 
-The host build and the tests also run on macOS (with Homebrew's bash). The web UI (`web/`) and the CA certificates
-are compiled into the binary by `tools/embed.py`.
+The host build and the tests also run on macOS (with Homebrew's bash). The CA certificates are compiled into the binary
+by `tools/embed.py`; the service embeds nothing else.
+
+### The release build (`./build.sh title`)
+
+On an Apple Silicon Mac, with the inputs `title/tools/build-mac.sh` lists (see [title/README.md](../title/README.md)):
+
+1. It stops with one line when the Premiumize client ID is missing, before building anything.
+2. It builds `build/debrid-manager.elf` with the ID, and checks by count that the ELF carries it (the value is never printed).
+3. `title/tools/build-mac.sh` builds the title with that ELF and `release-notes.txt` among its assets
+   (`assets/debrid-manager.elf`, `assets/dm/release-notes.txt`), and `build.sh` checks the title's copies are the same files.
+4. `tools/package_title.py` packs `title/dist/PPSA97630` into `build/PPSA97630.zip` and writes `build/PPSA97630.zip.sha256`.
+   It makes exactly what the service's title update accepts (every entry under `PPSA97630/`, folders included, no links,
+   files 0755 or 0644, `eboot.bin`, `sce_sys/param.json` with `titleId` `PPSA97630` and a `contentVersion` equal to
+   `APP_VERSION`, 2 GiB package and 4 GiB unpacked at most) and refuses test output, screenshots, klog and `.env`.
+5. `tools/check_client_id.py` checks that the ID is in no file of the package except `assets/debrid-manager.elf`.
+
+At release time `payloads.json` is regenerated from the exact release ELF (`tools/payload_catalog.py`) and published beside
+`PPSA97630.zip` and its checksum; none of that is done by `build.sh`.
 
 ## Tests and code map
 
 `tests/mock_torbox.py` imitates the TorBox, Real-Debrid and Premiumize APIs, the three device code sign-ins and
 GitHub's latest-release call, and serves test files with Range support, broken connections, throttling and errors.
 `tests/test_host.sh` runs the PC build against it: signing in to each service with a device code, Real-Debrid's
-token renewal, Premiumize's cloud, transfers and hoster links, rest mode (the page's socket reopened, a running
+token renewal, Premiumize's cloud, transfers and hoster links, rest mode (the service's socket reopened, a running
 download finishing, a download that waited to retry asking for a new link), a new copy replacing the running one,
 lists and paging, the folder browser, single and multi-connection downloads, resume after pause and after a
 restart, readable errors, partial files kept when a server misbehaves, in-order USB writes, the log (no secrets in
 it), cancel and checksums, and title updates (a swap, refused packages, a checksum mismatch, rollback, waiting for the
-title to close, repair after a crash), and installing downloads through a stand-in for ShadowMountPlus
+title to close, repair after a crash, and the package `tools/package_title.py` makes), the one-line answer at `/`, and installing downloads through a stand-in for ShadowMountPlus
 (`tests/mock_smp.py`: classification, the queue, folders and images, guards, delete after install, auto-install, the
 allow-list and the fallback through shsrv).
 
@@ -398,8 +476,8 @@ download speeds above were measured on a console.
 ```
 src/main.c       start-up: one copy at a time, stopping an older server
 src/httpd.c      small HTTP/1.1 server (a thread per connection); reopens its socket after rest mode; stop signals
-src/api.c        JSON API: status, signin, logout, list, rd/*, pm/*, dirs, mkdir, download, jobs/*, settings,
-                 sha256, speedtest, title/update, installs/*, quit
+src/api.c        JSON API: health, status, signin, logout, list, rd/*, pm/*, dirs, mkdir, download, jobs/*, settings,
+                 sha256, speedtest, title/update, installs/*, quit; and the one line `/` answers
 src/signin.c     signing in with a device code: asking each service, polling, storing the key
 src/net.c        providers, key storage, HTTPS client (libcurl), socket tuning
 src/torbox.c     TorBox client and its part of the sign-in
@@ -413,7 +491,8 @@ src/update.c     update check (and the title package's release data)
 src/titleupdate.c  installs a new title (PPSA97630.zip) by renaming folders while the title is closed
 src/smp.c        installing finished downloads through ShadowMountPlus: classification, queue, drives, guards, clean-up
 src/installed.c  what is installed (app.db, /user/app, /user/patch, /user/addcont) and what a .pkg is, read-only
-web/             the page: plain HTML, CSS and JavaScript, no external resources; qrcodegen.js draws the QR code
+title/           the full-screen title (see title/README.md); core/ is its logic, kit/ its screens, tests/ its host tests
+tools/           embed.py (CA bundle), package_title.py (the release package), check_client_id.py, payload_catalog.py
 src/extract.c    unpacks downloaded archives (zip: the SDK's libarchive, or src/aeszip.c for AES; rar: src/rar.cpp with UnRAR)
 third_party/unrar  UnRAR source from RARLAB, unmodified; its licence is third_party/unrar/license.txt
 ```
@@ -442,5 +521,6 @@ version 1.1 (curl_multi, the disk writer thread, connection control, link refres
 by [temp-latif07](https://github.com/temp-latif07) in a fork.
 
 The QR code is drawn by the QR Code generator library of [Project Nayuki](https://www.nayuki.io/page/qr-code-generator-library)
-(MIT license), in `web/qrcodegen.js`. The way the server survives rest mode and replaces a running copy follows
+(MIT license), in `title/third_party/qrcodegen`. The title's interface is built on the PS5_VKHomebrewUI kit
+(GPL-3.0-or-later, with its fonts and sounds under their own licences listed in `title/ps5/ASSETS.md`). The way the server survives rest mode and replaces a running copy follows
 [PS5 Homebrew Starter](https://github.com/MiladRTX/ps5-homebrew-starter), whose patterns come from Breeze.

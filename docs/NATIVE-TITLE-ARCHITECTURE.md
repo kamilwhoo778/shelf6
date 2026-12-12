@@ -1,8 +1,28 @@
 # Native title and resident ELF: source investigation
 
-Status: architecture research only. No native title, installer, or runtime handoff is implemented here.
+Status: **implemented for 2.0.0 and tested on a Mac; not yet accepted on a console.** The sections below are the research the design came from, kept as written. This first section says what was built from it, where the build differs, and what is still open.
 
-## What exists today
+## Implementation status (2.0.0)
+
+Built and covered by host tests (`tests/test_host.sh`, `tests/test_unpack.sh`, `title/tests/run.sh`) and by Mac-rendered previews of every screen (`title/tools/preview.sh --list`):
+
+- **The title.** `PPSA97630` "Debrid Manager" is a full-screen Vulkan title (RADV through the PS5_VKHomebrewUI kit) built natively on Apple Silicon by `title/tools/build-mac.sh`: a left rail with TorBox, Real-Debrid, Premiumize, Downloads, Install and Settings, controller navigation, QR sign-in, sounds, and Reduce motion. The phone/browser UI is removed; the service answers `/` with one line of text.
+- **The split.** The title only draws and takes input. The service (`debrid-manager.elf`) keeps the queue, transfers, extraction, Stream Install, installs, provider requests, link refresh and credentials, and answers the title over loopback HTTP (`DM_PROTOCOL` 1, see `docs/TECHNICAL.md`). **Provider code stays in the service**: this is the compromise this document names (compile the resolution subset into the ELF and keep UI, discovery and presentation in the title), so unattended link refresh works with the title closed. A separate resolver ELF was not built.
+- **Starting the service.** The title carries the service as `assets/debrid-manager.elf`, finds it through `GET /api/health`, sends it to the loader on port 9021 when it is absent or older, and treats a send without a health answer as a failure with a plain-language reason. Closing the title never stops the service.
+- **Title updates by the service.** `src/titleupdate.c` downloads `PPSA97630.zip`, checks its SHA-256 and every entry, stages it, waits for the title to close and swaps the folders by renaming (live to previous, staged to live), with rollback, a repair after a crash, a ShadowMountPlus rescan and a relaunch. The packaging (`tools/package_title.py`) and the service's checks are tested against each other.
+- **Installing.** Finished downloads are classified and installed through ShadowMountPlus (packages, game folders and images, drive choice), with a shsrv fallback for `.pkg` files, guards (room, already installed, older version, missing base, busy download), "Install automatically after download" and "Delete after successful installation" (only after a positive check, never on doubt).
+- **Release.** `./build.sh title` builds the payload (with this app's Premiumize client ID, which only the payload carries), the title that carries it, and `build/PPSA97630.zip` with its `.sha256`.
+
+Still to do on a console (nothing below has been run on hardware):
+
+1. The title appears on the home screen through ShadowMountPlus and opens full-screen; RADV rendering, the frame rate, the pad, the sounds and the home-screen pictures (BC7 `pic0`/`pic1`/`pic2`) are as on the Mac previews.
+2. From the title, the service starts through the loader on port 9021 and survives closing the title through the PS5 UI; reopening the title attaches to the same service.
+3. Link refresh with the title closed: a resumed download and a Stream Install keep going.
+4. A title update with the title closed: checksum and read-back, executable modes, ShadowMountPlus registration and the relaunch, rollback after a deliberately interrupted swap, and an older service replaced by a newer title.
+5. Installing through ShadowMountPlus (a package, a folder, an image, the drive picker), the shsrv fallback, and "Delete after successful installation" against the console's real records (the `app.db` name and columns and the `addcont` layout are taken from what ShadowMountPlus reads and are unconfirmed on firmware not tried).
+6. Signing in to each service on the console, including Premiumize with this app's client ID.
+
+## What existed before the title (the starting point of this research)
 
 - `build.sh` builds `debrid-manager.elf`, a payload loaded through port 9021. `src/main.c` owns the HTTP service, download queue, stream installs, and process replacement. Its data is under `/data/debrid-manager` (`src/platform.c`).
 - `src/tile.c` creates the existing `DBMG00001` Media tile under `/user/app`. Its `deeplinkUri` opens the web UI. The tile does not start the ELF, and this is not a native full-screen title.
@@ -40,6 +60,8 @@ The title can use RecompStore's native rendering approach as a reference. Direct
 The title should first query a small daemon health/protocol endpoint. If the daemon is absent, it sends its bundled ELF to port 9021 and waits for a verified health response. A successful socket send alone is not proof that the payload started. If the loader is unavailable, the title must show a clear startup error. The daemon should keep the existing single-instance lock and graceful replacement path. It must not tie its lifetime to a title-held socket, and closing the title should not signal daemon shutdown. A console reboot still requires loader autostart or another explicit launch mechanism.
 
 ## Provider boundary that needs resolution
+
+*Resolved for 2.0.0: provider resolution stays in the service ELF (see the status section above).*
 
 The requested ownership is provider code in the PPSA and background tasks in the ELF. Today that is coupled: queue entries retain provider identifiers or hoster links, and the ELF calls `tb_request_link`, `rd_unrestrict`, `pm_unlock`, or `pm_file_link` when a link expires. `src/stream.c` does the same for Stream Install. Moving all provider code into `eboot.bin` would make unattended retries and resumed streams fail after the title closes.
 
@@ -82,4 +104,4 @@ These are proposed acceptance steps, not completed console results. No console i
 
 The requested exploration is covered by current source evidence: ELF-to-title installation and update coordination in RecompStore; title-to-ELF startup and explicit payload lifetime in PS5VR; native display and controller handling in RecompStore; and Debrid Manager's existing durable background queue and provider refresh dependencies. The proposed split keeps the downloader resident, places UI and provider implementation in the PPSA release, and gives the downloader responsibility for installing later PPSA releases.
 
-Writing files under `/data/homebrew` alone does not prove that the Games home screen has accepted them. That requires the homebrew mounting/registration service and console verification. Likewise, a native title permits a full-screen renderer but does not automatically supply Sony's private UI widgets: the app supplies its own interface, graphics and controller handling. Runtime survival after title closure, resolver recovery, title registration, and interrupted-update rollback remain acceptance gates for a future implementation. The research does not claim that migration is already built or installed.
+Writing files under `/data/homebrew` alone does not prove that the Games home screen has accepted them. That requires the homebrew mounting/registration service and console verification. Likewise, a native title permits a full-screen renderer but does not automatically supply Sony's private UI widgets: the app supplies its own interface, graphics and controller handling. Runtime survival after title closure, resolver recovery, title registration, and interrupted-update rollback remain acceptance gates for a future implementation. The research itself did not claim that the migration was built; the status section at the top says what has been built since and what a console must still prove.

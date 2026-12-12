@@ -2,44 +2,61 @@
 
 [Home](../README.md) · [Getting started](GETTING-STARTED.md)
 
+Everything is done with the controller. **L1** and **R1** switch between TorBox, Real-Debrid, Premiumize, Downloads, Install and Settings, and the bar at the bottom of the screen always shows what each button does right now. **✕** selects, **○** closes a panel or dialog or, on a screen, moves back to the list of sections, and **OPTIONS** opens the menu (it can close the app).
+
+![A TorBox library: two columns of cards, the focused one lifted](ui/library.png)
+
+*Screens in this guide are rendered on a Mac from sample data, not captured on a console. The names are made up.*
+
 ## Find a download
 
-Choose **TorBox**, **Real-Debrid** or **Premiumize** along the top. Each service has one library: TorBox combines torrents, web and usenet; Real-Debrid combines torrents and download history; Premiumize shows cloud items and unresolved transfers as download items. A Premiumize item opens the same **View files** panel as a TorBox item, with file count, overall size, individual files and **Download all files**. Paths inside an item are preserved when downloaded; you do not browse a separate cloud folder tree.
+Open **TorBox**, **Real-Debrid** or **Premiumize**. Each service has one library: TorBox combines torrents, web and usenet; Real-Debrid combines torrents and download history; Premiumize shows cloud items and unresolved transfers as download items. Entries are cards in two columns. Paths inside an item are preserved when downloaded; you do not browse a separate cloud folder tree.
 
-Use the single search field to search the selected provider. Switch its scope to **All providers** when you want to search across connected services. Sort by **Title**, **Size** or **Date**, ascending or descending. The **PS4**, **PS5**, **FPKG**, **PKG** and **PPSA** buttons narrow the visible results. PS4 and PS5 together include either platform; the other selected buttons further narrow the set. PKG matches `.pkg` names and PPSA matches PS5 title IDs. These filters inspect names and included filenames, so they do not prove package type or compatibility.
+- **△ Search** opens the on-screen keyboard. The search covers the selected service; switch its scope to **All providers** to search every connected service.
+- **□ Sort** offers title, size or date, in either direction. Unknown values stay last.
+- **PS4, PS5, FPKG, PKG and PPSA** are filter chips above the cards: move to one and press ✕ to turn it on or off. PS4 and PS5 together include either platform; the other chips narrow the set further. PKG matches `.pkg` names and PPSA matches PS5 title IDs. These filters inspect names and included filenames, so they do not prove package type or compatibility.
+- **R2 Refresh** asks the service again.
 
-Large libraries load in pages. Search and sorting cover items and included-file details loaded so far; use **Load more** where offered and watch for an incomplete-coverage message. Missing size or date remains unknown rather than being estimated.
-
-![TorBox library with the PS5 quick filter selected](ui/live-torbox-ps5.png)
-
-*Live payload view in a TV-sized browser. Item names are blurred; seven loaded entries match the PS5 filter.*
+Large libraries load in pages. Search and sorting cover the items loaded so far; choose **Load more** where offered and watch for the message that coverage is incomplete. A service that is not signed in shows a card that takes you to **Settings → Accounts**.
 
 ## Download and manage files
 
-Open **View files**, then choose **Download** for one file or **Download all files** for a whole item. The latter preserves its internal paths under a folder named for the item. TorBox also offers **As one ZIP** where supported. **Downloads** opens the queue, where you can see live speed, progress and time remaining, and pause, resume, cancel, retry or remove an entry. Closing the page does not stop the payload's downloads.
+Press ✕ on a card to open its details: the files with their sizes, **Download all** (or **Download**), and for TorBox **As one ZIP** where supported. A confirmation names the destination folder and the free space before anything is queued; **□ Choose folder** picks another one. **Download all** keeps the item's internal paths under a folder named for the item.
 
-![Live Downloads screen with progress and speed](ui/live-downloads.png)
+**Downloads** is the queue. Each transfer is a card with an amber progress bar, its state, speed and time left, and for the focused one a short speed history. ✕ does the card's main action (pause, resume, retry, enter password, remove from list, stop), **□** lists every action (move to another folder, cancel and so on; cancelling asks first), and **△** clears finished entries. A password protected archive asks for its password on screen. Closing the app does not stop downloads.
 
-*Active TorBox transfer on the owner's wired PS5, displaying 111.4 MB/s at capture time. File names are blurred; this is one observed transfer, not a speed guarantee.*
+A `.pkg` file can also offer **△ Install** (Stream Install) in the file list when shsrv is running. It streams into the PS5 installer without keeping the package as a separate download. Check the PS5 download list for the final installation status. You can instead download the `.pkg` normally and install it from the Install screen.
 
-A direct `http(s)://` link can be added from **Downloads → Add link**. Supported hoster links can be passed through Real-Debrid or Premiumize. To add new torrents, magnets or provider transfers, use the provider's website first.
+## Install games and packages
 
-A `.pkg` file may offer **Stream Install** when shsrv is running. It streams into the PS5 installer without keeping the package as a separate download. Check the PS5 download list for final install status. You can instead download the `.pkg` file normally.
+![The Install screen: packages with their icon, kind, version, size and state](ui/install.png)
+
+When a download finishes (and is unpacked), the **Install** screen lists what it holds: packages (base games, patches and DLC), game folders and disk images, with their icons. A finished download's own **Install** button in Downloads opens this screen on that download.
+
+- Press ✕ on a card for the details, with the game's artwork behind the panel. **Install** sends a package to the console's installer. **Add to library** takes a game folder or disk image and asks which drive it goes to; each drive shows its free space and the last one you used is preselected. **△** looks for things to install again.
+- While something installs, the screen shows the current one, how many wait and **Cancel**. A failed install keeps its files, says why, and offers **Retry**.
+- The app checks before it starts. There must be room on the destination (the size plus a margin). Something already installed is marked, and installing the same or an older version asks you to confirm. A patch or DLC without its base game says so and offers to install the base game first when a finished download has it. A download that is still being downloaded, unpacked or moved cannot be installed yet.
+- **ShadowMountPlus** does the installing when it is running. Without it, `.pkg` files still go through the console's own installer (shsrv) and the app reads what the console records to tell whether something is installed; game folders and disk images need ShadowMountPlus, and a banner says what works.
+
+Two settings in **Settings → Downloads** automate this:
+
+- **Install automatically after download** (off by default): packages that finish downloading go to the installer by themselves, base games before patches before DLC, even with the app closed. Game folders and disk images are never added automatically, and what is already installed is skipped.
+- **Delete after successful installation** (off by default): the downloaded files of an item are deleted only after the console confirms the installation. If it cannot be confirmed (a different version, a failed install, a game that runs from the downloaded files), the files are kept and the item says why ("Installed, files kept: ..."). After a clean-up the item shows "Installed and cleaned up".
 
 ## Storage, archives and completed entries
 
-Open **Settings → Downloads** to choose the default destination (`/data/debrid-downloads` initially), including supported `/data`, USB and extended-storage paths. The compact storage shortcut at the top opens this setting and shows space available for new downloads after reservations and safety headroom. Downloads already running keep their destination; a download blocked for space offers recovery options.
+Open **Settings → Downloads** to choose the default folder (`/data/debrid-downloads` initially), including supported `/data`, USB and extended-storage paths, with the folder picker. The status line at the top of every screen shows the free space. Downloads already running keep their destination; a download blocked for space offers recovery options.
 
-ZIP and RAR unpacking is on by default, including supported passwords, multipart RAR and up to three nested levels beyond the downloaded archive. Successfully unpacked archives are removed by default. Change these settings if you want to keep originals or disable automatic unpacking. Missing parts, password prompts and extraction failures remain visible for action.
+ZIP and RAR unpacking is on by default, including supported passwords, multipart RAR and up to three nested levels beyond the downloaded archive. Successfully unpacked archives are removed by default. Change these settings if you want to keep originals or disable automatic unpacking. Missing parts, password prompts and extraction failures stay visible for action.
 
-**Automatically remove completed entries** is off by default. If enabled, future fully successful jobs leave the list after 30 seconds; files on disk stay. Manual **Clear completed** also affects the list, not saved files. Unfinished and failed entries remain for review.
+**Automatically remove completed entries** is off by default. If enabled, future fully successful jobs leave the list after 30 seconds; files on disk stay. **Clear finished** in Downloads also affects the list, not saved files. Unfinished and failed entries remain for review. The same page sets connections per file, files at a time and the date format.
 
-## Updates and reconnection
+## Display, updates and reconnection
 
-Open **Settings → About → Check for updates**. If a newer version is offered, the update action asks Payload Manager to refresh the configured source, install the new payload and launch it. This requires an enabled compatible Payload Manager API and a copy installed from the Debrid Manager catalog. Finish active downloads and installs first. The page reloads when the newer server responds; if it does not, start the updated copy from Payload Manager.
+**Settings → Display → Reduce motion** stills the moving backdrop, the shimmer on progress bars and the other animations.
 
-On first opening a new stable version in a browser, **What's new** displays bundled release notes. Dismissal is remembered for that browser and version. Reopen the notes from **Settings → About**.
+**Settings → Service and updates** shows the service's version and whether a newer release is available. **Update now** prepares a new version of the app, then asks you to close the app to finish; the service installs it while the app is closed and starts the app again. The same page can install a newer service. **Settings → About** has the version, **What's new** and the licences. What's new also opens by itself the first time you start a new version.
 
-After a console reboot, load the payload again unless your loader autoloads it. The tile opens the page once the server is available. If the page reports the console offline after a network interruption, let it reconnect, or use the address in the startup notification after restarting the payload. Unfinished downloads can resume from partial files.
+After a console restart, start your payload loader and open the app: it starts the service again. Unfinished downloads resume from partial files. If the app reports that the service is not running, it tells you what to do.
 
 For service details, limitations and troubleshooting data, see the [technical reference](TECHNICAL.md).
