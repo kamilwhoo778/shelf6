@@ -1,5 +1,7 @@
 #include "library_hub.hpp"
 
+#include "http.hpp"
+
 #include <algorithm>
 
 namespace dm {
@@ -70,8 +72,25 @@ void LibraryHub::load(Source s, bool fresh, bool more) {
 		if (list(s).finish(version, r.reply)) {
 			changed();
 			finished(s);
+			next_page(s);
 		}
 	});
+}
+
+// The page that arrived was the latest one asked for: when the source has more, ask for the next straight away. A
+// failed page (error set) ends the chain; so does a source that is complete, and the bound.
+void LibraryHub::next_page(Source s) {
+	lib::SourceList &l = list(s);
+	if (l.loading || l.complete || !l.error.empty() || !l.loaded || l.capped)
+		return;
+	if (l.pages >= lib::kMaxPages) {
+		l.capped = true;
+		log_line(std::string("library: ") + lib::source_key(s) + " stopped at " + std::to_string(l.pages) + " pages (" +
+		         std::to_string(l.items.size()) + " items), more are left");
+		changed();
+		return;
+	}
+	load(s, false, true);
 }
 
 void LibraryHub::finished(Source s) {
@@ -97,18 +116,20 @@ void LibraryHub::refresh(Provider p) {
 		groups_.clear();
 		group_order_.clear();
 	}
-	for (Source s : lib::sources_of(p))
-		load(s, true, false);
-}
-
-void LibraryHub::load_more(Provider p) {
 	for (Source s : lib::sources_of(p)) {
 		const lib::SourceList &l = list(s);
-		load(s, false, l.started && !l.complete);
+		// a source that stopped on a failed page goes on from there (what it holds is kept); any other starts over,
+		// whether it is done or still paging: the answer of a page in flight is dropped
+		const bool stopped = l.started && l.loaded && !l.loading && !l.complete && !l.error.empty();
+		load(s, !stopped, stopped);
 	}
 }
 
-void LibraryHub::retry(Provider, Source s) { load(s, true, false); }
+void LibraryHub::retry(Provider, Source s) {
+	const lib::SourceList &l = list(s);
+	// the page that failed again; the first one fresh (the service's cache is bypassed)
+	load(s, !l.loaded, l.loaded);
+}
 
 void LibraryHub::reload_files() {
 	epoch_++;
@@ -225,6 +246,7 @@ const LibraryHub::Listing &LibraryHub::listing(Provider current, bool all, const
 	if (c.revision == revision_ && c.provider == current && c.all == all && c.query == query && c.sort == sort && c.quick == quick.mask())
 		return c.listing;
 	Listing out;
+	out.revision = revision_;
 	std::vector<Provider> scope;
 	if (all) {
 		for (int i = 0; i < lib::kProviderCount; i++)
@@ -244,8 +266,11 @@ const LibraryHub::Listing &LibraryHub::listing(Provider current, bool all, const
 				out.partial = true;
 			if (!l.loading && !l.error.empty())
 				out.failures.push_back({p, s, l.error});
-			if (l.loaded && !l.loading && !l.complete && l.error.empty())
-				out.more = true;
+			out.fetched += l.items.size();
+			if (l.capped)
+				out.capped = true;
+			else if (l.started && !l.complete && l.error.empty())
+				out.fetching = true;
 		}
 		if (p == Provider::Premiumize) {
 			has_premiumize = true;
@@ -284,8 +309,8 @@ const LibraryHub::Listing &LibraryHub::listing(Provider current, bool all, const
 		if (out.partial)
 			out.status += searching ? " in what is loaded so far" : " loaded so far";
 	} else
-		out.status = searching ? (out.partial ? "No matches in what is loaded so far." : "Nothing matches.")
-		                       : (out.partial ? "Nothing ready in what is loaded so far." : "Nothing here yet.");
+		out.status = searching ? (out.fetching ? "No matches so far." : out.partial ? "No matches in what is loaded so far." : "Nothing matches.")
+		                       : (out.fetching ? "Nothing ready so far." : out.partial ? "Nothing ready in what is loaded so far." : "Nothing here yet.");
 	if (out.files_pending > 0)
 		out.status += ". Loading files for " + std::to_string(out.files_pending) + (out.files_pending == 1 ? " item" : " items");
 

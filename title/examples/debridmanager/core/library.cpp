@@ -795,7 +795,7 @@ bool matches(const Entry &e, std::string_view query, const QuickSet &on) {
 // ---------- paging ----------
 
 bool SourceList::wants(bool fresh, bool more) const {
-	if (loading)
+	if (loading && !fresh)
 		return false;
 	if (started && !fresh && !more)
 		return false;
@@ -807,7 +807,12 @@ bool SourceList::wants(bool fresh, bool more) const {
 std::optional<Request> SourceList::begin(bool fresh, bool more) {
 	if (!wants(fresh, more))
 		return std::nullopt;
-	more_ = more && started;
+	more_ = more && started && !fresh && !restart_;
+	if (!more_) {
+		pages = 0;   // a fresh load starts the count and the bound again
+		capped = false;
+		complete = false;
+	}
 	started = true;
 	next_page_ = more_ ? page + 1 : 1;
 	previous_ = more_ ? items.size() : 0;
@@ -817,9 +822,9 @@ std::optional<Request> SourceList::begin(bool fresh, bool more) {
 	switch (source) {
 	case Source::PmCloud: return api::pm_folder();
 	case Source::PmTransfers: return api::pm_transfers();
-	case Source::RdTorrents: return api::rd_torrents(next_page_, kPageSize);
-	case Source::RdHistory: return api::rd_downloads(next_page_, kPageSize);
-	default: return api::list(source_key(source), kPageSize, static_cast<int>(previous_), fresh);
+	case Source::RdTorrents: return api::rd_torrents(next_page_, kRdPage);
+	case Source::RdHistory: return api::rd_downloads(next_page_, kRdPage);
+	default: return api::list(source_key(source), kTorBoxPage, static_cast<int>(previous_), fresh);
 	}
 }
 
@@ -830,8 +835,11 @@ bool SourceList::finish(uint32_t v, const Reply &reply) {
 	if (!reply.ok) {
 		error = reply.error;
 		complete = false;
+		if (!more_)
+			restart_ = true;
 		return true;
 	}
+	restart_ = false;
 	std::vector<Entry> rows = parse_rows(source, reply.json);
 	const size_t raw = rows.size();
 	std::vector<Entry> combined = more_ ? std::move(items) : std::vector<Entry>();
@@ -853,14 +861,16 @@ bool SourceList::finish(uint32_t v, const Reply &reply) {
 		add(std::move(e));
 	items = std::move(merged);
 	page = next_page_;
+	pages++;
 	total = reply_total(reply.json);
 	loaded = true;
+	const size_t full = static_cast<size_t>(page_size(source));
 	switch (source) {
 	case Source::PmCloud:
 	case Source::PmTransfers: complete = true; break;
 	case Source::RdTorrents:
 	case Source::RdHistory:
-		complete = total == kUnknown && raw < static_cast<size_t>(kPageSize);
+		complete = total == kUnknown && raw < full;
 		if (total != kUnknown) {
 			complete = static_cast<int64_t>(items.size()) >= total;
 			if (raw == 0 && !complete) {
@@ -869,7 +879,7 @@ bool SourceList::finish(uint32_t v, const Reply &reply) {
 			}
 		}
 		break;
-	default: complete = raw < static_cast<size_t>(kPageSize); break;
+	default: complete = raw < full; break;
 	}
 	if (more_ && raw > 0 && items.size() == previous) {
 		complete = true;

@@ -22,6 +22,7 @@ struct FakeTransport : Transport {
 	std::mutex lock;
 	std::map<std::string, HttpResponse> routes; // "GET jobs" or "POST jobs/pause"
 	std::vector<std::string> seen;
+	std::function<void()> on_serve;   // runs for each call (a test's clock moves on while a call "takes" time)
 	std::string jobs_body = "{\"jobs\":[{\"id\":1,\"state\":\"downloading\",\"speed\":2000000},{\"id\":2,\"state\":\"queued\",\"speed\":0},{\"id\":3,\"state\":\"done\",\"speed\":9}]}";
 	bool fail_all = false;
 
@@ -36,6 +37,8 @@ struct FakeTransport : Transport {
 	HttpResponse serve(const std::string &key) {
 		std::lock_guard<std::mutex> l(lock);
 		seen.push_back(key);
+		if (on_serve)
+			on_serve();
 		if (fail_all) {
 			HttpResponse r;
 			r.error = "The service did not answer in time";
@@ -108,6 +111,26 @@ TEST(worker_publishes_a_snapshot_when_it_connects) {
 	CHECK(s->seq > first->seq);
 	CHECK_EQ(rig.ports_asked.size(), (size_t)1);
 	CHECK_EQ(rig.ports_asked[0], 8089);
+}
+
+// debrid-manager: a library of thousands of items keeps asking for pages, so the queue may not empty for a minute. The polls must not
+// wait for that: the actions of a step stop after about three quarters of a second, and the step polls.
+TEST(worker_polls_between_a_long_run_of_actions) {
+	Rig rig;
+	rig.worker->step();   // connected, first polls done
+	rig.transport->on_serve = [&rig] { rig.clock.t += 400; };   // every page takes 0.4 s
+	for (int i = 0; i < 6; i++)
+		rig.worker->submit(api::list("torrents", 1000, i * 1000, false));
+	const int jobs_before = rig.transport->count("GET jobs");
+	rig.worker->step();
+	// two pages (0.8 s) and then the polls; the other four wait for the next step
+	CHECK_EQ(rig.worker->take_results().size(), size_t(2));
+	CHECK(rig.transport->count("GET jobs") > jobs_before);
+	for (int i = 0; i < 2; i++)
+		rig.worker->step();
+	CHECK_EQ(rig.worker->take_results().size(), size_t(4));
+	// every step that ran actions polled the jobs on its way (an action asks for them at once): three steps, three polls
+	CHECK_EQ(rig.transport->count("GET jobs"), jobs_before + 3);
 }
 
 TEST(worker_snapshots_are_immutable) {

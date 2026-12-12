@@ -166,9 +166,19 @@ bool matches(const Entry &e, std::string_view query, const QuickSet &on);
 // ---------- paging ----------
 
 // One source's pages: what is loaded, whether more is there, and how the next request is made (web: loadSource).
-// TorBox pages by offset (100 a page, done when a page comes back short), Real-Debrid by page number (done when
-// the reported total is reached), Premiumize in one piece.
-inline constexpr int kPageSize = 100;
+// TorBox pages by offset (1000 a page, the service's most, done when a page comes back short), Real-Debrid by page
+// number (1000 a page, the most route_rd accepts, done when the reported total is reached), Premiumize in one piece.
+// The hub asks for every page by itself (library_hub.hpp); kMaxPages bounds one source's chain.
+inline constexpr int kTorBoxPage = 1000;
+inline constexpr int kRdPage = 1000;
+inline constexpr int kMaxPages = 100;   // pages of one source per load: 100,000 TorBox or Real-Debrid items
+inline int page_size(Source s) {
+	switch (s) {
+	case Source::RdTorrents:
+	case Source::RdHistory: return kRdPage;
+	default: return kTorBoxPage;
+	}
+}
 
 struct SourceList {
 	Source source = Source::Torrents;
@@ -179,15 +189,18 @@ struct SourceList {
 	bool loaded = false;        // an answer has arrived at least once
 	bool loading = false;
 	bool complete = false;      // nothing is left to load
+	bool capped = false;        // the hub stopped asking at kMaxPages with pages left (it logged that)
+	int pages = 0;              // pages that arrived since the last fresh load
 	std::string error;          // the latest failure, empty when the last load worked
 	uint32_t version = 0;       // grows with every load: an answer for an older one is dropped
 
 	explicit SourceList(Source s = Source::Torrents) : source(s) {}
 
-	// Would a load do anything? (web: the early returns of loadSource)
+	// Would a load do anything? (web: the early returns of loadSource) A fresh load replaces one that is in flight.
 	bool wants(bool fresh, bool more) const;
-	// Starts a load: `fresh` asks the provider again, `more` loads the next page. Marks the list as loading and
-	// bumps the version; nullopt when there is nothing to do.
+	// Starts a load: `fresh` asks the provider again, `more` loads the next page (after the last one that arrived, so
+	// it also resumes a chain that stopped on a failed page). Marks the list as loading and bumps the version, which
+	// drops the answer of a load that was in flight; nullopt when there is nothing to do.
 	std::optional<Request> begin(bool fresh, bool more);
 	// The answer to the load with this version. False (and nothing changes) when it is out of date.
 	bool finish(uint32_t version, const Reply &reply);
@@ -195,6 +208,7 @@ struct SourceList {
 
 private:
 	bool more_ = false;
+	bool restart_ = false;   // the last fresh load failed: what is held is from before it, so the next load starts again
 	int next_page_ = 1;
 	size_t previous_ = 0;
 };

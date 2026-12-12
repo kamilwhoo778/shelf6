@@ -7,6 +7,7 @@ namespace dm {
 
 namespace {
 constexpr size_t kMaxResults = 256;
+constexpr int64_t kActionSliceMs = 750;   // how long run_actions() goes on before the polls get their turn
 
 } // namespace
 
@@ -213,6 +214,9 @@ Reply Worker::run_one(const Request &request) {
 }
 
 void Worker::run_actions(int64_t now) {
+	// debrid-manager: a library of thousands of items asks for page after page, so the queue may not empty for a minute. The polls (the
+	// downloads, the service's health) must not wait for that: after kActionSliceMs of actions this returns, and step() polls.
+	const int64_t slice_end = clock_.now_ms() + kActionSliceMs;
 	(void)now;
 	while (true) {
 		std::pair<uint64_t, Request> item;
@@ -239,6 +243,8 @@ void Worker::run_actions(int64_t now) {
 		next_space_ = 0;
 		next_installs_ = 0;
 		dirty_ = true;
+		if (clock_.now_ms() >= slice_end)
+			return;
 	}
 }
 

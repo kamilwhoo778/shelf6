@@ -1,5 +1,6 @@
-// The provider libraries in motion: it asks the service for each provider's pages through the ResultRouter,
-// keeps what came back (library.hpp decides what it means), reads Premiumize download groups two at a time,
+// The provider libraries in motion: it asks the service for each provider's pages through the ResultRouter (all of
+// them, one page after the other for each source: the user's whole cloud, no button to press), keeps what came back
+// (library.hpp decides what it means), reads Premiumize download groups two at a time,
 // loads a Real-Debrid torrent's files when its details open, and runs a Download all or an Install and reports
 // how it went. One hub serves all three provider sections, so a search over All providers and a section left
 // and entered again both find the data already there.
@@ -36,13 +37,15 @@ public:
 	bool month_first() const { return month_first_; }
 
 	// ---- loading ----
-	// Loads what is not loaded yet for a provider (idempotent: call it every frame the section is showing)
+	// Loads what is not loaded yet for a provider: the first page of each source, and then every page after it, each
+	// asked for as the one before arrives, whatever the screens do (idempotent: call it every frame, it asks nothing
+	// twice). A source stops at lib::kMaxPages pages (it says so in the log), or on a failed page, which keeps what is
+	// loaded and shows as a failure of that source.
 	void ensure(lib::Provider p);
-	// Asks the provider again, for every source (web: Refresh)
+	// Asks the provider again, for every source (web: Refresh), and drops what a chain in flight would add. A source
+	// that stopped on a failed page goes on from that page instead of starting over.
 	void refresh(lib::Provider p);
-	// The next page of every source that has one (web: Load more from providers)
-	void load_more(lib::Provider p);
-	// A source that failed, again
+	// A source that failed goes on from the page that failed (from the start when nothing had arrived)
 	void retry(lib::Provider p, lib::Source s);
 	// Premiumize: read every group's files again after a failure (web: Retry files)
 	void reload_files();
@@ -58,7 +61,10 @@ public:
 		size_t loaded = 0;                     // entries loaded in scope before the search text applies
 		bool loading = false;                  // some source is being asked
 		bool partial = false;                  // not everything is loaded: a source failed, or has more pages
-		bool more = false;                     // load_more() would do something
+		bool fetching = false;                 // pages are still coming: a source is being asked or its next page is about to be
+		bool capped = false;                   // a source stopped at the page bound with pages left
+		size_t fetched = 0;                    // entries received so far in scope, ready or not
+		uint64_t revision = 0;                 // changes whenever what the hub holds does
 		std::vector<Failure> failures;
 		int files_pending = 0;                 // Premiumize groups still being read
 		bool files_failed = false;
@@ -115,6 +121,7 @@ private:
 	const lib::SourceList &list(lib::Source s) const { return lists_[static_cast<size_t>(s)]; }
 	void load(lib::Source s, bool fresh, bool more);
 	void finished(lib::Source s);
+	void next_page(lib::Source s);
 	void clear(lib::Provider p);
 	void start_groups();
 	void pump_groups();

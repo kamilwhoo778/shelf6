@@ -3,6 +3,7 @@
 #include "check.hpp"
 #include "fixture_service.hpp"
 #include "library_hub.hpp"
+#include "logcapture.hpp"
 
 #include <cstdlib>
 #include <fstream>
@@ -80,6 +81,51 @@ struct Rig {
 				return true;
 		return false;
 	}
+};
+
+
+// ---- a library of many pages: the service answers each page as the title asks for it (limit and offset in the path) ----
+
+// the value of ?name= (a number) in a request path
+int number_in(const std::string &path, const std::string &name) {
+	const size_t at = path.find(name + "=");
+	return at == std::string::npos ? 0 : std::atoi(path.c_str() + at + name.size() + 1);
+}
+
+// TorBox torrents: item i (0 based) is named "<tag> item <i>", the one at `rare_at` "Zebra rarity". A page is `limit` items from `offset`,
+// short at the end of the `total`.
+std::string torbox_items(const Request &r, int total, char tag = 'A', int rare_at = -1) {
+	const int offset = number_in(r.path, "offset"), limit = number_in(r.path, "limit");
+	std::string out = "{\"success\":true,\"data\":[";
+	bool first = true;
+	for (int i = offset; i < total && i < offset + limit; i++) {
+		if (!first)
+			out += ",";
+		first = false;
+		const std::string name = i == rare_at ? "Zebra rarity" : std::string(1, tag) + " item " + std::to_string(i);
+		out += "{\"id\":" + std::to_string(100000 + i) + ",\"name\":\"" + name + "\",\"size\":1,\"download_present\":true,\"files\":[{\"id\":1,\"name\":\"f\",\"size\":1}]}";
+	}
+	return out + "]}";
+}
+std::string empty_torbox() { return "{\"success\":true,\"data\":[]}"; }
+
+// A rig whose TorBox torrents come from `torbox_items`; the web downloads and the usenet are empty
+struct PagedRig : Rig {
+	int total;
+	char tag = 'A';
+	PagedRig(int count, int rare_at = -1) : total(count) {
+		service->generate("list?kind=webdl", [](const Request &) { return empty_torbox(); });
+		service->generate("list?kind=usenet", [](const Request &) { return empty_torbox(); });
+		service->generate("list?kind=torrents", [this, rare_at](const Request &r) { return torbox_items(r, total, tag, rare_at); });
+	}
+	std::vector<int> offsets() const {
+		std::vector<int> out;
+		for (const Request &r : service->requests)
+			if (r.path.compare(0, 20, "list?kind=torrents&l") == 0)
+				out.push_back(number_in(r.path, "offset"));
+		return out;
+	}
+	const LibraryHub::Listing &all(const std::string &query = "") { return hub.listing(Provider::TorBox, false, query, Sort::NameAsc); }
 };
 
 } // namespace
@@ -187,7 +233,7 @@ TEST(a_failing_source_leaves_the_others_usable_and_can_be_retried) {
 	rig.hub.retry(Provider::TorBox, Source::WebDownloads);
 	rig.settle();
 	CHECK_EQ(rig.count("list?kind=webdl"), n + 1);
-	CHECK_EQ(rig.count("list?kind=webdl&limit=100&offset=0&fresh=1"), size_t(1));
+	CHECK_EQ(rig.count("list?kind=webdl&limit=1000&offset=0&fresh=1"), size_t(1));
 }
 
 TEST(a_late_answer_after_a_sign_out_is_dropped) {
@@ -375,6 +421,204 @@ TEST(nothing_is_requested_for_a_signed_out_provider) {
 	rig.hub.ensure(Provider::TorBox);
 	rig.settle(4);
 	CHECK_EQ(rig.service->requests.size(), size_t(0));
+}
+
+
+// ---- the whole library comes by itself: every page, no button ----
+
+TEST(every_page_of_a_library_loads_without_any_user_action) {
+	PagedRig rig(2500);   // 1000 + 1000 + 500
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle(1, 0.5);   // the first page is in, the second is asked for
+	CHECK(rig.all().fetching);
+	CHECK_EQ(rig.all().rows.size(), size_t(1000));
+	CHECK_EQ(rig.all().status, std::string("1000 entries loaded so far"));
+	rig.settle();
+	const LibraryHub::Listing &l = rig.all();
+	CHECK_EQ(l.rows.size(), size_t(2500));
+	CHECK(!l.fetching && !l.loading && !l.partial && !l.capped && l.failures.empty());
+	CHECK_EQ(l.fetched, size_t(2500));
+	CHECK_EQ(l.status, std::string("2500 entries"));
+	const std::vector<int> asked = rig.offsets();
+	CHECK_EQ(asked.size(), size_t(3));   // one request per page, nothing twice
+	CHECK(asked.size() == 3 && asked[0] == 0 && asked[1] == 1000 && asked[2] == 2000);
+	CHECK_EQ(rig.count("list?kind=torrents&limit=1000&offset=2000"), size_t(1));   // the service's most a page
+	// done is done: more frames ask for nothing
+	const size_t before = rig.service->requests.size();
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle(10);
+	CHECK_EQ(rig.service->requests.size(), before);
+}
+
+TEST(one_request_per_source_is_in_flight_at_a_time) {
+	PagedRig rig(3500);
+	rig.service->slow("list?kind=torrents", 2.0);
+	rig.hub.ensure(Provider::TorBox);
+	for (int i = 0; i < 40; i++) {
+		rig.settle(1, 0.25);
+		size_t inflight = 0;
+		// requests the service saw whose answer has not been delivered: the router knows
+		inflight = rig.router.pending();
+		CHECK(inflight <= 4);   // the three sources and the settings read, never two pages of one source
+	}
+	CHECK_EQ(rig.all().rows.size(), size_t(3500));
+	CHECK_EQ(rig.offsets().size(), size_t(4));
+}
+
+TEST(a_search_typed_after_the_first_page_finds_an_item_only_the_last_page_has) {
+	PagedRig rig(2500, 2300);   // "Zebra rarity" is on page 3
+	rig.service->slow("list?kind=torrents&limit=1000&offset=2000", 6.0);
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle(6, 0.5);   // pages 1 and 2 are in, page 3 is on its way
+	CHECK_EQ(rig.all().rows.size(), size_t(2000));
+	const LibraryHub::Listing &none = rig.all("zebra");
+	CHECK(none.rows.empty() && none.fetching);
+	CHECK_EQ(none.status, std::string("No matches so far."));   // short: it sits beside the filter chips
+	rig.settle(20, 0.5);
+	const LibraryHub::Listing &found = rig.all("zebra");   // the same search, live: nothing was typed again
+	CHECK_EQ(found.rows.size(), size_t(1));
+	CHECK(found.rows.size() == 1 && found.rows[0]->name == "Zebra rarity");
+	CHECK(!found.fetching);
+	CHECK_EQ(found.status, std::string("1 matching entry"));
+}
+
+TEST(a_failed_page_stops_the_chain_keeps_what_is_loaded_and_retry_goes_on_from_it) {
+	PagedRig rig(2500);
+	rig.service->fail("list?kind=torrents&limit=1000&offset=1000", "TorBox is not answering");
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle();
+	const LibraryHub::Listing &l = rig.all();
+	CHECK_EQ(l.rows.size(), size_t(1000));   // page 1 stays
+	CHECK(!l.fetching && l.partial);
+	CHECK_EQ(l.failures.size(), size_t(1));
+	CHECK(l.failures.size() == 1 && l.failures[0].source == Source::Torrents && l.failures[0].message == "TorBox is not answering");
+	CHECK_EQ(l.status, std::string("1000 entries loaded so far"));
+	CHECK_EQ(rig.offsets().size(), size_t(2));   // page 3 was not asked for
+	// ensure() does not hammer a source that failed
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle(4);
+	CHECK_EQ(rig.offsets().size(), size_t(2));
+	// Retry: the page that failed, then the rest; page 1 is not read again
+	rig.service->forget("list?kind=torrents&limit=1000&offset=1000");
+	rig.hub.retry(Provider::TorBox, Source::Torrents);
+	CHECK(rig.all().fetching);
+	rig.settle();
+	CHECK_EQ(rig.all().rows.size(), size_t(2500));
+	CHECK(rig.all().failures.empty() && !rig.all().fetching);
+	const std::vector<int> asked = rig.offsets();
+	CHECK_EQ(asked.size(), size_t(4));
+	CHECK(asked.size() == 4 && asked[0] == 0 && asked[1] == 1000 && asked[2] == 1000 && asked[3] == 2000);
+	// the other sources were never asked again
+	CHECK_EQ(rig.count("list?kind=webdl"), size_t(1));
+}
+
+TEST(refresh_goes_on_from_the_failed_page_of_a_source_that_stopped_and_starts_over_for_the_others) {
+	PagedRig rig(2500);
+	rig.service->fail("list?kind=torrents&limit=1000&offset=1000", "TorBox is not answering");
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle();
+	rig.service->forget("list?kind=torrents&limit=1000&offset=1000");
+	rig.hub.refresh(Provider::TorBox);
+	rig.settle();
+	CHECK_EQ(rig.all().rows.size(), size_t(2500));
+	const std::vector<int> asked = rig.offsets();
+	CHECK(asked.size() == 4 && asked[2] == 1000 && asked[3] == 2000);   // from the failed page, not from 0
+	CHECK_EQ(rig.count("list?kind=webdl"), size_t(2));                   // webdl was complete: asked again from the start
+}
+
+TEST(the_page_bound_stops_the_chain_and_says_so_once) {
+	LogCapture log;
+	PagedRig rig(1000 * 130);   // more than the bound
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle(400, 0.25);
+	const LibraryHub::Listing &l = rig.all();
+	CHECK_EQ(rig.offsets().size(), size_t(lib::kMaxPages));
+	CHECK_EQ(l.rows.size(), size_t(1000 * lib::kMaxPages));   // 100 pages: 100,000 items
+	CHECK(l.capped && !l.fetching && l.partial && l.failures.empty());
+	int said = 0;
+	for (const std::string &line : log.all())
+		if (line.find("torrents stopped at 100 pages") != std::string::npos)
+			said++;
+	CHECK_EQ(said, 1);
+	// nothing goes on by itself, and Refresh starts the count again
+	const size_t before = rig.service->requests.size();
+	rig.settle(8);
+	CHECK_EQ(rig.service->requests.size(), before);
+	rig.hub.refresh(Provider::TorBox);
+	rig.settle(8, 0.25);
+	CHECK(rig.offsets().size() > size_t(lib::kMaxPages));
+	CHECK(!rig.all().capped);
+}
+
+TEST(a_refresh_during_the_chain_starts_over_without_mixing_pages) {
+	PagedRig rig(3500);
+	rig.service->slow("list?kind=torrents&limit=1000&offset=1000", 3.0);
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle(2, 0.5);   // page 1 is in, page 2 (old data) is on its way
+	CHECK_EQ(rig.all().rows.size(), size_t(1000));
+	rig.tag = 'B';        // the library changed on the service
+	rig.hub.refresh(Provider::TorBox);
+	rig.settle(60, 0.5);
+	const LibraryHub::Listing &l = rig.all();
+	CHECK_EQ(l.rows.size(), size_t(3500));
+	int old_items = 0;
+	for (const Entry *e : l.rows)
+		if (e->name.compare(0, 1, "A") == 0)
+			old_items++;
+	CHECK_EQ(old_items, 0);   // the page that was in flight was dropped; nothing of the first chain is left
+	CHECK(!l.fetching && l.failures.empty());
+	// the first chain's page 3 was never asked for: the answer of its page 2 was dropped
+	const std::vector<int> asked = rig.offsets();
+	CHECK_EQ(asked.size(), size_t(6));   // 0 and 1000 of the first chain, then all four pages again
+	CHECK(asked.size() == 6 && asked[0] == 0 && asked[1] == 1000 && asked[2] == 0 && asked[3] == 1000 && asked[4] == 2000 && asked[5] == 3000);
+}
+
+TEST(a_sign_out_during_the_chain_cancels_it) {
+	PagedRig rig(3500);
+	rig.service->slow("list?kind=torrents&limit=1000&offset=1000", 3.0);
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle(2, 0.5);
+	rig.sign_out(Provider::TorBox);
+	rig.settle(40, 0.5);
+	CHECK(rig.all().rows.empty());
+	CHECK_EQ(rig.offsets().size(), size_t(2));   // the answer that arrived late started nothing
+}
+
+TEST(real_debrid_pages_by_number_by_itself) {
+	Rig rig;
+	auto page_of = [](const Request &r, const std::string &id, int total) {
+		const int page = number_in(r.path, "page"), limit = number_in(r.path, "limit");
+		std::string out = "{\"ok\":true,\"total\":" + std::to_string(total) + ",\"data\":[";
+		bool first = true;
+		for (int i = (page - 1) * limit; i < total && i < page * limit; i++) {
+			if (!first)
+				out += ",";
+			first = false;
+			out += "{\"id\":\"" + id + std::to_string(i) + "\",\"filename\":\"rd " + std::to_string(i) + "\",\"status\":\"downloaded\",\"links\":[\"l\"]}";
+		}
+		return out + "]}";
+	};
+	rig.service->generate("rd/torrents", [&](const Request &r) { return page_of(r, "T", 2300); });
+	rig.service->generate("rd/downloads", [](const Request &) { return std::string("{\"ok\":true,\"total\":0,\"data\":[]}"); });
+	rig.hub.ensure(Provider::RealDebrid);
+	rig.settle();
+	CHECK_EQ(rig.hub.listing(Provider::RealDebrid, false, "", Sort::NameAsc).rows.size(), size_t(2300));
+	CHECK_EQ(rig.count("rd/torrents?limit=1000&page=1"), size_t(1));
+	CHECK_EQ(rig.count("rd/torrents?limit=1000&page=2"), size_t(1));
+	CHECK_EQ(rig.count("rd/torrents?limit=1000&page=3"), size_t(1));
+	CHECK_EQ(rig.count("rd/torrents"), size_t(3));
+}
+
+TEST(five_thousand_items_load_as_five_pages_and_the_listing_is_built_once_per_change) {
+	PagedRig rig(5000);
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle();
+	const LibraryHub::Listing &l = rig.all();
+	CHECK_EQ(l.rows.size(), size_t(5000));
+	const uint64_t revision = l.revision;
+	// asking again, frame after frame, is a cache hit: the same listing, the same revision
+	for (int i = 0; i < 100; i++)
+		CHECK(&rig.all() == &l && rig.all().revision == revision);
 }
 
 TEST_MAIN()

@@ -407,22 +407,22 @@ TEST(torbox_pages_by_offset_and_stops_on_a_short_page) {
 	CHECK(l.wants(false, false) && !l.complete);
 	std::optional<Request> r = l.begin(false, false);
 	CHECK(r.has_value());
-	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=100&offset=0"));
+	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=1000&offset=0"));
 	CHECK(l.loading && !l.wants(false, false)); // already loading
-	CHECK(l.finish(l.version, ok(torbox_page(1, 100))));
+	CHECK(l.finish(l.version, ok(torbox_page(1, 1000))));
 	CHECK(l.loaded && !l.complete && !l.loading);
-	CHECK_EQ(l.items.size(), size_t(100));
+	CHECK_EQ(l.items.size(), size_t(1000));
 	CHECK(!l.wants(false, false)); // loaded: only fresh or more load again
 	r = l.begin(false, true);
 	CHECK(r.has_value());
-	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=100&offset=100")); // offset = what is loaded
-	CHECK(l.finish(l.version, ok(torbox_page(101, 40))));
+	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=1000&offset=1000")); // offset = what is loaded
+	CHECK(l.finish(l.version, ok(torbox_page(1001, 40))));
 	CHECK(l.complete);
-	CHECK_EQ(l.items.size(), size_t(140));
+	CHECK_EQ(l.items.size(), size_t(1040));
 	CHECK(!l.wants(false, true)); // nothing more
 	// fresh starts again from the first page and replaces
 	r = l.begin(true, false);
-	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=100&offset=0&fresh=1"));
+	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=1000&offset=0&fresh=1"));
 	CHECK(l.finish(l.version, ok(torbox_page(1, 3))));
 	CHECK_EQ(l.items.size(), size_t(3));
 	CHECK(l.complete);
@@ -431,19 +431,19 @@ TEST(torbox_pages_by_offset_and_stops_on_a_short_page) {
 TEST(a_repeated_page_is_called_out_and_a_failure_keeps_what_was_loaded) {
 	SourceList l(Source::Torrents);
 	l.begin(false, false);
-	l.finish(l.version, ok(torbox_page(1, 100)));
+	l.finish(l.version, ok(torbox_page(1, 1000)));
 	l.begin(false, true);
-	l.finish(l.version, ok(torbox_page(1, 100))); // the same ids again
+	l.finish(l.version, ok(torbox_page(1, 1000))); // the same ids again
 	CHECK(l.complete);
 	CHECK(l.error.find("repeated a page") != std::string::npos);
-	CHECK_EQ(l.items.size(), size_t(100));
+	CHECK_EQ(l.items.size(), size_t(1000));
 	// a failed page keeps the entries and is not complete
 	SourceList m(Source::Torrents);
 	m.begin(false, false);
-	m.finish(m.version, ok(torbox_page(1, 100)));
+	m.finish(m.version, ok(torbox_page(1, 1000)));
 	m.begin(false, true);
 	CHECK(m.finish(m.version, failed("The service did not answer")));
-	CHECK(!m.complete && m.error == "The service did not answer" && m.items.size() == 100 && !m.loading);
+	CHECK(!m.complete && m.error == "The service did not answer" && m.items.size() == 1000 && !m.loading);
 	// and a retry of the next page works
 	CHECK(m.begin(false, true).has_value());
 }
@@ -465,25 +465,25 @@ TEST(an_answer_for_an_older_load_is_dropped) {
 TEST(real_debrid_pages_by_number_and_total) {
 	SourceList l(Source::RdTorrents);
 	std::optional<Request> r = l.begin(false, false);
-	CHECK_EQ(r->path, std::string("rd/torrents?limit=100&page=1"));
-	// a total of 250: not done after 100
+	CHECK_EQ(r->path, std::string("rd/torrents?limit=1000&page=1"));
+	// a total of 2500: not done after 1000
 	std::string page;
 	auto rows = [](int from, int n) {
-		std::string s = "{\"ok\":true,\"total\":250,\"data\":[";
+		std::string s = "{\"ok\":true,\"total\":2500,\"data\":[";
 		for (int i = 0; i < n; i++)
 			s += std::string(i ? "," : "") + "{\"id\":\"T" + std::to_string(from + i) + "\",\"filename\":\"f\",\"status\":\"downloaded\",\"links\":[\"l\"]}";
 		return s + "]}";
 	};
-	l.finish(l.version, ok(rows(0, 100)));
-	CHECK(!l.complete && l.total == 250);
+	l.finish(l.version, ok(rows(0, 1000)));
+	CHECK(!l.complete && l.total == 2500);
 	r = l.begin(false, true);
-	CHECK_EQ(r->path, std::string("rd/torrents?limit=100&page=2"));
-	l.finish(l.version, ok(rows(100, 100)));
+	CHECK_EQ(r->path, std::string("rd/torrents?limit=1000&page=2"));
+	l.finish(l.version, ok(rows(1000, 1000)));
 	CHECK(!l.complete);
 	r = l.begin(false, true);
-	CHECK_EQ(r->path, std::string("rd/torrents?limit=100&page=3"));
-	l.finish(l.version, ok(rows(200, 50)));
-	CHECK(l.complete && l.items.size() == 250);
+	CHECK_EQ(r->path, std::string("rd/torrents?limit=1000&page=3"));
+	l.finish(l.version, ok(rows(2000, 500)));
+	CHECK(l.complete && l.items.size() == 2500);
 	// a total that is never reached: an empty page ends it with a warning, not silently
 	SourceList m(Source::RdHistory);
 	m.begin(false, false);

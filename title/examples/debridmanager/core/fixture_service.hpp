@@ -18,13 +18,16 @@
 //   a missing file is a 404), POST installs/* -> {"ok":true}
 //
 // Overrides, checked first: fail(prefix, text) answers a route with an error; hold(prefix) never answers;
-// slow(prefix, seconds) delays the answer; a missing file is a 404 ("not logged in" for a provider route).
+// slow(prefix, seconds) delays the answer; generate(prefix, fn) answers with what fn makes of the request (a library of
+// many pages); a missing file is a 404 ("not logged in" for a provider route).
 #pragma once
 
 #include "source.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -52,6 +55,18 @@ public:
 		rules_.push_back({std::move(path), Rule::File, 200, std::move(name), 0.0});
 		return *this;
 	}
+	// Answers with the JSON `make` builds for the request, after fail, hold, slow, file and body have had their say (a delay still
+	// applies); `make` returns an empty string for a 404
+	FixtureService &generate(std::string prefix, std::function<std::string(const Request &)> make, int status = 200) {
+		Rule rule{std::move(prefix), Rule::Gen, status, std::string(), 0.0, std::move(make)};
+		rules_.push_back(std::move(rule));
+		return *this;
+	}
+	// Takes back the rules made for exactly this prefix (a failure that is over)
+	FixtureService &forget(const std::string &prefix) {
+		rules_.erase(std::remove_if(rules_.begin(), rules_.end(), [&](const Rule &r) { return r.prefix == prefix; }), rules_.end());
+		return *this;
+	}
 	// Answers with this body instead of a file
 	FixtureService &body(std::string prefix, std::string json, int status = 200) {
 		rules_.push_back({std::move(prefix), Rule::Body, status, std::move(json), 0.0});
@@ -73,8 +88,14 @@ public:
 			case Rule::Slow: delay = rule.seconds; break;
 			case Rule::Fail: return answer(rule.status, "{\"ok\":false,\"error\":" + json::quote(rule.text) + "}", delay);
 			case Rule::Body: return answer(rule.status, rule.text, delay);
+			case Rule::Gen: break;   // after the others: a failure or a delay made for a page goes before the pages
 			}
 		}
+		for (const Rule &rule : rules_)
+			if (rule.kind == Rule::Gen && request.path.compare(0, rule.prefix.size(), rule.prefix) == 0) {
+				const std::string text = rule.gen(request);
+				return answer(text.empty() ? 404 : rule.status, text.empty() ? "{\"ok\":false,\"error\":\"unknown API call\"}" : text, delay);
+			}
 		if (request.binary)
 			return binary(request, delay);
 		const std::string file = route(request);
@@ -91,10 +112,11 @@ public:
 private:
 	struct Rule {
 		std::string prefix;
-		enum Kind { Fail, Hold, Slow, Body, File } kind;
+		enum Kind { Fail, Hold, Slow, Body, File, Gen } kind;
 		int status;
 		std::string text;
 		double seconds;
+		std::function<std::string(const Request &)> gen = nullptr;
 	};
 
 	// icon-<last part of the path>.png, art-<last part>-<kind>.png
