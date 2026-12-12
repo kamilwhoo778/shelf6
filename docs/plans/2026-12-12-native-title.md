@@ -201,6 +201,12 @@ Daemon (C, `src/smp.c`, per Spec decision 7; read `../ShadowMountPlus/docs/api.m
 4. Fallback: without ShadowMountPlus `pkg_install`, `installs/add` for a PKG uses the existing shsrv path in `stream.c` with the local file. Folders and images return the plain-language error "Installing game folders and images needs ShadowMountPlus".
 5. Setting `auto_install` (default off): after classification, add installable PKGs to the queue (base before patch before DLC is ShadowMountPlus's job), with the UI closed too.
 6. Host tests: `tests/mock_smp.py` that implements the used endpoints, covering classification, queue add/start, folder install, status passthrough, cancel, the path allow-list rejection, the fallback without ShadowMountPlus, and auto-install.
+6b. Guards before an install starts, each with a plain-language message and a host test:
+   - **Space:** refuse when the destination or the internal storage lacks room for the installed size, with a margin of 1 GiB plus 5%. A PKG on `/data` occupies its own size until it is deleted.
+   - **Already installed:** an item already installed at the same or a newer version is marked "Already installed" and skipped by auto-install. Installing an older version needs an explicit confirmation.
+   - **Patch or DLC without its base:** warn "The base game is not installed" and offer to install the base first, when the same job or another finished job has it.
+   - **Busy source:** never install from a job that is still downloading, unpacking or moving.
+   - **Retry:** a failed install keeps its files and offers Retry with the failure reason.
 6a. Setting `delete_after_install` ("Delete after successful installation", default off). When it is on, the daemon deletes an installed item's downloaded files, but only after it has positively verified the installation, and it never deletes on doubt:
    - **Verification, PKG through ShadowMountPlus:** the queue reports that item finished without error, and a fresh check confirms it is installed. For a base game, `games/info` for its `title_id` shows it installed. For a patch, `patch.installed` is true with `patch.version` equal to the package's version. For DLC, its `content_id` is in the `dlc` array.
    - **Verification, folder or image through `sources/install`:** the storage job finished without error; the destination folder exists with `eboot.bin` and `sce_sys/param.json`, whose `titleId` and version match the source; and `games/info` lists the title with the destination as its source.
