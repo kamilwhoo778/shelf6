@@ -641,7 +641,7 @@ scenario v9.9.9 noexec release
 post title/update -X POST > /dev/null
 check "title update: a package whose eboot.bin is 644 installs" wait_tphase done 30
 check "title update: ... eboot.bin, .prx, .sprx, .elf and .self are 755 whatever the package says" bash -c "[[ \$(file_mode $brew/PPSA97630/eboot.bin) == 755 && \$(file_mode $brew/PPSA97630/sce_module/libc.prx) == 755 && \$(file_mode $brew/PPSA97630/sce_module/Upper.SPRX) == 755 && \$(file_mode $brew/PPSA97630/assets/tool.elf) == 755 && \$(file_mode $brew/PPSA97630/assets/Tool.SELF) == 755 ]]"
-check "title update: ... other files keep the current rule" bash -c "[[ \$(file_mode $brew/PPSA97630/assets/notes.txt) == 644 && \$(file_mode $brew/PPSA97630/assets/eboot.bin.txt) == 644 && \$(file_mode $brew/PPSA97630/shaders/a.spv) == 644 && \$(file_mode $brew/PPSA97630/assets/run.sh) == 755 ]]"
+check "title update: ... other files keep the current rule" bash -c "[[ \$(file_mode $brew/PPSA97630/assets/notes.txt) == 644 && \$(file_mode $brew/PPSA97630/assets/eboot.bin.txt) == 644 && \$(file_mode $brew/PPSA97630/sce_module/libfoo.prx.esbak) == 644 && \$(file_mode $brew/PPSA97630/shaders/a.spv) == 644 && \$(file_mode $brew/PPSA97630/assets/run.sh) == 755 ]]"
 
 # A failed check after the swap puts the previous title back.
 make_live 02.000.000
@@ -1334,11 +1334,18 @@ mkdir -p "$work/inst/rn-outside/dir"
 echo secret > "$work/inst/rn-outside/dir/secret"; chmod 600 "$work/inst/rn-outside/dir/secret"; chmod 700 "$work/inst/rn-outside/dir"
 echo target > "$work/inst/rn-outside/file"; chmod 600 "$work/inst/rn-outside/file"
 rn=$idl/rn1/G
-mkdir -p "$rn/sce_module" "$rn/sub" "$rn/up/level"
-echo e > "$rn/eboot.bin"; echo m > "$rn/sce_module/a.prx"; echo x > "$rn/sub/x.bin"; echo y > "$rn/up/level/y.sprx"
-chmod 644 "$rn/eboot.bin" "$rn/sce_module/a.prx"; chmod 600 "$rn/sub/x.bin"; chmod 700 "$rn/sub"; chmod 555 "$rn/up/level"; chmod 0 "$rn/up/level/y.sprx"
-ln -s "$work/inst/rn-outside/dir" "$rn/lnk"; ln -s "$work/inst/rn-outside/file" "$rn/lnk2"; ln -s nowhere "$rn/dangling"
-mkfifo -m 600 "$rn/pipe"
+mk_game() { # folder: the layout of two real games (before modes: files 0644 or 0666, a 0700 subfolder), links, a pipe
+    local g=$1
+    mkdir -p "$g/sce_module" "$g/prx" "$g/a/b/c" "$g/data" "$g/sub" "$g/up/level"
+    for f in eboot.bin sce_module/libc.prx prx/eossdk-ps5-shipping.prx a/b/c/x.sprx sce_module/libfoo.prx.esbak data/blob.dat sub/x.bin up/level/y.sprx; do echo "$f" > "$g/$f"; done
+    chmod 644 "$g/eboot.bin" "$g/sce_module/libc.prx" "$g/a/b/c/x.sprx" "$g/sce_module/libfoo.prx.esbak"
+    chmod 666 "$g/prx/eossdk-ps5-shipping.prx" "$g/data/blob.dat"; chmod 600 "$g/sub/x.bin"; chmod 700 "$g/sub"
+    chmod 555 "$g/up/level"; chmod 0 "$g/up/level/y.sprx"
+    ln -s "$work/inst/rn-outside/dir" "$g/lnk"; ln -s "$work/inst/rn-outside/file" "$g/lnk2"; ln -s nowhere "$g/dangling"
+    mkfifo -m 600 "$g/pipe"
+}
+export -f mk_game
+mk_game "$rn"
 deep=$rn; for _ in $(seq 39); do deep=$deep/d; done # the 40th level below the game folder holds the file: on the limit
 mkdir -p "$deep"; echo l > "$deep/limit.prx"; chmod 644 "$deep/limit.prx"
 run_try() { curl -s -G "$ibase/api/installs/selftest" -d what=runnable --data-urlencode "folder=$1" --data-urlencode "root=$2" --data-urlencode "path=$3" | jq_ 'd["ok"], d["why"]'; }
@@ -1358,6 +1365,7 @@ for r, dirs, files in os.walk(root):
             bad.append((p, oct(stat.S_IMODE(st.st_mode))))
 sys.exit(1 if bad or stat.S_IMODE(os.lstat(deep + "/limit.prx").st_mode) != 0o777 else 0)
 PY
+check "runnable: the real layouts: eboot.bin, both modules, the deep .sprx, the .prx.esbak and the data file are all 777" bash -c "cd $rn && [[ \$(file_mode eboot.bin)/\$(file_mode sce_module/libc.prx)/\$(file_mode prx/eossdk-ps5-shipping.prx)/\$(file_mode a/b/c/x.sprx)/\$(file_mode sce_module/libfoo.prx.esbak)/\$(file_mode data/blob.dat)/\$(file_mode sub) == 777/777/777/777/777/777/777 ]]"
 check "runnable: links are not followed (their targets keep their modes) and stay links" bash -c "[[ -L $rn/lnk && -L $rn/lnk2 && -L $rn/dangling && \$(file_mode $work/inst/rn-outside/dir) == 700 && \$(file_mode $work/inst/rn-outside/dir/secret) == 600 && \$(file_mode $work/inst/rn-outside/file) == 600 && \$(cat $work/inst/rn-outside/file) == target && \$(readlink $rn/lnk) == $work/inst/rn-outside/dir ]]"
 check "runnable: something that is not a file or folder is left alone" bash -c "[[ -p $rn/pipe && \$(file_mode $rn/pipe) == 600 ]]"
 c1=$(python3 -I -c "import os; print(os.lstat('$rn/eboot.bin').st_ctime_ns)")
@@ -1373,7 +1381,44 @@ check "runnable: a path that goes through '..' out of the download is refused" b
 check "runnable: a download outside the download folder is refused" bash -c "[[ \$(run_try $idl $work/inst/rn-outside $work/inst/rn-outside/dir) == False* && \$(file_mode $work/inst/rn-outside/dir) == 700 ]]"
 check "runnable: the download folder itself as the download is refused" bash -c "[[ \$(run_try $idl $idl $rn) == False* ]]"
 check "runnable: nothing that is not there, and no plain file, is accepted" bash -c "[[ \$(run_try $idl $idl/rn1 $rn/none) == False* && \$(run_try $idl $idl/rn1 $rn/eboot.bin) == False* ]]"
-rm -rf "$idl/rn1" "$idl/rn2" "$work/inst/rn-outside"
+rm -rf "$idl/rn1" "$idl/rn2"
+
+# --- the copy ShadowMountPlus made: made 0777 too, and read back. Only a folder, eboot.bin or a module that does not end up
+# with its execute bits fails it, with the exact path; links are not followed and nothing outside the homebrew folder is touched.
+rh=$work/inst/rn-home
+copy_try() { curl -s -G "$ibase/api/installs/selftest" -d what=copy --data-urlencode "folder=$1" --data-urlencode "path=$2" | jq_ 'd["rc"], d["why"]'; }
+all_777() { # folder: every file and folder below it that is not a link or a pipe is 0777
+    python3 -I - "$1" <<'PY'
+import os, stat, sys
+bad = []
+for r, dirs, files in os.walk(sys.argv[1]):
+    for n in dirs + files:
+        st = os.lstat(os.path.join(r, n))
+        if not (stat.S_ISLNK(st.st_mode) or stat.S_ISFIFO(st.st_mode)) and stat.S_IMODE(st.st_mode) != 0o777:
+            bad.append(os.path.join(r, n))
+sys.exit(1 if bad or stat.S_IMODE(os.lstat(sys.argv[1]).st_mode) != 0o777 else 0)
+PY
+}
+export -f copy_try all_777
+mkdir -p "$rh"; mk_game "$rh/Game"
+check "copy: a copy with files at 644 and 666 and a closed folder is repaired" bash -c "[[ \$(copy_try $rh Game) == '0 ' ]] && all_777 $rh/Game"
+check "copy: ... its links were not followed, their targets keep their modes" bash -c "[[ -L $rh/Game/lnk && \$(file_mode $work/inst/rn-outside/dir) == 700 && \$(file_mode $work/inst/rn-outside/dir/secret) == 600 && \$(file_mode $work/inst/rn-outside/file) == 600 && \$(file_mode $rh/Game/pipe) == 600 ]]"
+rm_game() { chmod -R u+rwx "$1" 2> /dev/null || true; rm -rf "$1"; } # a layout with closed folders and a file of mode 0
+for m in "eboot.bin 644 eboot.bin" "libc.prx 644 sce_module/libc.prx" "eossdk-ps5-shipping.prx 666 prx/eossdk-ps5-shipping.prx" "x.sprx 644 a/b/c/x.sprx" "sub 700 sub"; do
+    read -r hook_name hook_mode hook_rel <<<"$m"
+    rm_game "$rh/Game"; mk_game "$rh/Game"; echo "copy $hook_name" > "$work/chmod-fail"
+    check "copy: $hook_rel that keeps its mode $hook_mode fails it with the exact path" bash -c "[[ \$(copy_try $rh Game) == \"-1 \"*\"/Game/$hook_rel could not be made runnable: its mode is 0$hook_mode.\" ]]"
+done
+for m in "libfoo.prx.esbak sce_module/libfoo.prx.esbak 644" "blob.dat data/blob.dat 666"; do
+    read -r hook_name hook_rel hook_mode <<<"$m"
+    rm_game "$rh/Game"; mk_game "$rh/Game"; echo "copy $hook_name" > "$work/chmod-fail"
+    check "copy: $hook_rel (an ordinary file, not a module) that keeps its mode does not fail it" bash -c "[[ \$(copy_try $rh Game) == '0 ' && \$(file_mode $rh/Game/$hook_rel) == $hook_mode ]]"
+done
+rm -f "$work/chmod-fail"
+ln -s "$work/inst/rn-outside/dir" "$rh/linked"
+check "copy: a copy that is a link is refused and its target is not touched" bash -c "[[ \$(copy_try $rh linked) == -1* && \$(file_mode $work/inst/rn-outside/dir) == 700 && \$(file_mode $work/inst/rn-outside/dir/secret) == 600 ]]"
+check "copy: nothing there is not a failure (ShadowMountPlus may run the game from its source)" bash -c "[[ \$(copy_try $rh Nothing) == '1 ' ]]"
+rm_game "$rh"; rm -rf "$work/inst/rn-outside"
 
 # --- guards: a patch without its base, then the base first
 r=$(ireq PPSA11111-patch.pkg)
@@ -1454,7 +1499,7 @@ check "image: it is copied" wait_field disk.exfat state installed 25
 check "image: an image has no title to check, so it is not confirmed" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; i=[x for x in json.load(sys.stdin)[\"items\"] if x[\"path\"].endswith(\"disk.exfat\")][0]; print(i[\"confirmed\"])') == False ]] && test -f $imnt/usb0/homebrew/disk.exfat"
 # --- ... and through the install itself: what ShadowMountPlus copies is already runnable (the mock copies each file with
 # its own mode, as ShadowMountPlus does), a link in the folder is not followed, and a mode that cannot be set stops the install
-mkpack pack2r.zip "game,RunDir,PPSA2R222,01.000.000" "game,FailDir,PPSA2S222,01.000.000"
+mkpack pack2r.zip "game,RunDir,PPSA2R222,01.000.000" "game,FailDir,PPSA2S222,01.000.000" "game,CopyDir,PPSA2T222,01.000.000" "game,ReadDir,PPSA2U222,01.000.000"
 check "runnable install: the pack downloads" ifetch pack2r.zip pack2r
 wait_item RunDir 15 || true; wait_item FailDir 15 || true
 rd=$(ipath RunDir); fd=$(ipath FailDir)
@@ -1462,7 +1507,7 @@ echo target > "$work/inst/ri-target"; chmod 600 "$work/inst/ri-target"
 chmod 644 "$rd/eboot.bin" "$rd/data.bin"; chmod 700 "$rd/sce_sys"; ln -s "$work/inst/ri-target" "$rd/link.bin"
 chmod 644 "$fd/eboot.bin"
 check "runnable install: the files are not runnable to begin with" bash -c "[[ \$(file_mode $rd/eboot.bin) == 644 && \$(file_mode $rd/sce_sys) == 700 ]]"
-echo eboot.bin > "$work/chmod-fail"
+echo "source eboot.bin" > "$work/chmod-fail"
 r=$(ireq FailDir -d "destination=$imnt/usb0/homebrew")
 check "runnable install: a mode that cannot be set is accepted by the button ..." bash -c "[[ '$r' == *'\"ok\":true'* ]]"
 check "runnable install: ... and the install stops with the reason" wait_field FailDir state failed 15
@@ -1478,6 +1523,22 @@ check "runnable install: it is copied and shows installed" wait_field RunDir sta
 check "runnable install: its files and folders are 777 in the source" bash -c "[[ \$(file_mode $rd/eboot.bin) == 777 && \$(file_mode $rd/data.bin) == 777 && \$(file_mode $rd/sce_sys) == 777 && \$(file_mode $rd/sce_sys/param.json) == 777 ]]"
 check "runnable install: ... and so are the copies on the drive" bash -c "[[ \$(file_mode $imnt/usb0/homebrew/RunDir/eboot.bin) == 777 && \$(file_mode $imnt/usb0/homebrew/RunDir/sce_sys) == 777 && \$(file_mode $imnt/usb0/homebrew/FailDir/eboot.bin) == 777 ]]"
 check "runnable install: the link in the folder was not followed" bash -c "[[ -L $rd/link.bin && \$(file_mode $work/inst/ri-target) == 600 && \$(cat $work/inst/ri-target) == target ]]"
+# the copy ends up with modes of its own (a drive that keeps them): it is repaired and read back before it counts as installed
+wait_item CopyDir 15 || true; wait_item ReadDir 15 || true
+cd_=$(ipath CopyDir); rdir=$(ipath ReadDir)
+ictl "copy_file_mode=644&copy_dir_mode=700"
+r=$(ireq CopyDir -d "destination=$imnt/usb0/homebrew")
+check "copy install: a copy that ShadowMountPlus left at 644 and 700 is installed" wait_field CopyDir state installed 25
+check "copy install: ... and repaired to 777" bash -c "[[ \$(file_mode $imnt/usb0/homebrew/CopyDir/eboot.bin) == 777 && \$(file_mode $imnt/usb0/homebrew/CopyDir/data.bin) == 777 && \$(file_mode $imnt/usb0/homebrew/CopyDir/sce_sys) == 777 && \$(file_mode $imnt/usb0/homebrew/CopyDir) == 777 ]] && all_777 $imnt/usb0/homebrew/CopyDir"
+ipost settings -d delete_after_install=1 > /dev/null
+echo "copy eboot.bin" > "$work/chmod-fail"
+r=$(ireq ReadDir -d "destination=$imnt/usb0/homebrew")
+check "copy install: an eboot.bin that cannot be made executable on the copy fails the item" wait_field ReadDir state failed 25
+check "copy install: ... naming the exact path and the mode" bash -c "[[ \$(ifield ReadDir error) == */usb0/homebrew/ReadDir/eboot.bin' could not be made runnable: its mode is 0644.' ]]"
+check "copy install: ... it is not confirmed, and its downloaded files are not cleaned up" bash -c "[[ \$(ifield ReadDir confirmed) == False && \$(ifield ReadDir cleanup) == off && \$(ifield ReadDir deleted_after_install) == False ]] && test -d $rdir && test -s $rdir/eboot.bin"
+rm -f "$work/chmod-fail"
+ipost settings -d delete_after_install=0 > /dev/null
+ictl "copy_file_mode=&copy_dir_mode="
 ipost settings --data-urlencode "install_destination=$idata/homebrew" > /dev/null
 
 # --- retry and cancel

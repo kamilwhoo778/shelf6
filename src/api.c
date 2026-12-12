@@ -654,6 +654,11 @@ static void route_installs_selftest(http_req *r) {
         sb_puts(&b, ",\"app_ver\":");
         sb_json_str(&b, m.app_ver);
         sb_puts(&b, "}");
+    } else if (!strcmp(what, "copy")) { // the copy ShadowMountPlus made (folder= the drive's homebrew folder, path= its name)
+        int rc = smp_selftest_copy_runnable(folder, path, why, sizeof why);
+        sb_printf(&b, "{\"rc\":%d,\"why\":", rc);
+        sb_json_str(&b, why);
+        sb_puts(&b, "}");
     } else if (!strcmp(what, "runnable")) { // a game folder made 0777 before it is installed
         int rc = smp_selftest_runnable(folder, root, path, why, sizeof why);
         sb_printf(&b, "{\"ok\":%s,\"why\":", rc == 0 ? "true" : "false");

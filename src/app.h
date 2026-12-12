@@ -354,6 +354,7 @@ void smp_art(http_req *r);                    // GET /api/installs/art?path=&kin
 int smp_selftest_call(const char *endpoint, int get);
 int smp_selftest_remove(const char *folder, const char *root, const char *path, char *why, size_t wlen);
 int smp_selftest_runnable(const char *folder, const char *root, const char *path, char *why, size_t wlen);
+int smp_selftest_copy_runnable(const char *home, const char *name, char *why, size_t wlen);
 #endif
 
 // ---- what is installed on the console, read from its own records, read-only (installed.c) ----

@@ -188,7 +188,7 @@ The job: download to `<app dir>/title-update/`; check the SHA-256 against the as
 unpacked, `eboot.bin` and `sce_sys/param.json` present, `titleId` `PPSA97630`, `contentVersion` equal to the release's
 tag); unpack to `/data/homebrew/.PPSA97630.staged` with files the service creates itself (mode 755 or 644, never
 set-uid; `eboot.bin` and every `.prx`, `.sprx`, `.elf` and `.self` are 755 whatever the package says, since the
-console cannot execute them otherwise); wait while the title is running (a request with `X-Debrid-Manager-Title` being answered, or begun or ended in
+console cannot execute them otherwise; a name that only starts like one, such as `x.prx.esbak`, is an ordinary file); wait while the title is running (a request with `X-Debrid-Manager-Title` being answered, or begun or ended in
 the last 5 seconds), at most 30 minutes; then remove `.PPSA97630.previous`, rename `PPSA97630` to it, rename `.staged` to `PPSA97630` and check the
 live folder. A failed rename or check renames the folders back and says so. The live folder is never deleted, and a
 crash during the swap is repaired at the next start (a missing live folder gets `.previous` back); when it removes
@@ -295,7 +295,10 @@ the drive's `homebrew` folder, made first through `files/mkdir` when it is missi
 SMP copies each file with its own mode and a FreeBSD exec refuses a file without an execute bit even for root: links are
 never followed, nothing outside the download or on another device is touched, the walk stops 40 levels down, and a
 mode that cannot be set fails the item with "Could not make the game's files runnable: <reason>" instead of starting the
-copy (images and packages are not touched). It is refused, with the HTTP
+copy (images and packages are not touched). When SMP reports the copy done, the copy in the drive's `homebrew` folder gets
+the same treatment, and its modes are read back: every folder, `eboot.bin` and every `.prx` and `.sprx` (the whole name, so
+`x.prx.esbak` is an ordinary file) must have all execute bits, otherwise the item fails with "<path> could not be made
+runnable: <reason>" and is neither confirmed nor cleaned up. It is refused, with the HTTP
 status and `{"ok":false,"error":"<sentence>","code":"...","needs_confirmation":false,"offer_base_first":false,
 "base_path":""}`, by these guards:
 

@@ -27,6 +27,7 @@ def make_dist(folder, content_version="09.009.009"):
         "sce_module/libc.PRX": (b"\x7fELF" + b"prx " * 100, 0o600),
         "sce_module/libm.sprx": (b"\x7fELF" + b"sprx " * 100, 0o644),
         "tools/helper.self": (b"\x7fELF" + b"self " * 100, 0o644),
+        "sce_module/libfoo.prx.esbak": (b"backup\n", 0o755),
         "assets/script.sh": (b"#!/bin/sh\n", 0o755),
         "shaders/a.spv": (bytes(range(256)) * 40, 0o644),
         "assets/debrid-manager.elf": (ELF, 0o644),

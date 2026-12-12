@@ -81,6 +81,7 @@ class PackageTest(unittest.TestCase):
                          "tools/helper.self", "assets/debrid-manager.elf"):
                 self.assertEqual(modes["PPSA97630/" + name], 0o755, name)
             self.assertEqual(modes["PPSA97630/assets/script.sh"], 0o644)
+            self.assertEqual(modes["PPSA97630/sce_module/libfoo.prx.esbak"], 0o644)  # a backup of a module is not a module
             self.assertEqual(modes["PPSA97630/shaders/a.spv"], 0o644)
 
     def test_checksum_file_names_the_digest_of_the_zip(self):

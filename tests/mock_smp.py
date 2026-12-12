@@ -19,7 +19,9 @@ Test control (not part of the real API):
                                   drop_eboot, inplace (1: the game is registered from its source), fail (comma list of title ids
                                   whose install fails), skip_register (title ids that finish without being installed),
                                   patch_version (what an installed patch reports), no_icon, delay_ms (every answer waits),
-                                  blank_base_version (an installed base reports no base_version, which SMP documents as possible)
+                                  blank_base_version (an installed base reports no base_version, which SMP documents as possible),
+                                  copy_file_mode, copy_dir_mode (octal: the modes the copy of a folder ends up with, as on a drive
+                                  that keeps modes of its own)
     POST /control/queue           put an entry into the queue as another client would: {"path", "title_id", ...}
     POST /control/storage         the "mounts" and "destinations" of the storage listing, as JSON
     GET  /control/state           the games, the queue, the jobs started
@@ -246,6 +248,14 @@ def source_thread(job, src, dest, meta_title):
                 shutil.copytree(src, target)
                 if S.cfg.get("drop_eboot"):
                     os.unlink(os.path.join(target, "eboot.bin"))
+                fmode, dmode = S.cfg.get("copy_file_mode"), S.cfg.get("copy_dir_mode")
+                if fmode or dmode:
+                    for r, dirs, files in os.walk(target):
+                        for f in files:
+                            if fmode and not os.path.islink(os.path.join(r, f)):
+                                os.chmod(os.path.join(r, f), int(fmode, 8))
+                        if dmode:
+                            os.chmod(r, int(dmode, 8))
             else:
                 shutil.copy2(src, target)
         except OSError as e:

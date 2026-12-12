@@ -52,6 +52,7 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         add(z, "PPSA97630/sce_module/Upper.SPRX", b"\x7fELF" + b"sprx " * 50, 0o100600)
         add(z, "PPSA97630/assets/tool.elf", b"\x7fELF" + b"elf " * 50, 0o100644)
         add(z, "PPSA97630/assets/Tool.SELF", b"\x7fELF" + b"self " * 50, 0o100644)
+        add(z, "PPSA97630/sce_module/libfoo.prx.esbak", b"a backup, not a module\n", 0o100644)
         add(z, "PPSA97630/assets/notes.txt", b"notes\n", 0o100644)
         add(z, "PPSA97630/assets/eboot.bin.txt", b"not the eboot\n", 0o100644)
         add(z, "PPSA97630/assets/run.sh", b"#!/bin/sh\n", 0o100755)  # the package's own x bit is kept
