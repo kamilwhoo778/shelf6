@@ -47,7 +47,9 @@ The phone and browser page is gone since 2.0: the service serves no page and no 
 outside `/api/` and the install streams is a 404), and it can only be reached by the app on the console.
 
 **Release layout.** A release publishes `PPSA97630.zip` (the title with the service inside it) and its
-`PPSA97630.zip.sha256`, and the standalone `debrid-manager.elf` with `payloads.json` for Payload Manager's catalog.
+`PPSA97630.zip.sha256`, and the standalone `debrid-manager.elf` with `payloads.json` for Payload Manager's catalog
+(source: `https://raw.githubusercontent.com/Debrid-Manager/debrid-manager-ps5/main/payloads.json`). Releases live at
+`github.com/Debrid-Manager/debrid-manager-ps5`.
 On the console the live title is `/data/homebrew/PPSA97630`; during an update the service also makes
 `.PPSA97630.staged` and keeps `.PPSA97630.previous`.
 

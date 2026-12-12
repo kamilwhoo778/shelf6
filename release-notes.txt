@@ -1,5 +1,5 @@
 Debrid Manager 2.0.1
 
-- Updates and downloads now come from GitLab (gitlab.com/johninnld/debrid-manager-ps5).
-- Version 2.0.0 cannot see this update by itself. Install 2.0.1 by hand once, using the install steps on that page.
-- After that, updates arrive in the app again.
+- Debrid Manager has a new home: github.com/Debrid-Manager/debrid-manager-ps5. Updates and downloads now come from there.
+- Version 2.0.0 cannot see this update by itself. Install 2.0.1 by hand once, using the install steps on that page. After that, updates arrive in the app again.
+- If you install the service through Payload Manager, change its source to raw.githubusercontent.com/Debrid-Manager/debrid-manager-ps5/main/payloads.json.

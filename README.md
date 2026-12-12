@@ -31,7 +31,7 @@ Debrid Manager is a full-screen app on the PS5 home screen. Sign in to your debr
 
 ## Install
 
-1. Download `PPSA97630.zip` from the [latest release](https://github.com/JohninNLD/debrid-manager-ps5/releases/latest) and unzip it. You get one folder, `PPSA97630`.
+1. Download `PPSA97630.zip` from the [latest release](https://github.com/Debrid-Manager/debrid-manager-ps5/releases/latest) and unzip it. You get one folder, `PPSA97630`.
 2. Copy that folder to `/data/homebrew/PPSA97630` on the console over FTP (the console's FTP server is usually on port 2120).
 3. **Check the file permissions.** FTP uploads often lose them, and the app will not start without them. Unless your FTP client keeps permissions, set `eboot.bin` and every `.prx` and `.elf` file to 755:
 

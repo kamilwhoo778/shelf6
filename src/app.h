@@ -7,7 +7,7 @@
 #define APP_VERSION "2.0.1"
 #define DM_PROTOCOL 1 // the version of the loopback API the title and this service agree on
 #define APP_TITLE_ID "PPSA97630"
-#define APP_REPO "JohninNLD/debrid-manager-ps5" // GitHub repository whose releases the update check reads
+#define APP_REPO "Debrid-Manager/debrid-manager-ps5" // GitHub repository whose releases the update check reads
 #define APP_PORT 8089
 #define APP_PORT_TRIES 10 // a busy port: the next one is taken, up to this many (the title looks in the same range)
 #define APP_LEGACY_PORT 8080 // versions before 1.1.1 listened here: a new server stops such an old one first

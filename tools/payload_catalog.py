@@ -11,7 +11,7 @@ tag, filename = sys.argv[1:]
 if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
     raise SystemExit("expected a release tag such as v1.5.0")
 payload = Path(filename)
-repo = "https://github.com/JohninNLD/debrid-manager-ps5"
+repo = "https://github.com/Debrid-Manager/debrid-manager-ps5"
 catalog = {
     "name": "Debrid Manager",
     "payloads": [{

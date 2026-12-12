@@ -15,7 +15,7 @@ You also need a network connection and at least one TorBox, Real-Debrid or Premi
 
 ## Install the app
 
-1. Download `PPSA97630.zip` from the [latest release](https://github.com/JohninNLD/debrid-manager-ps5/releases/latest).
+1. Download `PPSA97630.zip` from the [latest release](https://github.com/Debrid-Manager/debrid-manager-ps5/releases/latest).
 2. Unpack it on your PC. The result is one folder named `PPSA97630`.
 3. Copy that folder to `/data/homebrew/PPSA97630` on the console (for example with an FTP client; the console's FTP server is usually on port 2120).
 4. **Check the file permissions.** FTP uploads often lose them, and the app will not start without them. If your FTP client does not keep permissions, set `eboot.bin` and every `.prx` and `.elf` file to 755 with `SITE CHMOD 755 <path>`:
