@@ -62,18 +62,30 @@ void LibraryHub::load_settings() {
 // ---------- loading ----------
 
 void LibraryHub::load(Source s, bool fresh, bool more) {
-	lib::SourceList &l = list(s);
-	std::optional<Request> request = l.begin(fresh, more);
+	std::optional<Request> request = list(s).begin(fresh, more);
 	if (!request)
 		return;
 	changed();
-	const uint32_t version = l.version;
-	router_.submit(std::move(*request), [this, s, version](const ActionResult &r) {
-		if (list(s).finish(version, r.reply)) {
-			changed();
-			finished(s);
-			next_page(s);
+	submit(s, std::move(*request));
+}
+
+void LibraryHub::submit(Source s, Request request) {
+	const uint32_t version = list(s).version;
+	router_.submit(std::move(request), [this, s, version](const ActionResult &r) {
+		lib::SourceList &l = list(s);
+		if (!l.finish(version, r.reply))
+			return;
+		if (l.retrying()) {
+			// the page was more than the title reads (a page of big packs): the same page again, smaller
+			log_line(std::string("library: ") + lib::source_key(s) + " answer too large, asking for " + std::to_string(l.page_asked()) +
+			         " items a page");
+			if (std::optional<Request> again = l.retry())
+				submit(s, std::move(*again));
+			return;
 		}
+		changed();
+		finished(s);
+		next_page(s);
 	});
 }
 
@@ -83,7 +95,7 @@ void LibraryHub::next_page(Source s) {
 	lib::SourceList &l = list(s);
 	if (l.loading || l.complete || !l.error.empty() || !l.loaded || l.capped)
 		return;
-	if (l.pages >= lib::kMaxPages) {
+	if (l.items.size() >= lib::kMaxItems) {
 		l.capped = true;
 		log_line(std::string("library: ") + lib::source_key(s) + " stopped at " + std::to_string(l.pages) + " pages (" +
 		         std::to_string(l.items.size()) + " items), more are left");

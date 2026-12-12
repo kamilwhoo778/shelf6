@@ -40,7 +40,7 @@ public:
 	// ---- loading ----
 	// Loads what is not loaded yet for a provider: the first page of each source, and then every page after it, each
 	// asked for as the one before arrives, whatever the screens do (idempotent: call it every frame, it asks nothing
-	// twice). A source stops at lib::kMaxPages pages (it says so in the log), or on a failed page, which keeps what is
+	// twice). A source stops at lib::kMaxItems entries (it says so in the log), or on a failed page, which keeps what is
 	// loaded and shows as a failure of that source.
 	void ensure(lib::Provider p);
 	// Asks the provider again, for every source (web: Refresh), and drops what a chain in flight would add. A source
@@ -121,6 +121,7 @@ private:
 	lib::SourceList &list(lib::Source s) { return lists_[static_cast<size_t>(s)]; }
 	const lib::SourceList &list(lib::Source s) const { return lists_[static_cast<size_t>(s)]; }
 	void load(lib::Source s, bool fresh, bool more);
+	void submit(lib::Source s, Request request);   // sends a page's request; the answer is applied, and a too-large page asked again smaller
 	void finished(lib::Source s);
 	void next_page(lib::Source s);
 	void clear(lib::Provider p);

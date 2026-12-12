@@ -19,13 +19,15 @@
 //
 // Overrides, checked first: fail(prefix, text) answers a route with an error; hold(prefix) never answers;
 // slow(prefix, seconds) delays the answer; generate(prefix, fn) answers with what fn makes of the request (a library of
-// many pages); a missing file is a 404 ("not logged in" for a provider route).
+// many pages); too_large(prefix, max_limit, from) answers "too large" to a page of more than max_limit items that starts at
+// row `from` or later (a library of big packs); a missing file is a 404 ("not logged in" for a provider route).
 #pragma once
 
 #include "source.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <sstream>
@@ -62,6 +64,14 @@ public:
 		rules_.push_back(std::move(rule));
 		return *this;
 	}
+	// A page of more than `max_limit` items (limit=, as TorBox and Real-Debrid are asked) that starts at row `from` or later is
+	// answered as bigger than the title reads; smaller pages go on to the other rules
+	FixtureService &too_large(std::string prefix, int max_limit, int from = 0) {
+		Rule rule{std::move(prefix), Rule::Big, max_limit, std::string(), 0.0};
+		rule.from = from;
+		rules_.push_back(std::move(rule));
+		return *this;
+	}
 	// Takes back the rules made for exactly this prefix (a failure that is over)
 	FixtureService &forget(const std::string &prefix) {
 		rules_.erase(std::remove_if(rules_.begin(), rules_.end(), [&](const Rule &r) { return r.prefix == prefix; }), rules_.end());
@@ -88,6 +98,21 @@ public:
 			case Rule::Slow: delay = rule.seconds; break;
 			case Rule::Fail: return answer(rule.status, "{\"ok\":false,\"error\":" + json::quote(rule.text) + "}", delay);
 			case Rule::Body: return answer(rule.status, rule.text, delay);
+			case Rule::Big: {
+				const std::string limit = query(request.path, "limit");
+				const int items = limit.empty() ? 0 : std::atoi(limit.c_str());
+				if (items > rule.status && first_row(request.path) >= rule.from) {
+					HttpResponse response;
+					response.error = "The service's answer is too large";
+					response.too_large = true;
+					response.connected = true;
+					FixedSource::Answer a;
+					a.reply = interpret(response);
+					a.delay = delay;
+					return a;
+				}
+				break;
+			}
 			case Rule::Gen: break;   // after the others: a failure or a delay made for a page goes before the pages
 			}
 		}
@@ -112,11 +137,12 @@ public:
 private:
 	struct Rule {
 		std::string prefix;
-		enum Kind { Fail, Hold, Slow, Body, File, Gen } kind;
-		int status;
+		enum Kind { Fail, Hold, Slow, Body, File, Gen, Big } kind;
+		int status;   // Big: the most items a page may ask for before it is too large
 		std::string text;
 		double seconds;
 		std::function<std::string(const Request &)> gen = nullptr;
+		int from = 0;   // Big: the row the pages start to be too large at
 	};
 
 	// icon-<last part of the path>.png, art-<last part>-<kind>.png
@@ -154,6 +180,16 @@ private:
 		std::ostringstream text;
 		text << file.rdbuf();
 		return text.str();
+	}
+
+	// the first row a page request covers: offset= (TorBox), or (page - 1) * limit (Real-Debrid)
+	static long first_row(const std::string &path) {
+		const std::string offset = query(path, "offset"), page = query(path, "page"), limit = query(path, "limit");
+		if (!offset.empty())
+			return std::atol(offset.c_str());
+		if (!page.empty() && !limit.empty())
+			return (std::atol(page.c_str()) - 1) * std::atol(limit.c_str());
+		return 0;
 	}
 
 	// the value of ?name= in a path, undecoded

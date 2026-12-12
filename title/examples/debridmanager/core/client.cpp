@@ -22,7 +22,8 @@ Reply interpret(const HttpResponse &response) {
 	r.status = response.status;
 	if (!response.error.empty()) {
 		r.error = response.error;
-		r.unreachable = true;
+		r.too_large = response.too_large;      // answered, but bigger than the title reads: a caller may ask for less
+		r.unreachable = !response.too_large;
 		return r;
 	}
 	json::ParseResult doc = json::parse(response.body);

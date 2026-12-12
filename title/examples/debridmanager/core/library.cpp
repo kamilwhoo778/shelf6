@@ -807,30 +807,54 @@ bool SourceList::wants(bool fresh, bool more) const {
 std::optional<Request> SourceList::begin(bool fresh, bool more) {
 	if (!wants(fresh, more))
 		return std::nullopt;
+	if (fresh)
+		size_ = page_size(source);   // a fresh load asks for the full page again: what was too large may have shrunk
 	more_ = more && started && !fresh && !restart_;
 	if (!more_) {
 		pages = 0;   // a fresh load starts the count and the bound again
 		capped = false;
 		complete = false;
+		offset_ = 0;
 	}
 	started = true;
-	next_page_ = more_ ? page + 1 : 1;
-	previous_ = more_ ? items.size() : 0;
+	at_ = more_ ? offset_ : 0;
+	fresh_ = fresh;
+	retrying_ = false;
 	loading = true;
 	error.clear();
 	version++;
+	return make_request();
+}
+
+Request SourceList::make_request() const {
 	switch (source) {
 	case Source::PmCloud: return api::pm_folder();
 	case Source::PmTransfers: return api::pm_transfers();
-	case Source::RdTorrents: return api::rd_torrents(next_page_, kRdPage);
-	case Source::RdHistory: return api::rd_downloads(next_page_, kRdPage);
-	default: return api::list(source_key(source), kTorBoxPage, static_cast<int>(previous_), fresh);
+	// Real-Debrid counts pages of the size asked for: the page that holds the row `at_` (a page of another size than the
+	// ones before it starts a little before it; the entries it repeats are the same entries)
+	case Source::RdTorrents: return api::rd_torrents(static_cast<int>(at_ / size_) + 1, size_);
+	case Source::RdHistory: return api::rd_downloads(static_cast<int>(at_ / size_) + 1, size_);
+	default: return api::list(source_key(source), size_, static_cast<int>(at_), fresh_);
 	}
+}
+
+std::optional<Request> SourceList::retry() {
+	if (!retrying_)
+		return std::nullopt;
+	retrying_ = false;
+	loading = true;
+	version++;   // the answer of the request that was too large is spent; only this one counts
+	return make_request();
 }
 
 bool SourceList::finish(uint32_t v, const Reply &reply) {
 	if (v != version)
 		return false;
+	if (!reply.ok && reply.too_large && source != Source::PmCloud && source != Source::PmTransfers && size_ > kMinPage) {
+		size_ = std::max(kMinPage, size_ / 2);   // asked for again at half the size, from the same place
+		retrying_ = true;                        // still loading: the hub sends retry()'s request
+		return true;
+	}
 	loading = false;
 	if (!reply.ok) {
 		error = reply.error;
@@ -856,11 +880,13 @@ bool SourceList::finish(uint32_t v, const Reply &reply) {
 		} else
 			items[it->second] = std::move(e);
 	}
-	page = next_page_;
 	pages++;
+	const size_t full = static_cast<size_t>(size_);   // what this page asked for: a page short of it is the last
+	const bool numbered = source == Source::RdTorrents || source == Source::RdHistory;
+	page = numbered ? static_cast<int>(at_ / full) + 1 : pages;
+	offset_ = numbered ? (at_ / full + 1) * full : at_ + raw;
 	total = reply_total(reply.json);
 	loaded = true;
-	const size_t full = static_cast<size_t>(page_size(source));
 	switch (source) {
 	case Source::PmCloud:
 	case Source::PmTransfers: complete = true; break;

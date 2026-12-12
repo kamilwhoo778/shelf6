@@ -407,22 +407,22 @@ TEST(torbox_pages_by_offset_and_stops_on_a_short_page) {
 	CHECK(l.wants(false, false) && !l.complete);
 	std::optional<Request> r = l.begin(false, false);
 	CHECK(r.has_value());
-	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=1000&offset=0"));
+	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=250&offset=0"));
 	CHECK(l.loading && !l.wants(false, false)); // already loading
-	CHECK(l.finish(l.version, ok(torbox_page(1, 1000))));
+	CHECK(l.finish(l.version, ok(torbox_page(1, 250))));
 	CHECK(l.loaded && !l.complete && !l.loading);
-	CHECK_EQ(l.items.size(), size_t(1000));
+	CHECK_EQ(l.items.size(), size_t(250));
 	CHECK(!l.wants(false, false)); // loaded: only fresh or more load again
 	r = l.begin(false, true);
 	CHECK(r.has_value());
-	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=1000&offset=1000")); // offset = what is loaded
-	CHECK(l.finish(l.version, ok(torbox_page(1001, 40))));
+	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=250&offset=250")); // offset = what is loaded
+	CHECK(l.finish(l.version, ok(torbox_page(251, 40))));
 	CHECK(l.complete);
-	CHECK_EQ(l.items.size(), size_t(1040));
+	CHECK_EQ(l.items.size(), size_t(290));
 	CHECK(!l.wants(false, true)); // nothing more
 	// fresh starts again from the first page and replaces
 	r = l.begin(true, false);
-	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=1000&offset=0&fresh=1"));
+	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=250&offset=0&fresh=1"));
 	CHECK(l.finish(l.version, ok(torbox_page(1, 3))));
 	CHECK_EQ(l.items.size(), size_t(3));
 	CHECK(l.complete);
@@ -431,21 +431,110 @@ TEST(torbox_pages_by_offset_and_stops_on_a_short_page) {
 TEST(a_repeated_page_is_called_out_and_a_failure_keeps_what_was_loaded) {
 	SourceList l(Source::Torrents);
 	l.begin(false, false);
-	l.finish(l.version, ok(torbox_page(1, 1000)));
+	l.finish(l.version, ok(torbox_page(1, 250)));
 	l.begin(false, true);
-	l.finish(l.version, ok(torbox_page(1, 1000))); // the same ids again
+	l.finish(l.version, ok(torbox_page(1, 250))); // the same ids again
 	CHECK(l.complete);
 	CHECK(l.error.find("repeated a page") != std::string::npos);
-	CHECK_EQ(l.items.size(), size_t(1000));
+	CHECK_EQ(l.items.size(), size_t(250));
 	// a failed page keeps the entries and is not complete
 	SourceList m(Source::Torrents);
 	m.begin(false, false);
-	m.finish(m.version, ok(torbox_page(1, 1000)));
+	m.finish(m.version, ok(torbox_page(1, 250)));
 	m.begin(false, true);
 	CHECK(m.finish(m.version, failed("The service did not answer")));
-	CHECK(!m.complete && m.error == "The service did not answer" && m.items.size() == 1000 && !m.loading);
+	CHECK(!m.complete && m.error == "The service did not answer" && m.items.size() == 250 && !m.loading);
 	// and a retry of the next page works
 	CHECK(m.begin(false, true).has_value());
+}
+
+namespace {
+Reply too_large_reply() {
+	Reply r = failed("The service's answer is too large");
+	r.status = 0;
+	r.too_large = true;
+	return r;
+}
+} // namespace
+
+TEST(a_page_that_is_too_large_is_asked_for_again_at_half_the_size_down_to_31) {
+	SourceList l(Source::Torrents);
+	std::optional<Request> r = l.begin(false, false);
+	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=250&offset=0"));
+	l.finish(l.version, ok(torbox_page(1, 250)));
+	r = l.begin(false, true);
+	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=250&offset=250"));
+	const uint32_t asked = l.version;
+	// too large: nothing is shown as failed, the same place is asked for again at half the size
+	CHECK(l.finish(asked, too_large_reply()));
+	CHECK(l.retrying() && l.loading && l.error.empty());
+	r = l.retry();
+	CHECK(r.has_value() && !l.retrying());
+	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=125&offset=250"));
+	CHECK(l.version != asked && !l.finish(asked, ok(torbox_page(251, 250))));   // the answer of the first ask is spent
+	// 125, then 62, then 31; 31 that is still too large is a failure like any other
+	l.finish(l.version, too_large_reply());
+	CHECK_EQ(l.retry()->path, std::string("list?kind=torrents&limit=62&offset=250"));
+	l.finish(l.version, too_large_reply());
+	CHECK_EQ(l.retry()->path, std::string("list?kind=torrents&limit=31&offset=250"));
+	CHECK(l.finish(l.version, too_large_reply()));
+	CHECK(!l.retrying() && !l.loading && l.error == "The service's answer is too large" && l.items.size() == 250);
+	// what is held stays, and the page that failed is asked for again at the size it ended at
+	r = l.begin(false, true);
+	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=31&offset=250"));
+	// a page that fits goes on at that size: the offset is where the rows end, and a short page is the end
+	CHECK(l.finish(l.version, ok(torbox_page(251, 31))));
+	CHECK(!l.complete && l.items.size() == 281);
+	CHECK_EQ(l.begin(false, true)->path, std::string("list?kind=torrents&limit=31&offset=281"));
+	CHECK(l.finish(l.version, ok(torbox_page(282, 5))));
+	CHECK(l.complete && l.items.size() == 286);
+	// a fresh load asks for the full page again
+	CHECK_EQ(l.begin(true, false)->path, std::string("list?kind=torrents&limit=250&offset=0&fresh=1"));
+	// a page too large at the very start is asked for again fresh, and replaces what was held
+	l.finish(l.version, too_large_reply());
+	CHECK_EQ(l.retry()->path, std::string("list?kind=torrents&limit=125&offset=0&fresh=1"));
+	CHECK(l.finish(l.version, ok(torbox_page(1, 125))));
+	CHECK(l.items.size() == 125 && !l.complete);
+}
+
+TEST(real_debrid_asks_for_the_same_rows_again_in_smaller_pages_without_a_gap_or_a_repeat) {
+	auto rows = [](int from, int n, int total) {
+		std::string s = "{\"ok\":true,\"total\":" + std::to_string(total) + ",\"data\":[";
+		for (int i = 0; i < n; i++)
+			s += std::string(i ? "," : "") + "{\"id\":\"T" + std::to_string(from + i) + "\",\"filename\":\"f\",\"status\":\"downloaded\",\"links\":[\"l\"]}";
+		return s + "]}";
+	};
+	SourceList l(Source::RdTorrents);
+	CHECK_EQ(l.begin(false, false)->path, std::string("rd/torrents?limit=1000&page=1"));
+	l.finish(l.version, ok(rows(0, 1000, 1300)));
+	CHECK_EQ(l.begin(false, true)->path, std::string("rd/torrents?limit=1000&page=2"));
+	l.finish(l.version, too_large_reply());
+	CHECK_EQ(l.retry()->path, std::string("rd/torrents?limit=500&page=3"));   // the row 1000 is where page 3 of 500 starts
+	l.finish(l.version, too_large_reply());
+	CHECK_EQ(l.retry()->path, std::string("rd/torrents?limit=250&page=5"));
+	l.finish(l.version, too_large_reply());
+	CHECK_EQ(l.retry()->path, std::string("rd/torrents?limit=125&page=9"));
+	l.finish(l.version, too_large_reply());
+	// 62 does not divide 1000: page 17 starts at row 992, so it repeats the last 8 rows held, which change nothing
+	CHECK_EQ(l.retry()->path, std::string("rd/torrents?limit=62&page=17"));
+	CHECK(l.finish(l.version, ok(rows(992, 62, 1300))));
+	CHECK(l.items.size() == 1054 && !l.complete);   // 1000 + the 54 rows that were new
+	CHECK_EQ(l.begin(false, true)->path, std::string("rd/torrents?limit=62&page=18"));   // from row 1054, which page 17 ended at
+	CHECK(l.finish(l.version, ok(rows(1054, 62, 1300))));
+	CHECK_EQ(l.items.size(), size_t(1116));
+	// a Real-Debrid page too large at 31 is a failure
+	SourceList m(Source::RdHistory);
+	m.begin(false, false);
+	for (int i = 0; i < 5; i++) {   // 1000, 500, 250, 125, 62 -> 31
+		m.finish(m.version, too_large_reply());
+		CHECK(m.retrying());
+		m.retry();
+	}
+	CHECK(m.finish(m.version, too_large_reply()) && !m.retrying() && !m.error.empty());
+	// Premiumize reads in one piece: too large is just a failure
+	SourceList p(Source::PmCloud);
+	p.begin(false, false);
+	CHECK(p.finish(p.version, too_large_reply()) && !p.retrying() && !p.error.empty());
 }
 
 TEST(an_answer_for_an_older_load_is_dropped) {
