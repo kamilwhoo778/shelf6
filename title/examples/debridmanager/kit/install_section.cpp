@@ -1,0 +1,1210 @@
+// Debrid Manager - the Install screen. See install_section.hpp for what it does; core/installs.hpp holds what it knows.
+//
+// Layout (the content area is 1368 x 790 at 456,142):
+//   header      the status line ("2 ready to install, 1 installing") and the ShadowMountPlus version
+//   banner      ShadowMountPlus missing or limited (only when it says something)
+//   queue       the install that is running, with the amber filament, and Cancel (only while something installs)
+//   grid        648 x 164 cards, two to a row, scrolled by a Scroller; the focused card lifts (focus depth)
+//   details     over the whole screen: the game's art, dimmed, and a 640 px glass panel on the right
+//   drives      a centred glass dialog listing the drives with their free space (game folders and images)
+//   question    a centred glass dialog for a guard that wants a word
+#include "install_section.hpp"
+
+#include "../core/installs.hpp"
+#include "depth.hpp"
+#include "filament.hpp"
+#include "icons.hpp"
+#include "theme.hpp"
+#include "ui_util.hpp"
+#include "ui/motion.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace dm::ui {
+
+using hui::gfx::Align;
+using hui::gfx::Color;
+using hui::gfx::DrawList;
+using hui::gfx::mix;
+using hui::gfx::Rect;
+using hui::audio::Cue;
+using hui::ui::Button;
+using hui::ui::ButtonKind;
+using hui::ui::Hint;
+using hui::ui::Look;
+using hui::ui::Painter;
+using util::baseline;
+using util::fitted;
+using util::smooth01;
+
+namespace {
+
+constexpr Rect kArea{456.0f, 142.0f, 1368.0f, 790.0f};   // App::content_rect(); update() is not handed it
+constexpr float kHeaderH = 64.0f;
+constexpr float kCardW = 648.0f, kCardH = 164.0f, kGapX = 24.0f, kGapY = 20.0f;
+constexpr float kFadeH = 44.0f;
+constexpr float kStripH = 124.0f, kStripGap = 16.0f;
+constexpr float kPanelW = 640.0f;
+constexpr float kIcon = 132.0f;
+constexpr float kScreenW = hui::gfx::kVirtualWidth, kScreenH = hui::gfx::kVirtualHeight;
+constexpr int kDriveRows = 6;
+
+const char *const kDot = "  \xC2\xB7  ";
+
+// text lines at most `max_lines`, the last one cut with an ellipsis when there is more
+std::vector<std::string> lines_of(const hui::ui::FontRef &font, const std::string &text, float size, float width, size_t max_lines) {
+	std::vector<std::string> lines = font.font->wrap(text, size, width);
+	if (lines.size() > max_lines) {
+		std::string rest;
+		for (size_t i = max_lines - 1; i < lines.size(); i++)
+			rest += (rest.empty() ? "" : " ") + lines[i];
+		lines.resize(max_lines);
+		lines.back() = font.font->fit(rest + "...", size, width);
+	}
+	return lines;
+}
+
+Color tone_color(Tone tone) {
+	const Tokens &k = tokens();
+	switch (tone) {
+	case Tone::Good: return k.success;
+	case Tone::Bad: return k.danger;
+	case Tone::Busy:
+	case Tone::Warning: return k.accent;
+	case Tone::Neutral: break;
+	}
+	return k.muted;
+}
+
+// "Internal storage", "USB drive 1", "Extended storage 1": what the service calls a drive, from a folder on it
+std::string drive_name(const std::string &path) {
+	const auto number = [&](const char *prefix) {
+		const size_t at = path.find(prefix);
+		if (at == std::string::npos)
+			return -1;
+		const size_t digit = at + std::string(prefix).size();
+		return digit < path.size() && path[digit] >= '0' && path[digit] <= '9' ? path[digit] - '0' : -1;
+	};
+	if (path.compare(0, 8, "/mnt/usb") == 0 && number("/mnt/usb") >= 0)
+		return "USB drive " + std::to_string(number("/mnt/usb") + 1);
+	if (path.compare(0, 8, "/mnt/ext") == 0 && number("/mnt/ext") >= 0)
+		return "Extended storage " + std::to_string(number("/mnt/ext") + 1);
+	return "Internal storage";
+}
+
+const char *hint_label(inst::ActionKind kind) {
+	switch (kind) {
+	case inst::ActionKind::Install: return "Install";
+	case inst::ActionKind::AddToLibrary: return "Add to library";
+	case inst::ActionKind::InstallAgain: return "Install again";
+	case inst::ActionKind::AddAgain: return "Add again";
+	case inst::ActionKind::Retry: return "Retry";
+	case inst::ActionKind::Cancel: return "Cancel install";
+	case inst::ActionKind::None: break;
+	}
+	return "";
+}
+
+// What kind of thing an item is, drawn in the card's picture box when it has no picture: a package, a game folder, a disc
+void draw_source_glyph(DrawList &l, inst::Source source, float cx, float cy, float size, Color c) {
+	const float s = size / 64.0f;
+	if (source == inst::Source::Folder) {
+		l.rounded_rect({cx - 28.0f * s, cy - 22.0f * s, 28.0f * s, 12.0f * s}, 5.0f * s, c.with_alpha(0.85f));
+		l.rounded_rect({cx - 31.0f * s, cy - 15.0f * s, 62.0f * s, 42.0f * s}, 8.0f * s, c);
+	} else if (source == inst::Source::Image) {
+		l.circle(cx, cy, 28.0f * s, c);
+		l.circle(cx, cy, 10.0f * s, tokens().raised);
+		l.ring(cx, cy, 20.0f * s, 2.0f * s, tokens().raised.with_alpha(0.6f));
+	} else {
+		l.bordered_rect({cx - 30.0f * s, cy - 26.0f * s, 60.0f * s, 52.0f * s}, 9.0f * s, c.with_alpha(0.18f), 3.5f * s, c);
+		l.line(cx - 30.0f * s, cy - 8.0f * s, cx + 30.0f * s, cy - 8.0f * s, 3.5f * s, c);
+		l.line(cx, cy - 26.0f * s, cx, cy - 8.0f * s, 3.5f * s, c);
+	}
+}
+
+// The part of a picture that covers a target of `target_aspect` (width / height): a uv rectangle
+Rect cover_uv(float picture_aspect, float target_aspect) {
+	if (picture_aspect <= 0.0f)
+		return hui::gfx::kFullUv;
+	if (picture_aspect > target_aspect) {
+		const float w = target_aspect / picture_aspect;
+		return {(1.0f - w) / 2.0f, 0.0f, w, 1.0f};
+	}
+	const float h = picture_aspect / target_aspect;
+	return {0.0f, (1.0f - h) / 2.0f, 1.0f, h};
+}
+
+struct CardFx {
+	float shown = 0.0f;   // the fraction as drawn
+	float phase = 0.0f;   // pixels the shimmer has travelled
+};
+
+} // namespace
+
+class InstallSection final : public Section {
+public:
+	explicit InstallSection(SectionContext &context) : context_(context), flow_(context.results, context.toasts) {
+		pick_pill_.snap({});
+	}
+
+	SectionId id() const override { return SectionId::Install; }
+
+	void enter() override {
+		close_layers();
+		cell_ = 0;
+		focus_key_.clear();
+		in_strip_ = false;
+		scroll_.position.snap(0.0f);
+		rebuild();
+	}
+	void leave() override { close_layers(); }
+
+	bool focusable() const override { return connected_ && !rows_.empty(); }
+	bool dialog_open() const override {
+		return details_open_ || pick_open_ || flow_.prompt().open || details_amount_ > 0.02f || pick_amount_ > 0.02f || prompt_amount_ > 0.02f;
+	}
+	bool wants_rail() const override { return want_rail_; }
+	std::span<const Hint> hints(bool) const override { return hints_; }
+	Rect focus_rect() const override { return focus_rect_; }
+	int depth() const override { return 0; }
+
+	bool back() override {
+		if (flow_.prompt().open) {
+			flow_.answer(false);
+			return true;
+		}
+		if (pick_open_) {
+			pick_open_ = false;
+			return true;
+		}
+		if (details_open_) {
+			details_open_ = false;
+			return true;
+		}
+		return dialog_open();
+	}
+
+	void open_install(int job_id) override {
+		pending_job_ = job_id;
+		pending_age_ = 0.0f;
+	}
+
+	void update(const SectionFrame &f) override;
+	void draw(const SectionDraw &d) const override;
+
+private:
+	// ---- geometry ----
+	float grid_top() const { return kArea.y + kHeaderH + banner_h_ + strip_h_; }
+	Rect strip_rect() const { return {kArea.x, kArea.y + kHeaderH + banner_h_, kArea.w, kStripH}; }
+	Rect banner_rect() const { return {kArea.x, kArea.y + kHeaderH, kArea.w, banner_h_ - 14.0f}; }
+	Rect cell_rect(int i) const {
+		const int col = i % 2, row = i / 2;
+		return {kArea.x + (kArea.w - 2.0f * kCardW - kGapX) / 2.0f + static_cast<float>(col) * (kCardW + kGapX),
+		        grid_top() + static_cast<float>(row) * (kCardH + kGapY) - scroll_.offset(), kCardW, kCardH};
+	}
+	static Rect panel_rect() { return {kArea.x + kArea.w - kPanelW, 118.0f, kPanelW, 832.0f}; }
+	static Rect pick_panel(int rows) { return {(kScreenW - 840.0f) / 2.0f, 150.0f, 840.0f, 250.0f + 76.0f * static_cast<float>(std::max(rows, 1))}; }
+	static Rect pick_row(int visible_index, int rows) {
+		const Rect r = pick_panel(rows);
+		return {r.x + 24.0f, r.y + 194.0f + static_cast<float>(visible_index) * 76.0f, r.w - 48.0f, 72.0f};
+	}
+	static Rect action_button() { return {panel_rect().x + 32.0f, panel_rect().y + panel_rect().h - 32.0f - 72.0f, kPanelW - 64.0f, 72.0f}; }
+
+	// ---- state ----
+	void rebuild();
+	void close_layers() {
+		details_open_ = pick_open_ = false;
+		details_amount_ = pick_amount_ = prompt_amount_ = 0.0f;
+		if (flow_.prompt().open)
+			flow_.answer(false);
+	}
+	const inst::Item *find(const std::string &path) const {
+		for (const inst::Item &it : rows_)
+			if (it.path == path)
+				return &it;
+		return nullptr;
+	}
+	const inst::Item *focused_item() const { return !in_strip_ && cell_ >= 0 && static_cast<size_t>(cell_) < rows_.size() ? &rows_[static_cast<size_t>(cell_)] : nullptr; }
+	int busy_count() const { return counts_.busy; }
+	bool strip_shown() const { return counts_.busy > 0; }
+
+	void run_action(const inst::Item &item, hui::ui::Feedback &fb);
+	void open_details(const inst::Item &item) {
+		details_open_ = true;
+		details_key_ = item.path;
+		art_shown_ = 0.0f;
+	}
+	void open_picker(const inst::Item &item);
+	void build_hints();
+
+	void input_grid(const SectionFrame &f);
+	void input_details(const SectionFrame &f);
+	void input_picker(const SectionFrame &f);
+	void input_prompt(const SectionFrame &f);
+
+	// ---- drawing ----
+	float draw_chip(DrawList &list, float x, float cy, const std::string &text, Color fg) const;
+	Rect draw_picture(DrawList &list, const inst::Item &item, const Rect &box, float radius, float dim, float alpha) const;
+	void draw_header(const SectionDraw &d) const;
+	void draw_banner(const SectionDraw &d) const;
+	void draw_strip(const SectionDraw &d) const;
+	void draw_card(const SectionDraw &d, size_t index, const Rect &c) const;
+	void draw_grid(const SectionDraw &d) const;
+	void draw_empty(const SectionDraw &d) const;
+	void draw_details(const SectionDraw &d) const;
+	void draw_picker(const SectionDraw &d) const;
+	void draw_prompt(const SectionDraw &d) const;
+
+	SectionContext &context_;
+	inst::InstallFlow flow_;
+	bool connected_ = false;
+	bool want_rail_ = false;
+	float time_ = 0.0f;
+	uint64_t revision_ = ~0ull;
+
+	// the data, rebuilt when an answer arrives
+	std::vector<inst::Item> rows_;
+	inst::Counts counts_;
+	inst::Banner banner_;
+	float banner_h_ = 0.0f, strip_h_ = 0.0f;
+	std::string strip_title_;     // "Installing Lantern Keeper"
+	std::string strip_more_;      // "2 more waiting: ..."
+	double strip_fraction_ = -1.0;
+
+	// focus
+	int cell_ = 0;
+	std::string focus_key_, last_focus_;
+	bool in_strip_ = false;
+	FocusDepth depth_, strip_depth_{1};
+	hui::ui::Scroller scroll_;
+	float focus_age_ = 0.0f;
+	Rect focus_rect_;
+	std::vector<Hint> hints_;
+	std::map<std::string, CardFx> fx_;
+	CardFx strip_fx_;
+
+	// the details panel
+	bool details_open_ = false;
+	float details_amount_ = 0.0f;
+	std::string details_key_;
+	float art_shown_ = 0.0f;
+	int pending_job_ = 0;          // a finished download's Install button: open on its items once they are listed
+	float pending_age_ = 0.0f;
+
+	// the drive picker
+	bool pick_open_ = false;
+	float pick_amount_ = 0.0f;
+	std::string pick_key_;
+	inst::Destinations dest_;
+	bool dest_loading_ = false;
+	std::string dest_error_;
+	int pick_focus_ = 0, pick_top_ = 0;
+	uint64_t pick_epoch_ = 0;
+	hui::ui::SpringRect pick_pill_;
+
+	// the question
+	float prompt_amount_ = 0.0f;
+	int prompt_focus_ = 1;
+	bool prompt_open_last_ = false;
+};
+
+// ---------- data ----------
+
+void InstallSection::rebuild() {
+	const inst::Installs &in = context_.installs.value();
+	rows_ = inst::ordered(in.items);
+	counts_ = inst::counts_of(in.items);
+	revision_ = context_.installs.revision();
+	const bool settled = context_.installs.answers() >= 2 || in.smp.available;
+	banner_ = inst::banner_of(in.smp, settled);
+
+	// the queue's words
+	strip_title_.clear();
+	strip_more_.clear();
+	strip_fraction_ = -1.0;
+	const inst::Item *running = nullptr;
+	int waiting = 0;
+	std::vector<std::string> waiting_titles;
+	const auto named = [](const inst::Item &it) {
+		const std::string t = inst::title_of(it);
+		return it.kind == inst::Kind::Patch || it.kind == inst::Kind::Dlc ? t + " (" + inst::kind_label(it) + ")" : t;
+	};
+	for (const inst::Item &it : rows_) {
+		if (it.state == inst::State::Installing && !running)
+			running = &it;
+		else if (it.state == inst::State::Queued || it.state == inst::State::Starting) {
+			waiting++;
+			waiting_titles.push_back(named(it));
+		}
+	}
+	if (running) {
+		strip_title_ = "Installing " + inst::title_of(*running);
+		strip_fraction_ = inst::fraction_of(in, *running);
+	} else if (waiting > 0) {
+		strip_title_ = "Starting the install";
+	}
+	if (waiting > 0) {
+		strip_more_ = "Waiting: " + waiting_titles[0];
+		if (waiting > 1)
+			strip_more_ += waiting == 2 ? ", " + waiting_titles[1] : ", " + waiting_titles[1] + " and " + std::to_string(waiting - 2) + " more";
+	}
+}
+
+// ---------- actions ----------
+
+void InstallSection::open_picker(const inst::Item &item) {
+	pick_open_ = true;
+	pick_key_ = item.path;
+	pick_focus_ = 0;
+	pick_top_ = 0;
+	dest_ = inst::Destinations();
+	dest_error_.clear();
+	dest_loading_ = true;
+	const uint64_t epoch = ++pick_epoch_;
+	context_.results.submit(api::installs_destinations(), [this, epoch](const ActionResult &r) {
+		if (epoch != pick_epoch_)
+			return;
+		dest_loading_ = false;
+		if (!r.reply.ok) {
+			dest_error_ = r.reply.unreachable ? "The Debrid Manager service did not answer." : r.reply.error.empty() ? "The drives could not be listed." : r.reply.error;
+			return;
+		}
+		dest_ = inst::parse_destinations(r.reply.json);
+		if (dest_.drives.empty())
+			dest_error_ = "No drive is available to install to.";
+		pick_focus_ = inst::selected_index(dest_);
+		pick_top_ = std::clamp(pick_focus_ - kDriveRows + 1, 0, std::max(0, static_cast<int>(dest_.drives.size()) - kDriveRows));
+		pick_pill_.snap(pick_row(pick_focus_ - pick_top_, static_cast<int>(dest_.drives.size())));
+	});
+}
+
+void InstallSection::run_action(const inst::Item &item, hui::ui::Feedback &fb) {
+	const inst::Action action = inst::action_for(item);
+	if (action.kind == inst::ActionKind::None || !action.enabled) {
+		if (!action.reason.empty())
+			context_.toasts.push(action.reason, ToastKind::Info, 5.0f);
+		fb.play(Cue::error);
+		return;
+	}
+	if (action.kind == inst::ActionKind::Cancel) {
+		flow_.cancel(item);
+		fb.play(Cue::select);
+		return;
+	}
+	if (action.needs_destination()) {
+		open_picker(item);
+		fb.play(Cue::modal_open);
+		return;
+	}
+	flow_.add(item, std::string());
+	fb.play(Cue::select);
+}
+
+// ---------- update ----------
+
+void InstallSection::update(const SectionFrame &f) {
+	const float dt = f.dt;
+	const bool reduced = context_.reduced_motion;
+	time_ += dt;
+	connected_ = f.snapshot.connected();
+	want_rail_ = false;
+
+	if (context_.installs.revision() != revision_)
+		rebuild();
+
+	// layout that follows the data: the banner's height and the queue strip's
+	{
+		float h = 0.0f;
+		if (banner_.show) {
+			const std::vector<std::string> body = context_.fonts.regular.font->wrap(banner_.body, 24.0f, kArea.w - 40.0f - 84.0f);
+			h = 22.0f + 34.0f + 32.0f * static_cast<float>(std::min<size_t>(body.size(), 2)) + 18.0f + 14.0f;
+		}
+		banner_h_ = h;
+		strip_h_ = strip_shown() ? kStripH + kStripGap : 0.0f;
+	}
+
+	// the focused card keeps its place when the list changes under it
+	const int n = static_cast<int>(rows_.size());
+	if (n > 0) {
+		if (!focus_key_.empty())
+			for (int i = 0; i < n; i++)
+				if (rows_[static_cast<size_t>(i)].path == focus_key_) {
+					cell_ = i;
+					break;
+				}
+		cell_ = std::clamp(cell_, 0, n - 1);
+		focus_key_ = rows_[static_cast<size_t>(cell_)].path;
+	} else {
+		cell_ = 0;
+		focus_key_.clear();
+	}
+	if (!strip_shown())
+		in_strip_ = false;
+
+	// "Install" on a finished download: open on its first item once the service lists it (it may need a moment)
+	if (pending_job_ != 0) {
+		pending_age_ += dt;
+		bool done = false;
+		for (int i = 0; i < n && !done; i++)
+			if (rows_[static_cast<size_t>(i)].job_id == pending_job_) {
+				cell_ = i;
+				focus_key_ = rows_[static_cast<size_t>(i)].path;
+				in_strip_ = false;
+				open_details(rows_[static_cast<size_t>(i)]);
+				done = true;
+			}
+		if (done || pending_age_ > 6.0f)
+			pending_job_ = 0;
+	}
+
+	// what the flow decided: an install went in (the panels close and the list follows), or a question is up
+	if (flow_.take_accepted()) {
+		pick_open_ = false;
+		details_open_ = false;
+		context_.source.refresh();
+	}
+	if (details_open_ && !find(details_key_))
+		details_open_ = false;
+	if (pick_open_ && !find(pick_key_))
+		pick_open_ = false;
+	if (flow_.prompt().open && !prompt_open_last_)
+		prompt_focus_ = flow_.prompt().yes == "Install" ? 1 : 0;   // an older version or a second copy: the safe choice first
+	prompt_open_last_ = flow_.prompt().open;
+
+	if (f.focused) {
+		if (flow_.prompt().open)
+			input_prompt(f);
+		else if (pick_open_)
+			input_picker(f);
+		else if (details_open_)
+			input_details(f);
+		else
+			input_grid(f);
+	}
+	if (rows_.empty())
+		cell_ = 0;
+	else {
+		cell_ = std::clamp(cell_, 0, static_cast<int>(rows_.size()) - 1);
+		focus_key_ = rows_[static_cast<size_t>(cell_)].path;
+	}
+
+	// ---- motion ----
+	const float tau = reduced ? 0.0f : 0.07f;
+	const auto approach = [&](float &value, bool open) { value = tau <= 0.0f ? (open ? 1.0f : 0.0f) : ease_toward(value, open ? 1.0f : 0.0f, dt, tau); };
+	approach(details_amount_, details_open_);
+	approach(pick_amount_, pick_open_);
+	approach(prompt_amount_, flow_.prompt().open);
+	if (pick_open_) {
+		const int rows = static_cast<int>(dest_.drives.size());
+		pick_pill_.target(pick_row(std::clamp(pick_focus_ - pick_top_, 0, kDriveRows - 1), rows));
+	}
+	pick_pill_.update(dt);
+	if (reduced && pick_open_)
+		pick_pill_.snap(pick_row(std::clamp(pick_focus_ - pick_top_, 0, kDriveRows - 1), static_cast<int>(dest_.drives.size())));
+
+	// the art fades in when it arrives
+	if (details_open_) {
+		const inst::Item *it = find(details_key_);
+		const bool has_art = it && it->source == inst::Source::Folder && context_.images.art(it->path).texture != 0;
+		art_shown_ = reduced ? (has_art ? 1.0f : 0.0f) : ease_toward(art_shown_, has_art ? 1.0f : 0.0f, dt, 0.25f);
+	}
+
+	if (depth_.count() != n)
+		depth_.resize(n);
+	depth_.focus(f.focused && !in_strip_ && !dialog_open() ? cell_ : -1);
+	depth_.update(dt, reduced);
+	strip_depth_.focus(f.focused && in_strip_ && !dialog_open() ? 0 : -1);
+	strip_depth_.update(dt, reduced);
+
+	const float view = kArea.y + kArea.h - grid_top();
+	const int rows = (n + 1) / 2;
+	const float content = rows > 0 ? static_cast<float>(rows) * (kCardH + kGapY) - kGapY + 12.0f : 0.0f;
+	if (n > 0) {
+		const float start = static_cast<float>(cell_ / 2) * (kCardH + kGapY);
+		scroll_.reveal(start, start + kCardH, view, kFadeH + 8.0f, content);
+	} else {
+		scroll_.position.target = 0.0f;
+	}
+	scroll_.update(dt);
+	if (reduced)
+		scroll_.position.snap(scroll_.position.target);
+
+	if (focus_key_ != last_focus_) {
+		last_focus_ = focus_key_;
+		focus_age_ = 0.0f;
+	}
+	focus_age_ += dt;
+
+	// each card's filament: the fraction eases toward the service's number, the shimmer travels
+	std::set<std::string> live;
+	const inst::Installs &in = context_.installs.value();
+	for (const inst::Item &it : rows_) {
+		if (it.state != inst::State::Installing && it.state != inst::State::Queued && it.state != inst::State::Starting)
+			continue;
+		live.insert(it.path);
+		auto found = fx_.find(it.path);
+		const bool fresh = found == fx_.end();
+		CardFx &fx = fx_[it.path];
+		const double fr = inst::fraction_of(in, it);
+		const float target = fr < 0.0 ? 0.0f : static_cast<float>(fr);
+		if (fresh || reduced || target < fx.shown - 0.02f)
+			fx.shown = target;
+		else
+			fx.shown = ease_toward(fx.shown, target, dt, 0.30f);
+		if (!reduced && it.state == inst::State::Installing)
+			fx.phase = std::fmod(fx.phase + dl::shimmer_speed(25 * 1024 * 1024) * dt, 240.0f * 1000.0f);
+	}
+	for (auto it = fx_.begin(); it != fx_.end();) {
+		if (live.count(it->first))
+			++it;
+		else
+			it = fx_.erase(it);
+	}
+	{
+		const float target = strip_fraction_ < 0.0 ? 0.0f : static_cast<float>(strip_fraction_);
+		strip_fx_.shown = reduced ? target : ease_toward(strip_fx_.shown, target, dt, 0.30f);
+		if (!reduced)
+			strip_fx_.phase = std::fmod(strip_fx_.phase + dl::shimmer_speed(25 * 1024 * 1024) * dt, 240.0f * 1000.0f);
+	}
+
+	// where the amber light goes
+	focus_rect_ = {};
+	if (f.focused) {
+		if (in_strip_) {
+			const Rect r = strip_rect();
+			focus_rect_ = {r.cx(), r.cy(), 0.0f, 0.0f};
+		} else if (n > 0) {
+			const Rect c = cell_rect(cell_);
+			focus_rect_ = {c.cx(), std::clamp(c.cy(), kArea.y, kArea.y + kArea.h), 0.0f, 0.0f};
+		}
+	}
+	build_hints();
+}
+
+void InstallSection::build_hints() {
+	hints_.clear();
+	if (flow_.prompt().open) {
+		hints_.push_back({Button::dpad, "Choose"});
+		hints_.push_back({Button::cross, "Select"});
+		return;
+	}
+	if (pick_open_) {
+		hints_.push_back({Button::dpad, "Choose a drive"});
+		if (!dest_.drives.empty() && !dest_loading_)
+			hints_.push_back({Button::cross, "Add here"});
+		return;
+	}
+	if (details_open_) {
+		if (const inst::Item *it = find(details_key_)) {
+			const inst::Action a = inst::action_for(*it);
+			if (a.kind != inst::ActionKind::None && a.enabled)
+				hints_.push_back({Button::cross, hint_label(a.kind)});
+		}
+		return;
+	}
+	if (in_strip_) {
+		hints_.push_back({Button::cross, counts_.busy > 1 ? "Cancel all" : "Cancel install"});
+		return;
+	}
+	if (const inst::Item *it = focused_item()) {
+		hints_.push_back({Button::cross, "Details"});
+		const inst::Action a = inst::action_for(*it);
+		if (a.kind != inst::ActionKind::None && a.enabled)
+			hints_.push_back({Button::square, hint_label(a.kind)});
+	}
+	hints_.push_back({Button::triangle, "Look again"});
+}
+
+// ---------- the pad ----------
+
+void InstallSection::input_grid(const SectionFrame &f) {
+	const hui::InputFrame &pad = f.pad;
+	using hui::Action;
+	using hui::Direction;
+	const int n = static_cast<int>(rows_.size());
+
+	if (in_strip_) {
+		if (pad.nav == Direction::left)
+			want_rail_ = true;
+		else if (pad.nav == Direction::down && n > 0) {
+			in_strip_ = false;
+			f.feedback.play(Cue::focus);
+		}
+		if (pad.is_pressed(Action::confirm)) {
+			flow_.cancel_all();
+			f.feedback.play(Cue::select);
+		}
+	} else if (n > 0) {
+		int next = cell_;
+		switch (pad.nav) {
+		case Direction::left:
+			if (cell_ % 2 == 0)
+				want_rail_ = true;
+			else
+				next = cell_ - 1;
+			break;
+		case Direction::right:
+			if (cell_ % 2 == 0 && cell_ + 1 < n)
+				next = cell_ + 1;
+			break;
+		case Direction::down:
+			if (cell_ + 2 < n)
+				next = cell_ + 2;
+			else if (cell_ / 2 < (n - 1) / 2)
+				next = n - 1;
+			break;
+		case Direction::up:
+			if (cell_ >= 2)
+				next = cell_ - 2;
+			else if (strip_shown()) {
+				in_strip_ = true;
+				f.feedback.play(Cue::focus);
+			}
+			break;
+		default: break;
+		}
+		if (next != cell_) {
+			cell_ = next;
+			f.feedback.play(Cue::focus);
+		}
+		if (const inst::Item *it = focused_item()) {
+			if (pad.is_pressed(Action::confirm)) {
+				open_details(*it);
+				f.feedback.play(Cue::modal_open);
+			} else if (pad.is_pressed(Action::west)) {
+				run_action(*it, f.feedback);
+			}
+		}
+	}
+	if (pad.is_pressed(Action::north)) {
+		flow_.rescan();
+		context_.source.refresh();
+		context_.toasts.push("Looking for things to install...", ToastKind::Info, 2.5f);
+		f.feedback.play(Cue::tab);
+	}
+}
+
+void InstallSection::input_details(const SectionFrame &f) {
+	using hui::Action;
+	if (f.pad.is_pressed(Action::confirm))
+		if (const inst::Item *it = find(details_key_))
+			run_action(*it, f.feedback);
+}
+
+void InstallSection::input_picker(const SectionFrame &f) {
+	const hui::InputFrame &pad = f.pad;
+	using hui::Action;
+	using hui::Direction;
+	const int n = static_cast<int>(dest_.drives.size());
+	if (n == 0 || dest_loading_)
+		return;
+	if (pad.nav == Direction::down && pick_focus_ + 1 < n) {
+		pick_focus_++;
+		f.feedback.play(Cue::focus);
+	} else if (pad.nav == Direction::up && pick_focus_ > 0) {
+		pick_focus_--;
+		f.feedback.play(Cue::focus);
+	}
+	if (pick_focus_ < pick_top_)
+		pick_top_ = pick_focus_;
+	if (pick_focus_ >= pick_top_ + kDriveRows)
+		pick_top_ = pick_focus_ - kDriveRows + 1;
+	if (pad.is_pressed(Action::confirm)) {
+		if (const inst::Item *it = find(pick_key_)) {
+			flow_.add(*it, dest_.drives[static_cast<size_t>(pick_focus_)].path);
+			f.feedback.play(Cue::select);
+		}
+		pick_open_ = false;
+	}
+}
+
+void InstallSection::input_prompt(const SectionFrame &f) {
+	const hui::InputFrame &pad = f.pad;
+	using hui::Action;
+	using hui::Direction;
+	if (pad.nav == Direction::left && prompt_focus_ > 0) {
+		prompt_focus_ = 0;
+		f.feedback.play(Cue::focus);
+	} else if (pad.nav == Direction::right && prompt_focus_ < 1) {
+		prompt_focus_ = 1;
+		f.feedback.play(Cue::focus);
+	}
+	if (pad.is_pressed(Action::confirm)) {
+		flow_.answer(prompt_focus_ == 0);
+		f.feedback.play(prompt_focus_ == 0 ? Cue::select : Cue::back);
+	}
+}
+
+// ---------- drawing ----------
+
+float InstallSection::draw_chip(DrawList &list, float x, float cy, const std::string &text, Color fg) const {
+	const hui::ui::FontRef &font = context_.fonts.semibold;
+	const float w = font.measure(text, 24.0f) + 30.0f;
+	list.rounded_rect({x, cy - 18.0f, w, 36.0f}, 18.0f, fg.with_alpha(0.16f));
+	hui::ui::text(list, font, text, x + w / 2.0f, baseline(cy, 24.0f), 24.0f, fg, Align::center);
+	return w;
+}
+
+// The item's icon0 in `box`, or its glyph while there is none
+Rect InstallSection::draw_picture(DrawList &list, const inst::Item &item, const Rect &box, float radius, float dim, float alpha) const {
+	const Tokens &k = tokens();
+	list.rounded_rect(box, radius, mix(k.raised, k.page, dim).with_alpha(alpha));
+	Picture p;
+	if (item.has_icon)
+		p = context_.images.icon(item.path, item.icon_revision);
+	if (p.texture != 0) {
+		list.image(p.texture, box, hui::gfx::kFullUv, dimmed(Color{1.0f, 1.0f, 1.0f, alpha}, dim), radius);
+	} else {
+		draw_source_glyph(list, item.source, box.cx(), box.cy(), box.w * 0.46f, dimmed(k.muted, dim).with_alpha(alpha));
+	}
+	return box;
+}
+
+void InstallSection::draw_header(const SectionDraw &d) const {
+	const Tokens &k = tokens();
+	const inst::Installs &in = context_.installs.value();
+	std::string status;
+	Color color = k.muted;
+	if (!connected_)
+		status = "The service is not connected";
+	else if (!in.known)
+		status = d.snapshot.installs.error.empty() ? "Looking for things to install..." : "Could not load what can be installed";
+	else {
+		status = inst::status_line(counts_);
+		if (counts_.failed > 0 && counts_.ready == 0 && counts_.busy == 0)
+			color = k.danger;
+	}
+	hui::ui::text(d.list, context_.fonts.regular, fitted(context_.fonts.regular, status, 28.0f, kArea.w - 360.0f), kArea.x, kArea.y + 36.0f, 28.0f, color);
+	if (in.smp.available) {
+		const std::string label = in.smp.version.empty() ? std::string("ShadowMountPlus") : "ShadowMountPlus " + in.smp.version;
+		const float w = context_.fonts.regular.measure(label, 24.0f) + 30.0f;
+		d.list.rounded_rect({kArea.x + kArea.w - w, kArea.y + 12.0f, w, 36.0f}, 18.0f, k.raised.with_alpha(0.8f));
+		hui::ui::text(d.list, context_.fonts.regular, label, kArea.x + kArea.w - w / 2.0f, kArea.y + 12.0f + 18.0f + 24.0f * 0.36f, 24.0f, k.muted, Align::center);
+	}
+}
+
+void InstallSection::draw_banner(const SectionDraw &d) const {
+	if (!banner_.show)
+		return;
+	const Tokens &k = tokens();
+	const Rect r = banner_rect();
+	Painter paint(d.list, context_.fonts, context_.theme);
+	paint.panel(r);
+	const Color tone = banner_.problem ? k.accent : k.muted;
+	draw_warning_icon(d.list, r.x + 44.0f, r.y + 54.0f, 40.0f, tone);
+	hui::ui::text(d.list, context_.fonts.semibold, fitted(context_.fonts.semibold, banner_.title, 28.0f, r.w - 104.0f), r.x + 84.0f, r.y + 22.0f + 28.0f, 28.0f, k.text);
+	const std::vector<std::string> body = lines_of(context_.fonts.regular, banner_.body, 24.0f, r.w - 104.0f, 2);
+	for (size_t i = 0; i < body.size(); i++)
+		hui::ui::text(d.list, context_.fonts.regular, body[i], r.x + 84.0f, r.y + 22.0f + 34.0f + 28.0f + static_cast<float>(i) * 32.0f, 24.0f, k.muted);
+}
+
+void InstallSection::draw_strip(const SectionDraw &d) const {
+	if (!strip_shown())
+		return;
+	const Tokens &k = tokens();
+	const Rect c = strip_rect();
+	const float focus = strip_depth_.focused() == 0 ? std::clamp((strip_depth_.scale(0) - kNeighbourScale) / (kFocusScale - kNeighbourScale), 0.0f, 1.0f) : 0.0f;
+	DepthScope scope(d.list, c, strip_depth_, 0);
+	Painter paint(d.list, context_.fonts, context_.theme);
+	paint.panel(c);
+	paint.focus_ring(c, context_.theme.radius_card, focus);
+	const float x = c.x + 28.0f, w = c.w - 56.0f;
+	const int pct = strip_fraction_ < 0.0 ? -1 : static_cast<int>(std::min(100.0, strip_fraction_ * 100.0));
+	const std::string right = pct >= 0 ? std::to_string(pct) + "%" : std::string();
+	const float right_w = right.empty() ? 0.0f : context_.fonts.display.measure(right, 40.0f) + 12.0f;
+	hui::ui::text(d.list, context_.fonts.semibold, fitted(context_.fonts.semibold, strip_title_, 30.0f, w - right_w - 20.0f), x, c.y + 42.0f, 30.0f, scope.tint(k.text));
+	if (!right.empty())
+		hui::ui::text(d.list, context_.fonts.display, right, x + w, c.y + 44.0f, 40.0f, scope.tint(k.accent), Align::right);
+	FilamentSpec spec;
+	spec.look = strip_fraction_ < 0.0 ? dl::Look::Indeterminate : dl::Look::Active;
+	spec.fraction = strip_fx_.shown;
+	spec.phase = strip_fx_.phase;
+	spec.rate = strip_fraction_ < 0.0 ? 0.0f : dl::rate_class(25 * 1024 * 1024);
+	spec.time = d.time;
+	spec.reduced = context_.reduced_motion;
+	spec.dim = scope.dim();
+	draw_filament_bar(d.list, x, c.y + 70.0f, w, spec);
+	const std::string more = strip_more_.empty() ? std::string("Nothing else is waiting.") : strip_more_;
+	hui::ui::text(d.list, context_.fonts.regular, fitted(context_.fonts.regular, more, 24.0f, w - 220.0f), x, c.y + 108.0f, 24.0f, scope.tint(k.muted));
+	hui::ui::text(d.list, context_.fonts.semibold, counts_.busy > 1 ? "Cancel all" : "Cancel install", x + w, c.y + 108.0f, 24.0f, scope.tint(focus > 0.5f ? k.accent : k.muted), Align::right);
+}
+
+void InstallSection::draw_card(const SectionDraw &d, size_t index, const Rect &c) const {
+	const Tokens &k = tokens();
+	const inst::Item &it = rows_[index];
+	const int i = static_cast<int>(index);
+	const float focus = depth_.focused() == i ? std::clamp((depth_.scale(i) - kNeighbourScale) / (kFocusScale - kNeighbourScale), 0.0f, 1.0f) : 0.0f;
+	DepthScope scope(d.list, c, depth_, i);
+	Painter paint(d.list, context_.fonts, context_.theme);
+	paint.panel(c);
+	if (scope.dim() > 0.0f)
+		d.list.rounded_rect(c, context_.theme.radius_card, Color{0.0f, 0.0f, 0.0f, scope.dim()});
+	paint.focus_ring(c, context_.theme.radius_card, focus);
+
+	const inst::Installs &in = context_.installs.value();
+	const double fraction = inst::fraction_of(in, it);
+	const inst::Words words = inst::words_of(it, fraction);
+	const bool finished = it.removed() || it.state == inst::State::Installed;
+	draw_picture(d.list, it, {c.x + 16.0f, c.y + (c.h - kIcon) / 2.0f, kIcon, kIcon}, 22.0f, scope.dim(), finished ? 0.62f : 1.0f);
+
+	const hui::ui::FontRef &semibold = context_.fonts.semibold;
+	const hui::ui::FontRef &regular = context_.fonts.regular;
+	const float tx = c.x + 16.0f + kIcon + 22.0f, tw = c.x + c.w - 24.0f - tx;
+	const std::string title = inst::title_of(it);
+	const float ty = c.y + 48.0f;
+	const float full = semibold.measure(title, 28.0f);
+	if (full > tw && focus > 0.9f && !context_.reduced_motion && focus_age_ > 0.8f) {
+		const float over = full - tw, speed = 90.0f;
+		const float cycle = over / speed + 1.6f;
+		const float t = std::fmod(focus_age_ - 0.8f, cycle + 0.8f);
+		const float offset = std::min(t * speed, over);
+		d.list.push_clip({tx, c.y + 14.0f, tw, 44.0f});
+		hui::ui::text(d.list, semibold, title, tx - offset, ty, 28.0f, scope.tint(k.text));
+		d.list.pop_clip();
+	} else {
+		hui::ui::text(d.list, semibold, fitted(semibold, title, 28.0f, tw), tx, ty, 28.0f, scope.tint(k.text));
+	}
+	hui::ui::text(d.list, regular, fitted(regular, inst::meta_line(it), 24.0f, tw), tx, c.y + 88.0f, 24.0f, scope.tint(k.muted));
+
+	// row three: the state. A running install shows its filament; an installed one says so in words; the rest a chip and
+	// the service's sentence beside it
+	const float cy = c.y + 130.0f;
+	const Color tone = tone_color(words.tone);
+	if (it.busy()) {
+		const float chip_w = draw_chip(d.list, tx, cy, words.chip, scope.tint(tone));
+		const auto found = fx_.find(it.path);
+		CardFx fx;
+		if (found != fx_.end())
+			fx = found->second;
+		FilamentSpec spec;
+		spec.look = it.state == inst::State::Installing ? (fraction < 0.0 ? dl::Look::Indeterminate : dl::Look::Active) : dl::Look::Waiting;
+		spec.fraction = fx.shown;
+		spec.phase = fx.phase;
+		spec.rate = it.state == inst::State::Installing && fraction >= 0.0 ? dl::rate_class(25 * 1024 * 1024) : 0.0f;
+		spec.time = d.time;
+		spec.reduced = context_.reduced_motion;
+		spec.dim = scope.dim();
+		draw_filament_bar(d.list, tx + chip_w + 18.0f, cy, tw - chip_w - 18.0f, spec);
+	} else if (finished) {
+		const std::string line = it.cleanup == inst::Cleanup::Kept ? std::string("Installed, files kept") : words.detail;
+		hui::ui::text(d.list, regular, fitted(regular, line, 24.0f, tw), tx, baseline(cy, 24.0f), 24.0f, scope.tint(k.success));
+	} else {
+		const float chip_w = draw_chip(d.list, tx, cy, words.chip, scope.tint(tone));
+		const bool says_more = words.chip != "Ready" && !words.detail.empty();
+		if (says_more) {
+			// an installed-already item says which version; a failure its own sentence; a missing base what to do
+			const std::string detail = it.state == inst::State::Failed || it.base_missing || !it.can_install ? words.detail : std::string();
+			// a sentence cut to a few letters says nothing: the details panel has it whole
+			if (!detail.empty() && tw - chip_w - 14.0f >= 300.0f)
+				hui::ui::text(d.list, regular, fitted(regular, detail, 24.0f, tw - chip_w - 14.0f), tx + chip_w + 14.0f, baseline(cy, 24.0f), 24.0f,
+				              scope.tint(it.state == inst::State::Failed ? k.danger : k.muted));
+		}
+	}
+}
+
+void InstallSection::draw_grid(const SectionDraw &d) const {
+	const float top = grid_top();
+	const float bottom = kArea.y + kArea.h;
+	const float scroll = scroll_.offset();
+	const float x0 = kArea.x - 24.0f, w = kArea.w + 48.0f;
+	const int focused = depth_.focused();
+	const int n = static_cast<int>(rows_.size());
+
+	auto cards = [&](float y0, float y1, float alpha) {
+		d.list.push_clip({x0, y0, w, y1 - y0});
+		if (alpha < 1.0f)
+			d.list.push_opacity(alpha);
+		for (int pass = 0; pass < 2; pass++) {
+			for (int i = 0; i < n; i++) {
+				if ((i == focused) != (pass == 1))
+					continue;
+				const Rect c = cell_rect(i);
+				if (c.y + c.h < y0 - 24.0f || c.y > y1 + 24.0f)
+					continue;
+				draw_card(d, static_cast<size_t>(i), c);
+			}
+		}
+		if (alpha < 1.0f)
+			d.list.pop_opacity();
+		d.list.pop_clip();
+	};
+
+	// a row cut by the edge of the area dissolves over kFadeH, in thin bands each a little more transparent
+	const int rows = (n + 1) / 2;
+	const float content_bottom = top + static_cast<float>(rows) * (kCardH + kGapY) - kGapY - scroll;
+	const bool fade_top = scroll > 0.5f;
+	const bool fade_bottom = content_bottom > bottom + 0.5f;
+	const float solid_top = fade_top ? top + kFadeH : top - 12.0f;
+	const float solid_bottom = fade_bottom ? bottom - kFadeH : bottom + 6.0f;
+	cards(solid_top, solid_bottom, 1.0f);
+	constexpr int kBands = 10;
+	constexpr float kBand = kFadeH / static_cast<float>(kBands);
+	for (int i = 0; i < kBands; i++) {
+		const float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(kBands);
+		const float alpha = 1.0f - t * t * (3.0f - 2.0f * t);
+		if (fade_top)
+			cards(top + kFadeH - static_cast<float>(i + 1) * kBand, top + kFadeH - static_cast<float>(i) * kBand, alpha);
+		if (fade_bottom)
+			cards(bottom - kFadeH + static_cast<float>(i) * kBand, bottom - kFadeH + static_cast<float>(i + 1) * kBand, alpha);
+	}
+}
+
+void InstallSection::draw_empty(const SectionDraw &d) const {
+	const Tokens &k = tokens();
+	const inst::Installs &in = context_.installs.value();
+	std::string head, body;
+	if (!connected_) {
+		head = "The service is not connected";
+		body = "Installs appear here when the Debrid Manager service is running.";
+	} else if (!in.known) {
+		head = d.snapshot.installs.error.empty() ? "Looking for things to install..." : "Could not load what can be installed";
+		body = d.snapshot.installs.error.empty() ? "One moment." : d.snapshot.installs.error;
+	} else {
+		head = "Nothing to install yet";
+		body = "Finished downloads that can be installed on this console are listed here. Press \xE2\x96\xB3 to look again.";
+	}
+	const Rect card{kArea.x + (kArea.w - 820.0f) / 2.0f, grid_top() + 70.0f, 820.0f, 300.0f};
+	Painter paint(d.list, context_.fonts, context_.theme);
+	paint.panel(card);
+	d.list.circle(card.cx(), card.y + 84.0f, 48.0f, k.accent.with_alpha(0.12f));
+	d.list.ring(card.cx(), card.y + 84.0f, 48.0f, 2.0f, k.accent.with_alpha(0.45f));
+	draw_section_icon(d.list, context_.fonts, SectionId::Install, card.cx(), card.y + 84.0f, 48.0f, k.accent);
+	hui::ui::text(d.list, context_.fonts.display, head, card.cx(), card.y + 190.0f, 40.0f, k.text, Align::center);
+	hui::ui::paragraph(d.list, context_.fonts.regular, body, card.cx(), card.y + 236.0f, 26.0f, card.w - 120.0f, 36.0f, k.muted, 2, Align::center);
+}
+
+void InstallSection::draw_details(const SectionDraw &d) const {
+	const inst::Item *item = find(details_key_);
+	if (!item)
+		return;
+	const Tokens &k = tokens();
+	const float a = smooth01(details_amount_);
+	DrawList &list = d.overlay;
+	const Rect screen{0.0f, 0.0f, kScreenW, kScreenH};
+
+	// the background: the app's landscape, and over it the game's art when it has one; then a veil so it is only a mood
+	list.rounded_rect(screen, 0.0f, k.page.with_alpha(a));
+	if (context_.backdrop_texture != 0)
+		list.image(context_.backdrop_texture, screen, cover_uv(context_.backdrop_aspect, kScreenW / kScreenH), Color{1.0f, 1.0f, 1.0f, a});
+	if (item->source == inst::Source::Folder) {
+		const Picture art = context_.images.art(item->path);
+		if (art.texture != 0)
+			list.image(art.texture, screen, cover_uv(art.height > 0 ? static_cast<float>(art.width) / static_cast<float>(art.height) : 1.78f, kScreenW / kScreenH),
+			           Color{1.0f, 1.0f, 1.0f, a * smooth01(art_shown_)});
+	}
+	list.rounded_rect(screen, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.52f * a});
+
+	const Rect P = panel_rect();
+	list.push_opacity(a);
+	list.push_transform(1.0f, 0.0f, 0.0f, (1.0f - a) * (kPanelW + 80.0f), 0.0f);
+	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
+	util::glass_panel(list, paint, context_.glass_theme, P, 0.94f);
+
+	const hui::ui::FontRef &semibold = context_.fonts.semibold;
+	const hui::ui::FontRef &regular = context_.fonts.regular;
+	const float x = P.x + 32.0f, w = P.w - 64.0f;
+	const inst::Installs &in = context_.installs.value();
+	const inst::Words words = inst::words_of(*item, inst::fraction_of(in, *item));
+	const Color tone = tone_color(words.tone);
+
+	// the picture, the title and what it is
+	draw_picture(list, *item, {x, P.y + 32.0f, 148.0f, 148.0f}, 26.0f, 0.0f, 1.0f);
+	const float tx = x + 148.0f + 24.0f, tw = w - 148.0f - 24.0f;
+	float y = P.y + 32.0f + 34.0f;
+	for (const std::string &line : lines_of(semibold, inst::title_of(*item), 32.0f, tw, 3)) {
+		hui::ui::text(list, semibold, line, tx, y, 32.0f, k.text);
+		y += 40.0f;
+	}
+	{
+		// what it is, then its version and size, each on its own line: they do not fit one beside the picture
+		std::string second = item->version;
+		if (item->size > 0)
+			second += (second.empty() ? "" : kDot) + format_bytes(item->size);
+		float my = std::max(y - 4.0f, P.y + 32.0f + 148.0f - 8.0f - (second.empty() ? 0.0f : 32.0f));
+		hui::ui::text(list, regular, fitted(regular, inst::kind_label(*item), 24.0f, tw), tx, my, 24.0f, k.muted);
+		if (!second.empty())
+			hui::ui::text(list, regular, fitted(regular, second, 24.0f, tw), tx, my + 32.0f, 24.0f, k.muted);
+	}
+
+	// how it stands
+	y = P.y + 32.0f + 148.0f + 54.0f;
+	draw_chip(list, x, y - 8.0f, words.chip, tone);
+	y += 38.0f;
+	for (const std::string &line : lines_of(semibold, words.detail, 28.0f, w, 3)) {
+		hui::ui::text(list, semibold, line, x, y + 20.0f, 28.0f, tone);
+		y += 36.0f;
+	}
+	y += 8.0f;
+	if (!words.hint.empty())
+		for (const std::string &line : lines_of(regular, words.hint, 24.0f, w, 3)) {
+			hui::ui::text(list, regular, line, x, y + 16.0f, 24.0f, k.muted);
+			y += 32.0f;
+		}
+
+	// the facts
+	y += 14.0f;
+	const auto fact = [&](const char *name, const std::string &value) {
+		if (value.empty())
+			return;
+		hui::ui::text(list, regular, name, x, y + 24.0f, 24.0f, k.muted);
+		hui::ui::text(list, semibold, fitted(semibold, value, 26.0f, w - 200.0f), x + 200.0f, y + 25.0f, 26.0f, k.text);
+		y += 42.0f;
+	};
+	fact("Title ID", item->title_id);
+	fact("Version", item->version);
+	fact("Size", item->size > 0 ? format_bytes(item->size) : std::string());
+	if (item->folder_or_image())
+		fact("Last drive", in.settings.install_destination.empty() ? std::string() : drive_name(in.settings.install_destination));
+	else
+		fact("Installed by", item->via == "shsrv" ? "The console's installer" : "ShadowMountPlus");
+	if (item->job_id > 0)
+		fact("Download", "No. " + std::to_string(item->job_id));
+
+	// the one button, and why there is none when there is none
+	const inst::Action action = inst::action_for(*item);
+	const Rect b = action_button();
+	if (action.kind == inst::ActionKind::None || !action.enabled) {
+		const std::vector<std::string> why = lines_of(regular, action.reason, 24.0f, w, 3);
+		float wy = b.y + b.h - 32.0f * static_cast<float>(why.size()) - 8.0f;
+		for (const std::string &line : why) {
+			hui::ui::text(list, regular, line, x, wy + 18.0f, 24.0f, k.muted);
+			wy += 32.0f;
+		}
+	}
+	if (action.kind != inst::ActionKind::None)
+		paint.button(b, action.label, action.kind == inst::ActionKind::Cancel ? ButtonKind::secondary : ButtonKind::primary, Look{d.focused ? 1.0f : 0.0f, 0.0f, !action.enabled});
+	list.pop_transform();
+	list.pop_opacity();
+}
+
+void InstallSection::draw_picker(const SectionDraw &d) const {
+	const inst::Item *item = find(pick_key_);
+	if (!item)
+		return;
+	const Tokens &k = tokens();
+	const float a = smooth01(pick_amount_);
+	DrawList &list = d.overlay;
+	util::veil(list, a);
+	const int rows = std::max(1, std::min<int>(kDriveRows, static_cast<int>(dest_.drives.size())));
+	const Rect r = pick_panel(rows);
+	const float x = r.x + 40.0f, w = r.w - 80.0f;
+	list.push_opacity(a);
+	list.push_transform(1.0f, r.cx(), r.cy(), 0.0f, (1.0f - a) * 24.0f);
+	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
+	util::glass_panel(list, paint, context_.glass_theme, r, 0.94f);
+	hui::ui::text(list, context_.fonts.display, item->kind == inst::Kind::Unknown || item->source == inst::Source::Image ? "Add to your library" : "Add to your library", x, r.y + 68.0f, 36.0f, k.text);
+	hui::ui::text(list, context_.fonts.semibold, fitted(context_.fonts.semibold, inst::title_of(*item), 28.0f, w), x, r.y + 112.0f, 28.0f, k.text);
+	const std::string need = item->size > 0 ? "Needs about " + format_bytes(inst::room_needed(item->size)) + " free: its size, 5% more and 1 GB to spare." : std::string("Choose where it goes.");
+	hui::ui::text(list, context_.fonts.regular, fitted(context_.fonts.regular, need, 24.0f, w), x, r.y + 150.0f, 24.0f, k.muted);
+
+	if (dest_loading_ || !dest_error_.empty() || dest_.drives.empty()) {
+		hui::ui::text(list, context_.fonts.regular, dest_loading_ ? "Looking for drives..." : (dest_error_.empty() ? "No drive is available." : dest_error_), x, r.y + 214.0f, 26.0f,
+		              dest_loading_ ? k.muted : k.danger);
+	} else {
+		const int total = static_cast<int>(dest_.drives.size());
+		// the focus pill under the rows
+		const Rect p = pick_pill_.value();
+		list.shadow({p.x, p.y + 4.0f, p.w, p.h}, 16.0f, 16.0f, k.accent.with_alpha(0.25f));
+		list.rounded_rect(p, 16.0f, k.accent);
+		for (int v = 0; v < rows; v++) {
+			const int i = pick_top_ + v;
+			if (i >= total)
+				break;
+			const inst::Drive &drive = dest_.drives[static_cast<size_t>(i)];
+			const Rect row = pick_row(v, rows);
+			const float under = smooth01(1.0f - std::fabs(p.cy() - row.cy()) / 60.0f);
+			const bool room = item->size <= 0 || inst::fits(drive, item->size);
+			const Color ink = mix(k.text, k.accent_text, under);
+			const Color sub = mix(k.muted, k.accent_text.with_alpha(0.8f), under);
+			hui::ui::text(list, context_.fonts.semibold, fitted(context_.fonts.semibold, drive.label, 28.0f, 400.0f), row.x + 24.0f, row.y + 33.0f, 28.0f, ink);
+			std::string free = format_bytes(drive.free) + " free of " + format_bytes(drive.total);
+			hui::ui::text(list, context_.fonts.regular, fitted(context_.fonts.regular, free, 24.0f, 420.0f), row.x + 24.0f, row.y + 62.0f, 24.0f, sub);
+			float rx = row.x + row.w - 22.0f;
+			if (!room) {
+				const std::string t = "Not enough room";
+				const float cw = context_.fonts.semibold.measure(t, 24.0f) + 30.0f;
+				draw_chip(list, rx - cw, row.cy(), t, mix(k.danger, k.accent_text, under));
+				rx -= cw + 10.0f;
+			} else if (drive.path == dest_.selected) {
+				const std::string t = "Last used";
+				const float cw = context_.fonts.semibold.measure(t, 24.0f) + 30.0f;
+				draw_chip(list, rx - cw, row.cy(), t, mix(k.accent, k.accent_text, under));
+				rx -= cw + 10.0f;
+			}
+		}
+		if (total > rows) {
+			const std::string more = std::to_string(pick_top_ + 1) + " to " + std::to_string(std::min(total, pick_top_ + rows)) + " of " + std::to_string(total) + " drives";
+			hui::ui::text(list, context_.fonts.regular, more, r.x + r.w - 40.0f, r.y + r.h - 22.0f, 24.0f, k.muted, Align::right);
+		}
+	}
+	list.pop_transform();
+	list.pop_opacity();
+}
+
+void InstallSection::draw_prompt(const SectionDraw &d) const {
+	const Tokens &k = tokens();
+	const float a = smooth01(prompt_amount_);
+	const inst::Prompt &p = flow_.prompt();
+	DrawList &list = d.overlay;
+	util::veil(list, a);
+	const float w = 900.0f, inner = w - 80.0f;
+	const inst::Item *item = find(details_key_.empty() ? focus_key_ : details_key_);
+	const std::vector<std::string> head_lines = lines_of(context_.fonts.display, p.heading, 36.0f, inner, 2);
+	const std::vector<std::string> body_lines = context_.fonts.regular.font->wrap(p.body, 26.0f, inner);
+	const float h = 70.0f + 44.0f * static_cast<float>(head_lines.size()) + 12.0f + 36.0f * static_cast<float>(body_lines.size()) + 26.0f + 64.0f + 40.0f;
+	const Rect r{(kScreenW - w) / 2.0f, (kScreenH - h) / 2.0f - 20.0f, w, h};
+	list.push_opacity(a);
+	list.push_transform(1.0f, r.cx(), r.cy(), 0.0f, (1.0f - a) * 24.0f);
+	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
+	util::glass_panel(list, paint, context_.glass_theme, r, 0.94f);
+	const float x = r.x + 40.0f;
+	float y = r.y + 70.0f;
+	for (const std::string &line : head_lines) {
+		hui::ui::text(list, context_.fonts.display, line, x, y, 36.0f, k.text);
+		y += 44.0f;
+	}
+	y += 2.0f;
+	if (item) {
+		hui::ui::text(list, context_.fonts.semibold, fitted(context_.fonts.semibold, inst::title_of(*item), 28.0f, inner), x, y, 28.0f, k.text);
+		y += 10.0f;
+	}
+	for (const std::string &line : body_lines) {
+		y += 36.0f;
+		hui::ui::text(list, context_.fonts.regular, line, x, y, 26.0f, k.muted);
+	}
+	const float by = r.y + r.h - 40.0f - 64.0f;
+	const float yw = std::max(220.0f, context_.fonts.semibold.measure(p.yes, 26.0f) + 64.0f);
+	const float nw = std::max(220.0f, context_.fonts.semibold.measure(p.no, 26.0f) + 64.0f);
+	paint.button({x, by, yw, 64.0f}, p.yes, ButtonKind::primary, Look{prompt_focus_ == 0 ? 1.0f : 0.0f, 0.0f, false});
+	paint.button({x + yw + 20.0f, by, nw, 64.0f}, p.no, ButtonKind::secondary, Look{prompt_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
+	list.pop_transform();
+	list.pop_opacity();
+}
+
+void InstallSection::draw(const SectionDraw &d) const {
+	const float under = std::max(pick_amount_, prompt_amount_);
+	d.list.push_opacity(1.0f - util::kUnderFade * smooth01(under));
+	draw_header(d);
+	draw_banner(d);
+	draw_strip(d);
+	if (!rows_.empty())
+		draw_grid(d);
+	else
+		draw_empty(d);
+	d.list.pop_opacity();
+	if (details_amount_ > 0.005f)
+		draw_details(d);
+	if (pick_amount_ > 0.005f)
+		draw_picker(d);
+	if (prompt_amount_ > 0.005f)
+		draw_prompt(d);
+}
+
+std::unique_ptr<Section> make_install_section(SectionContext &context) { return std::make_unique<InstallSection>(context); }
+
+} // namespace dm::ui

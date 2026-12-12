@@ -292,6 +292,8 @@ private:
 				return &it;
 		return nullptr;
 	}
+	// something in this finished job can be installed on the console now (the Install action then shows)
+	bool installable(const dl::Item &item) const { return !item.install && item.phase == dl::Phase::Done && context_.installs.job_installable(item.id); }
 	const dl::Item *focused_item() const { return cell_ >= 0 && static_cast<size_t>(cell_) < rows_.size() ? &rows_[static_cast<size_t>(cell_)] : nullptr; }
 
 	void run(const dl::Action &action, const dl::Item &item, hui::ui::Feedback &fb);
@@ -442,7 +444,7 @@ void DownloadsSection::send(Request request) {
 }
 
 void DownloadsSection::open_menu(const dl::Item &item, hui::ui::Feedback &fb) {
-	menu_actions_ = dl::actions_for(item, kFolderPicker);
+	menu_actions_ = dl::actions_for(item, kFolderPicker, installable(item));
 	if (menu_actions_.empty())
 		return;
 	menu_open_ = true;
@@ -470,6 +472,10 @@ void DownloadsSection::open_password(const dl::Item &item) {
 
 void DownloadsSection::run(const dl::Action &action, const dl::Item &item, hui::ui::Feedback &fb) {
 	switch (action.kind) {
+	case dl::ActionKind::Install:
+		context_.navigation.open_install(item.id);
+		fb.play(Cue::select);
+		return;
 	case dl::ActionKind::Password:
 		open_password(item);
 		fb.play(Cue::modal_open);
@@ -731,11 +737,12 @@ void DownloadsSection::build_hints() {
 		return;
 	}
 	if (const dl::Item *it = focused_item()) {
-		const std::vector<dl::Action> actions = dl::actions_for(*it, kFolderPicker);
+		const std::vector<dl::Action> actions = dl::actions_for(*it, kFolderPicker, installable(*it));
 		if (const dl::Action *primary = dl::primary_action(actions)) {
 			// a stable string for each label: Hint holds a pointer
 			const char *label = "Select";
 			switch (primary->kind) {
+			case dl::ActionKind::Install: label = "Install"; break;
 			case dl::ActionKind::Password: label = "Enter password"; break;
 			case dl::ActionKind::Resume: label = it->failed ? "Retry" : "Resume"; break;
 			case dl::ActionKind::Pause: label = "Pause"; break;
@@ -825,7 +832,7 @@ void DownloadsSection::input_list(const SectionFrame &f) {
 	}
 	if (const dl::Item *it = focused_item()) {
 		if (pad.is_pressed(Action::confirm)) {
-			const std::vector<dl::Action> actions = dl::actions_for(*it, kFolderPicker);
+			const std::vector<dl::Action> actions = dl::actions_for(*it, kFolderPicker, installable(*it));
 			if (const dl::Action *primary = dl::primary_action(actions))
 				run(*primary, *it, f.feedback);
 		} else if (pad.is_pressed(Action::west)) {
@@ -1219,7 +1226,7 @@ void DownloadsSection::draw_panel(const SectionDraw &d) const {
 		lines(about.hint, k.muted);
 		note_shown = true;
 		// the main button, as the card's cross button does it
-		const std::vector<dl::Action> actions = dl::actions_for(*item, kFolderPicker);
+		const std::vector<dl::Action> actions = dl::actions_for(*item, kFolderPicker, installable(*item));
 		if (const dl::Action *primary = dl::primary_action(actions)) {
 			const float pw = 18.0f + hui::ui::button_width(Button::cross, 34.0f) + 12.0f + semibold.measure(primary->label, 24.0f) + 26.0f;
 			draw_pill(d, Rect{x, std::min(y - 10.0f, P.y + 480.0f), std::min(pw, w), 52.0f}, Button::cross, primary->label, 1.0f);

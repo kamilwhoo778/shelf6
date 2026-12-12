@@ -9,6 +9,8 @@
 #include "app/concept.hpp"
 #include "../core/downloads_monitor.hpp"
 #include "../core/focus_depth.hpp"
+#include "../core/image_cache.hpp"
+#include "../core/installs.hpp"
 #include "../core/mark_geometry.hpp"
 #include "../core/pngdecode.hpp"
 #include "../core/preferences.hpp"
@@ -38,6 +40,8 @@ struct Resources {
 	// the file its preferences are kept in (empty: none, as in the Mac preview)
 	std::string app_root;
 	std::string prefs_path;
+	// debrid-manager: Task 10b. Uploads and frees the Install section's pictures (the program's renderer); null: no pictures
+	TextureHost *textures = nullptr;
 };
 
 class App final : public hui::app::Concept {
@@ -93,6 +97,7 @@ private:
 	void close_menu(hui::ui::Feedback &fb);
 	void switch_section(int index, bool keep_zone, hui::ui::Feedback &fb);
 	void update_effects(float dt);
+	bool installs_wanted() const;   // debrid-manager: Task 10b: something on screen shows installs
 	hui::gfx::Rect light_target() const;
 
 	// drawing
@@ -120,6 +125,9 @@ private:
 	Preferences prefs_;
 	PreferencesKeeper keeper_;
 	ServiceTitleUpdater title_updater_{results_, kAppVersion};   // debrid-manager: Task 9. The title's own update, through the service
+	inst::InstallsMonitor installs_;        // debrid-manager: Task 10b, what the service lists as installable (parsed once per answer)
+	ImageCache images_{results_, res_.textures};   // the Install section's pictures
+	inst::ReadyWatcher ready_;        // "Ready to install", once per finished download
 	SectionContext section_context_;
 	std::vector<std::unique_ptr<Section>> sections_;
 	ToastQueue toasts_;

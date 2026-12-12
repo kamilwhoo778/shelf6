@@ -68,6 +68,8 @@ enum class Id {
 	DlAutoRemove,
 	DlUnpack,
 	DlDeleteArchives,
+	DlAutoInstall,
+	DlDeleteAfterInstall,
 	DlConnections,
 	DlParallel,
 	DlDateOrder,
@@ -431,6 +433,10 @@ void SettingsSection::build_rows(const Snapshot &snapshot) {
 		       "30 seconds after downloading and unpacking succeed. Saved files stay on disk. Existing completions stay.", s.auto_remove);
 		toggle(Id::DlUnpack, "Unpack ZIP and RAR archives", "Incomplete sets and password requests remain in Downloads.", s.unpack);
 		toggle(Id::DlDeleteArchives, "Delete archives after successful unpacking", "Only removes archives after their contents have been extracted.", s.delete_archives);
+		add_header("Installing");
+		toggle(Id::DlAutoInstall, "Install automatically after download", "Packages, game folders and images that finish downloading go straight to the installer, even with this title closed.", s.auto_install);
+		toggle(Id::DlDeleteAfterInstall, "Delete after successful installation",
+		       "The downloaded files are removed only once the installation is confirmed. A failed or unconfirmed one keeps them.", s.delete_after_install);
 		add_header("Performance");
 		{
 			const std::vector<int> &conn = connection_options();
@@ -667,6 +673,14 @@ void SettingsSection::activate(const Row &row, hui::ui::Feedback &fb) {
 		break;
 	case Id::DlDeleteArchives:
 		store_.set_delete_archives(!store_.value().delete_archives);
+		fb.play(Cue::toggle);
+		break;
+	case Id::DlAutoInstall:
+		store_.set_auto_install(!store_.value().auto_install);
+		fb.play(Cue::toggle);
+		break;
+	case Id::DlDeleteAfterInstall:
+		store_.set_delete_after_install(!store_.value().delete_after_install);
 		fb.play(Cue::toggle);
 		break;
 	case Id::DlConnections:

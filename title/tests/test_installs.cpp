@@ -65,7 +65,7 @@ TEST(parses_the_services_installs_answer) {
 	CHECK_EQ(in.smp.version, "1.7");
 	CHECK(in.settings.delete_after_install);
 	CHECK(!in.settings.auto_install);
-	CHECK_EQ(in.settings.install_destination, "/data/homebrew");
+	CHECK_EQ(in.settings.install_destination, "/mnt/usb0/homebrew");
 	// queue and current are null until the service has asked ShadowMountPlus
 	CHECK(!in.queue.known);
 	CHECK(!in.current.known);

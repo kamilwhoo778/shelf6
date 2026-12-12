@@ -226,6 +226,25 @@ TEST(each_state_offers_the_actions_the_web_page_does) {
 	}
 }
 
+TEST(a_finished_download_with_something_to_install_offers_install_first) {
+	const std::vector<dl::Item> items = dl::items_of(snapshot("jobs-full.json", "streams-mixed.json", 1000));
+	using V = std::vector<std::string>;
+	// done (24): Install comes first and is the one cross does; it only shows when the service lists something installable in it
+	const std::vector<dl::Action> done = dl::actions_for(*find(items, 24), false, true);
+	CHECK(labels(done) == (V{"Install", "Remove from list"}));
+	CHECK_EQ(dl::primary_action(done)->kind == dl::ActionKind::Install, true);
+	CHECK(labels(dl::actions_for(*find(items, 24), false, false)) == (V{"Remove from list"}));
+	// nothing else gains it: a download that is still going, a failed one, a Stream Install
+	CHECK(labels(dl::actions_for(*find(items, 26), false, true)) == (V{"Pause", "Cancel"}));
+	CHECK(labels(dl::actions_for(*find(items, 22), false, true)) == (V{"Retry", "Cancel", "Remove from list"}));
+	for (const dl::Item &it : items)
+		if (it.install)
+			CHECK(labels(dl::actions_for(it, false, true)).front() != std::string("Install"));
+	// it asks nothing of the service
+	const Request r = dl::request_for(*find(items, 24), dl::ActionKind::Install);
+	CHECK(r.path.empty());
+}
+
 TEST(the_card_has_one_main_action) {
 	const std::vector<dl::Item> items = dl::items_of(snapshot("jobs-full.json", "streams-mixed.json", 1000));
 	const auto main_of = [&](int id) {

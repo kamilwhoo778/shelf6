@@ -1,5 +1,5 @@
 // Debrid Manager - the rail's sections as they stand today: an empty state for each, behind the Section
-// interface (section.hpp). Tasks 6 to 10 swap the real screens in here, one entry at a time (Install is the one left).
+// interface (section.hpp). Tasks 6 to 10 swap the real screens in here, one entry at a time (none are left; they are all real now).
 #include "section.hpp"
 
 #include <algorithm>
@@ -7,6 +7,7 @@
 
 #include "icons.hpp"
 #include "downloads_section.hpp"
+#include "install_section.hpp"
 #include "library_section.hpp"
 #include "settings_section.hpp"
 #include "theme.hpp"
@@ -111,6 +112,8 @@ std::vector<std::unique_ptr<Section>> make_sections(SectionContext &context) {
 			sections.push_back(make_library_section(context, id, library));
 		else if (id == SectionId::Downloads)
 			sections.push_back(make_downloads_section(context));   // debrid-manager: Task 7
+		else if (id == SectionId::Install)
+			sections.push_back(make_install_section(context));     // debrid-manager: Task 10
 		else if (id == SectionId::Settings)
 			sections.push_back(make_settings_section(context));    // debrid-manager: Task 8
 		else

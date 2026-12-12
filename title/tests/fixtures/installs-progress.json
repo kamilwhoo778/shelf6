@@ -12,7 +12,7 @@
  "settings": {
   "auto_install": false,
   "delete_after_install": true,
-  "install_destination": "/data/homebrew"
+  "install_destination": "/mnt/usb0/homebrew"
  },
  "items": [
   {

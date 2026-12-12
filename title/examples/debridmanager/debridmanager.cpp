@@ -21,6 +21,22 @@ public:
 	hui::Settings choices;
 	hui::app::Telemetry telemetry;
 	std::unique_ptr<hui::app::Context> context;
+	// debrid-manager: Task 10b. The Install section's pictures are uploaded and freed through the kit's renderer. Declared before the
+	// app, which is destroyed first.
+	struct RendererTextures final : dm::TextureHost
+	{
+		ps5ui::Kit *kit = nullptr;
+		std::uint32_t create(int width, int height, const std::uint8_t *rgba) override
+		{
+			return kit ? kit->renderer.create_texture(width, height, rgba) : 0;
+		}
+		void destroy(std::uint32_t texture) override
+		{
+			if (kit) {
+				kit->renderer.destroy_texture(texture);
+			}
+		}
+	} textures;
 	std::unique_ptr<dm::ui::App> app;
 	dm::ui::Mark3D mark;
 	hui::app::Frame frame;
@@ -74,6 +90,8 @@ public:
 		context = std::make_unique<hui::app::Context>(hui::app::Context{ kit.fonts, kit.catalog, telemetry, choices });
 
 		dm::ui::Resources resources;
+		textures.kit = &kit;
+		resources.textures = &textures;
 		resources.backdrop_texture = loadBackdrop(resources.backdrop_width, resources.backdrop_height);
 		// debrid-manager: Task 8. The title's own folder (the notices and the release notes are read from it) and its preferences
 		// file: dm::kPreferencesPath, /data/debrid-manager-title/preferences.json, outside the install folder that a title update

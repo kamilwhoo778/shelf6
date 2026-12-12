@@ -18,6 +18,8 @@
 #pragma once
 
 #include "../core/downloads_monitor.hpp"
+#include "../core/image_cache.hpp"
+#include "../core/installs.hpp"
 #include "../core/preferences.hpp"
 #include "../core/results.hpp"
 #include "../core/shell_model.hpp"
@@ -56,6 +58,13 @@ struct Navigation {
 	bool celebrate = false;
 	// Settings > Display changed Reduce motion: the shell applies it and keeps it in the preferences
 	std::optional<bool> reduce_motion;
+	// debrid-manager: Task 10b. A finished download's Install button: the Install section opens on that download's items
+	bool install = false;
+	int install_job = 0;
+	void open_install(int job_id) {
+		install = true;
+		install_job = job_id;
+	}
 };
 
 // What a section may use. Lives as long as the app; hold references, not copies.
@@ -81,6 +90,13 @@ struct SectionContext {
 	TitleUpdater &title_update;
 	// The title's own folder ("/app0" on the console): the notices and the release notes are read from it
 	const std::string &app_root;
+	// debrid-manager: Task 10b. What the service lists as installable (parsed once per answer; polled only while the Install section or a
+	// finished download's Install button is on screen), and the pictures of the Install section (icon0, pic0, pic1)
+	const inst::InstallsMonitor &installs;
+	ImageCache &images;
+	// The shell's landscape (0: none) and its width / height: the details panel shows it behind its glass when a game has no art
+	std::uint32_t backdrop_texture;
+	float backdrop_aspect;
 };
 
 struct SectionFrame {
@@ -136,6 +152,8 @@ public:
 	virtual void open_accounts(SectionId provider) {}
 	// debrid-manager: Task 9. The title was updated since What's new was last shown: the release notes open (Settings only)
 	virtual void open_whats_new() {}
+	// debrid-manager: Task 10b. A finished download's Install button: open on the items of that download (Install section only)
+	virtual void open_install(int job_id) {}
 };
 
 // The six sections in rail order. Today each is a placeholder with an empty state; the real ones replace

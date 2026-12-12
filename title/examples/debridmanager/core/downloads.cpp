@@ -327,8 +327,10 @@ Action make(ActionKind kind, const char *label, bool danger = false) {
 }
 } // namespace
 
-std::vector<Action> actions_for(const Item &item, bool folder_picker) {
+std::vector<Action> actions_for(const Item &item, bool folder_picker, bool installable) {
 	std::vector<Action> out;
+	if (installable && !item.install && item.phase == Phase::Done)
+		out.push_back(make(ActionKind::Install, "Install"));
 	if (item.install) {
 		if (item.busy) {
 			Action a = make(ActionKind::Stop, "Stop", true);
@@ -370,7 +372,7 @@ std::vector<Action> actions_for(const Item &item, bool folder_picker) {
 			out.push_back(make(ActionKind::Remove, "Remove from list"));
 	}
 	// ✕ on the card: password first, then Resume or Retry, then Pause, then Remove, then Stop
-	for (ActionKind want : {ActionKind::Password, ActionKind::Resume, ActionKind::Pause, ActionKind::Remove, ActionKind::Stop}) {
+	for (ActionKind want : {ActionKind::Install, ActionKind::Password, ActionKind::Resume, ActionKind::Pause, ActionKind::Remove, ActionKind::Stop}) {
 		auto it = std::find_if(out.begin(), out.end(), [&](const Action &a) { return a.kind == want; });
 		if (it != out.end()) {
 			it->primary = true;
@@ -395,6 +397,7 @@ Request request_for(const Item &item, ActionKind kind, const std::string &text) 
 	case ActionKind::Password: return api::job_password(item.id, text);
 	case ActionKind::Move: return api::job_move(item.id, text);
 	case ActionKind::Stop: return api::stream_remove(item.sid, true);
+	case ActionKind::Install: return Request{};   // it opens the Install section; nothing goes to the service
 	case ActionKind::Remove: break;
 	}
 	return item.install ? api::stream_remove(item.sid, false) : api::job_action("remove", item.id);

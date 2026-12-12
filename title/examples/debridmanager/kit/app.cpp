@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 namespace dm::ui {
@@ -112,7 +113,9 @@ App::App(hui::app::Context &context, Resources resources, std::shared_ptr<DataSo
       prefs_(loaded_.value),
       keeper_(prefs_file_, prefs_),
       section_context_{*source_,    context.fonts, graphite_amber(), graphite_amber_glass(), toasts_,        reduced_,
-                       results_,    navigation_,   monitor_,         prefs_,                  title_updater_, app_root_},
+                       results_,    navigation_,   monitor_,         prefs_,                  title_updater_, app_root_,
+                       installs_,   images_,         res_.backdrop_texture,
+                       res_.backdrop_height > 0 ? static_cast<float>(res_.backdrop_width) / static_cast<float>(res_.backdrop_height) : 1.78f},
       sections_(make_sections(section_context_)),
       current_(static_cast<int>(first)) {
 	// debrid-manager: Task 8. What the last run left: Reduce motion, and the provider the library was on. Without a file (the
@@ -166,6 +169,18 @@ const hui::app::ConceptInfo &App::info() const {
 void App::enter() {
 	sections_[static_cast<size_t>(current_)]->enter();
 	source_->set_downloads_open(current() == SectionId::Downloads);
+}
+
+// debrid-manager: Task 10b. Installs are asked for only while something shows them: the Install section, a finished download's Install
+// button (Downloads with a finished job), and the few seconds after a download finishes while its items are looked for
+bool App::installs_wanted() const {
+	if (current() == SectionId::Install || ready_.waiting())
+		return true;
+	if (current() == SectionId::Downloads)
+		for (const dl::Item &item : monitor_.items())
+			if (!item.install && item.phase == dl::Phase::Done)
+				return true;
+	return false;
 }
 
 void App::record_offscreen(VkCommandBuffer cmd, std::uint32_t frame) {
@@ -387,6 +402,14 @@ void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb)
 		navigation_.celebrate = false;
 		celebrate_ = 6.0f;
 	}
+	// debrid-manager: Task 10b. A finished download's Install button: the Install section opens on that download
+	if (navigation_.install) {
+		navigation_.install = false;
+		switch_section(static_cast<int>(SectionId::Install), false, fb);
+		sections_[static_cast<size_t>(SectionId::Install)]->open_install(navigation_.install_job);
+		zone_ = Zone::Content;
+		fb.play(Cue::select);
+	}
 	// debrid-manager: Task 9. "Close Debrid Manager to finish the update": the title leaves, as the OPTIONS menu's Close does
 	if (navigation_.close_title) {
 		navigation_.close_title = false;
@@ -414,7 +437,21 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 	for (const Event &event : monitor_.observe(*snapshot_)) {
 		toasts_.push(event.text, event.kind, event.lifetime);
 		feedback.play(event.kind == ToastKind::Error || event.kind == ToastKind::Warning ? Cue::error : Cue::notify);
+		// debrid-manager: Task 10b. A download finished: look at what it holds for a few seconds, and say "Ready to install" once
+		if (event.outcome == Outcome::Finished && event.key.compare(0, 4, "job:") == 0)
+			ready_.expect(std::atoi(event.key.c_str() + 4), snapshot_->at_ms);
 	}
+	// debrid-manager: Task 10b. The installs the service lists: parsed once per answer, said once per download (not while the Install
+	// section shows them), and the pictures get their frame's work
+	source_->set_installs_wanted(installs_wanted());
+	if (installs_.observe(*snapshot_)) {
+		for (const std::string &text : ready_.observe(installs_.value(), installs_.at_ms()))
+			if (current() != SectionId::Install) {
+				toasts_.push(text, ToastKind::Info, 6.0f);
+				feedback.play(Cue::notify);
+			}
+	}
+	images_.update(dt);
 
 	// debrid-manager: Task 9. The title's own update runs whatever section is open: it asks once when the service answers, polls the
 	// job while one runs, and says in a toast when the update is ready for the title to close, or failed

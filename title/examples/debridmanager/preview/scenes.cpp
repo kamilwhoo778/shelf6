@@ -364,6 +364,28 @@ SceneSetup downloads_empty(const SceneEnv &env) {
 	return setup;
 }
 
+// ---- Install (Task 10b): the fixtures' installs, icons and art, and the drives, from a FixtureService ----
+
+// A connected, signed-in snapshot whose installs come from a fixture; installs_answers is past the first (provisional) answer
+SceneSetup install_scene(const SceneEnv &env, const char *fixture, bool reduced = false) {
+	Snapshot s = library_snapshot(env, true);
+	s.installs.value = parse(env.read_fixture(fixture).c_str());
+	s.installs.at_ms = 10000;
+	s.installs_answers = 3;
+	auto source = std::make_shared<FixedSource>(s);
+	auto service = std::make_shared<FixtureService>(env.fixtures_dir);
+	source->respond([service](const Request &request) { return (*service)(request); });
+	SceneSetup setup;
+	setup.source = source;
+	setup.section = SectionId::Install;
+	setup.reduced_motion = reduced;
+	return setup;
+}
+
+SceneSetup install_ready(const SceneEnv &env) { return install_scene(env, "installs-ready.json"); }
+SceneSetup install_progress(const SceneEnv &env) { return install_scene(env, "installs-progress.json"); }
+SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "installs-no-smp.json"); }
+
 #define DM_SCENES \
 	DM_SCENE("startup-connecting", "The mark orbits while the service starts", "", startup_connecting) \
 	DM_SCENE("startup-converging", "The service answered: the strands merge into the emblem", "", startup_converging) \
@@ -391,7 +413,7 @@ SceneSetup downloads_empty(const SceneEnv &env) {
 	DM_SCENE("signin-qr-reduced", "The same card with Reduce motion: no scan line, still dots", "cross,cross", signin_qr_reduced) \
 	DM_SCENE("signin-success", "The account came in: the check mark and the burst of amber sparks, mid-burst", "cross,cross,wait20", signin_success) \
 	DM_SCENE("signin-success-reduced", "The same with Reduce motion: the still check mark, no sparks", "cross,cross,wait20", signin_success_reduced) \
-	DM_SCENE("settings-downloads", "Settings > Downloads: the folder, unpack, archives, auto-remove, connections, files at a time and the date format", "cross,up,right,down,down,down,down,down", settings_page) \
+	DM_SCENE("settings-downloads", "Settings > Downloads: the folder, unpack, archives, the two Installing toggles, connections, files at a time and the date format", "cross,up,right,down,down,down,down,down,down", settings_page) \
 	DM_SCENE("folder-picker", "The folder picker: drives, breadcrumbs, folders and the files already in this one (dimmed)", "cross,up,right,down,cross", settings_page) \
 	DM_SCENE("settings-display", "Settings > Display: Reduce motion", "cross,up,right,right,down", settings_page) \
 	DM_SCENE("settings-service", "Settings > Service and updates: the service's version, port and uptime, a newer release, and the title's own update", "cross,up,right,right,right,down,down,down", settings_service_page) \
@@ -413,7 +435,12 @@ SceneSetup downloads_empty(const SceneEnv &env) {
 	DM_SCENE("downloads-shimmer-b", "The same scene 12 frames later: the shimmer has moved", "cross,up,down", downloads_active) \
 	DM_SCENE("downloads-reduced", "Downloads with Reduce motion on: still filaments, no shimmer", "cross", downloads_reduced) \
 	DM_SCENE("downloads-toast", "A download finishes: its toast slides in at the top right", "", downloads_toast) \
-	DM_SCENE("downloads-empty", "Nothing downloaded yet: the empty state", "", downloads_empty)
+	DM_SCENE("downloads-empty", "Nothing downloaded yet: the empty state", "", downloads_empty) \
+	DM_SCENE("install-ready", "Install: two columns of cards with icon, kind, version, size and state; Tidal Vault focused", "cross", install_ready) \
+	DM_SCENE("install-details-art", "Install details of a game folder: its art dimmed behind the glass panel, Add to library", "cross,cross", install_ready) \
+	DM_SCENE("install-destination", "Add to library: the drive picker with free space, the last drive preselected", "cross,cross,cross,wait6", install_ready) \
+	DM_SCENE("install-progress", "Install running: the queue strip with its filament and Cancel, and the cards' own progress", "cross", install_progress) \
+	DM_SCENE("install-no-smp", "ShadowMountPlus is missing: the banner, and packages left to the console's installer", "cross", install_no_smp)
 
 const std::vector<Scene> registry = {
 #define DM_SCENE(name, description, input, factory) { name, description, input, factory },

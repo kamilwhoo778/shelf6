@@ -104,6 +104,7 @@ enum class ActionKind {
 	Cancel,    // asks first
 	Remove,    // Remove from list: saved files stay
 	Stop,      // a running Stream Install: asks first
+	Install,   // a finished download with something the console can install: opens the Install section on it (nothing is sent)
 };
 
 struct Action {
@@ -118,8 +119,10 @@ struct Action {
 
 // The actions an item offers, in the web page's order. The Move action is left out unless `folder_picker` is true:
 // it needs Task 8's folder browser, and a button that does nothing is worse than none.
-std::vector<Action> actions_for(const Item &item, bool folder_picker);
-// The action ✕ does on the card: Enter password, else Resume/Retry, else Pause, else Remove, else Stop; none when empty
+// `installable`: the service lists something in this finished job that can be installed now (the Install section's
+// InstallsMonitor::job_installable); the Install action then comes first and is the one ✕ does.
+std::vector<Action> actions_for(const Item &item, bool folder_picker, bool installable = false);
+// The action ✕ does on the card: Install, else Enter password, else Resume/Retry, else Pause, else Remove, else Stop; none when empty
 const Action *primary_action(const std::vector<Action> &actions);
 
 // The request an action sends (the routes and parameters of web/app.js): jobs/pause|resume|cancel|remove with the
