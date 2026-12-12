@@ -230,6 +230,7 @@ void SigninCard::draw(const SectionDraw &d, const SigninView &view, const Accoun
 	util::push_panel(list, C, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	glass_panel(list, paint, context_.glass_theme, C, kGlassCover);
+	util::panel_content(list, a);   // the backing leads, the content follows
 
 	const std::string title = account.title.empty() ? std::string(section_label(provider_)) : account.title;
 	const SigninPhase phase = view.phase;

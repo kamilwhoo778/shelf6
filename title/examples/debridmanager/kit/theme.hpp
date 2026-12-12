@@ -32,6 +32,9 @@ const hui::ui::Theme &graphite_amber();
 // The same theme with frosted-glass surfaces, for panels that float over the screen (menus, toasts, the
 // details panel). Draw them on the overlay list with the frame's glass copy.
 const hui::ui::Theme &graphite_amber_glass();
+// The same, nearly clear: for a panel over full-screen art (the Install details). The graphite on its surface, 0 to 1.
+constexpr float kClearGlassSurface = 0.08f;
+const hui::ui::Theme &graphite_amber_glass_clear();
 
 // The keyboard's keys: the raised graphite surface with a one pixel line and the text colour; amber stays with
 // the focused key and Done (the kit takes a key's look from the theme's secondary and outline colours).

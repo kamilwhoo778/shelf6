@@ -1426,10 +1426,11 @@ void LibrarySection::draw_details(const SectionDraw &d) const {
 	const float a = util::shown(details_amount_);
 	const PanelGeometry g = panel_geometry(*e);
 	DrawList &list = d.overlay;
-	list.rounded_rect({0.0f, 0.0f, kScreenW, kScreenH}, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.5f * a});
+	list.rounded_rect({0.0f, 0.0f, kScreenW, kScreenH}, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.5f * backing_alpha(a)});
 	util::push_panel(list, g.panel, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	glass_panel(list, paint, context_.glass_theme, g.panel);
+	util::panel_content(list, a);   // the backing leads, the content follows
 
 	float y = g.panel.y + 28.0f + 32.0f;
 	for (const std::string &line : g.title) {
@@ -1498,7 +1499,7 @@ void LibrarySection::draw_confirm(const SectionDraw &d) const {
 	const Tokens &k = tokens();
 	const float a = util::shown(confirm_amount_);
 	DrawList &list = d.overlay;
-	list.rounded_rect({0.0f, 0.0f, kScreenW, kScreenH}, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.62f * a});
+	list.rounded_rect({0.0f, 0.0f, kScreenW, kScreenH}, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.62f * backing_alpha(a)});
 	const bool install = plan_.kind == lib::Plan::Kind::Install;
 	const float w = 900.0f;
 	const float inner = w - 80.0f;
@@ -1521,6 +1522,7 @@ void LibrarySection::draw_confirm(const SectionDraw &d) const {
 	util::push_panel(list, r, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	glass_panel(list, paint, context_.glass_theme, r);
+	util::panel_content(list, a);   // the backing leads, the content follows
 	const float x = r.x + 40.0f;
 	hui::ui::text(list, context_.fonts.display, heading, x, r.y + 70.0f, 36.0f, k.text);
 	float y = r.y + 122.0f;
@@ -1561,13 +1563,13 @@ void LibrarySection::draw_confirm(const SectionDraw &d) const {
 
 void LibrarySection::draw_sort(const SectionDraw &d) const {
 	const Tokens &k = tokens();
-	const float a = smooth01(sort_amount_);
+	const float a = util::shown(sort_amount_);
 	DrawList &list = d.overlay;
 	const Rect r = sort_panel();
-	list.push_opacity(a);
-	list.push_transform(1.0f, 0.0f, 0.0f, 0.0f, (1.0f - a) * -20.0f);
+	util::push_panel(list, r, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	glass_panel(list, paint, context_.glass_theme, r);
+	util::panel_content(list, a);
 	const Rect p = sort_pill_.value();
 	list.shadow({p.x, p.y + 4.0f, p.w, p.h}, 16.0f, 16.0f, k.accent.with_alpha(0.25f));
 	list.rounded_rect(p, 16.0f, k.accent);
@@ -1588,14 +1590,13 @@ void LibrarySection::draw_sort(const SectionDraw &d) const {
 
 void LibrarySection::draw_search(const SectionDraw &d) const {
 	const Tokens &k = tokens();
-	const float a = smooth01(search_amount_);
+	const float a = util::shown(search_amount_);
 	DrawList &list = d.overlay;
 	const Rect P = search_panel();
-	const float h = P.h;
-	list.push_opacity(a);
-	list.push_transform(1.0f, 0.0f, 0.0f, 0.0f, (1.0f - a) * (h + 40.0f));
+	util::push_panel(list, P, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	glass_panel(list, paint, context_.glass_theme, P, 1.0f);   // solid: the blurred icons behind would show as blobs
+	util::panel_content(list, a);
 
 	// the field, with the scope beside it
 	const Rect field{P.x + 28.0f, P.y + 24.0f, 700.0f, 60.0f};

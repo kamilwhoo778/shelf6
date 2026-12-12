@@ -1269,6 +1269,7 @@ void SettingsSection::draw_confirm(const SectionDraw &d) const {
 	util::push_panel(list, r, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	glass_panel(list, paint, context_.glass_theme, r, kGlassCover);
+	util::panel_content(list, a);   // the backing leads, the content follows
 	const float x = r.x + 40.0f;
 	hui::ui::text(list, context_.fonts.display, confirm_.heading, x, r.y + 70.0f, 36.0f, k.text);
 	float y = r.y + 122.0f;

@@ -8,6 +8,7 @@
 #include "icons.hpp"
 #include "sounds.hpp"
 #include "theme.hpp"
+#include "ui_util.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -218,8 +219,10 @@ void App::switch_section(int index, bool keep_zone, hui::ui::Feedback &fb) {
 	sections_[static_cast<size_t>(current_)]->leave();
 	// debrid-manager: Polish P2. The two sections change places over about 220 ms (a plain fade under Reduce motion)
 	if (started_ && !startup_showing()) {
-		swap_.start(index > current_ ? 1 : -1, reduced_);
-		swap_from_ = current_;
+		const bool still_leaving = swap_.leaving() && swap_from_ != index;   // asked again before the new content shows: the old one goes on leaving
+		swap_.start(index > current_ ? 1 : -1, reduced_, still_leaving);
+		if (!still_leaving)
+			swap_from_ = current_;
 	}
 	current_ = index;
 	sections_[static_cast<size_t>(current_)]->enter();
@@ -545,9 +548,11 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 	settle(shell_in_, startup_active_ ? 0.0f : 1.0f, 0.30f);
 
 	// The menu eases open and closed
-	menu_.amount = ease_toward(menu_.amount, menu_.open ? 1.0f : 0.0f, reduced_ ? 1.0f : dt, 0.08f);
-	if (std::fabs(menu_.amount - (menu_.open ? 1.0f : 0.0f)) < 0.01f)
-		menu_.amount = menu_.open ? 1.0f : 0.0f;
+	menu_.amount.step(menu_.open, dt, reduced_);   // debrid-manager: Polish P2: the same Presence as every other panel
+	if (!menu_.open && menu_.amount < 0.005f)
+		menu_.amount = 0.0f;
+	else if (menu_.open && menu_.amount > 0.995f && std::fabs(menu_.amount.velocity) < 0.02f)
+		menu_.amount = 1.0f;
 	if (menu_.open) {
 		const Rect target = menu_row_rect(menu_.index);
 		menu_.pill.target(target);
@@ -997,17 +1002,17 @@ void App::draw_toasts(DrawList &list, std::uint32_t glass) const {
 }
 
 void App::draw_menu(DrawList &list, std::uint32_t glass) const {
-	const float a = smooth01(menu_.amount);
+	const float a = util::shown(menu_.amount);
 	if (a < 0.005f)
 		return;
 	const Tokens &k = tokens();
 	const hui::ui::Fonts &fonts = context_.fonts;
-	list.push_opacity(a);
-	list.rounded_rect({0.0f, 0.0f, kW, kH}, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.55f});
+	list.rounded_rect({0.0f, 0.0f, kW, kH}, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.55f * backing_alpha(a)});
 	const Rect m = menu_rect();
-	list.push_transform(1.0f, 0.0f, 0.0f, (1.0f - a) * 40.0f, 0.0f);
+	util::push_panel(list, m, a, reduced_);
 	hui::ui::Painter paint(list, fonts, graphite_amber_glass(), glass);
 	paint.panel(m);
+	util::panel_content(list, a);
 	hui::ui::text(list, fonts.display, "Menu", m.x + 32.0f, m.y + 58.0f, 34.0f, k.text);
 	const Rect pill = menu_.pill.value();
 	list.shadow({pill.x, pill.y + 4.0f, pill.w, pill.h}, 16.0f, 16.0f, k.accent.with_alpha(0.25f));

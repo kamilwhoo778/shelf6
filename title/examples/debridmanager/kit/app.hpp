@@ -90,7 +90,7 @@ private:
 	struct Menu {
 		bool open = false;
 		int index = 0;
-		float amount = 0.0f; // 0 closed .. 1 open
+		Presence amount;     // 0 closed .. 1 open (core/motion.hpp)
 		hui::ui::SpringRect pill;
 	};
 	enum class MenuItem { Settings, ReduceMotion, Close };

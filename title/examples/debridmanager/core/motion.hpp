@@ -4,8 +4,9 @@
 //   - Presence: a panel or dialog's 0..1 amount. It opens on the theme's spring (omega 18, damping 0.9) and closes faster
 //     (omega 30, no overshoot). Under Reduce motion it is a plain linear fade (0.12 s in, 0.08 s out).
 //   - panel_scale(): a panel grows from 0.96 to 1.0 as it opens (only without Reduce motion).
-//   - SectionSwap: the content of two rail sections changing places. The outgoing one fades and slides 24 px against the
-//     rail's direction, the incoming one rises 24 px from the rail's side and fades in, over about 220 ms.
+//   - SectionSwap: the content of two rail sections changing places over about 220 ms, staggered so text is never on text: the
+//     outgoing one fades and slides 24 px against the rail's direction in the first 40%, the incoming one rises 24 px from the
+//     rail's side and fades in over the rest.
 //   - art_zoom(): the full-screen art of the Install details comes in with a slow zoom (1.06 -> 1.0 over 1.2 s) and then
 //     breathes very slowly.
 //   - light_follow(): how fast the amber light chases the focus (no more than about 120 ms behind it).
@@ -88,6 +89,18 @@ inline float panel_scale(float amount, bool reduced) {
 	return kPanelFrom + (1.0f - kPanelFrom) * std::clamp(amount, 0.0f, 1.0f);
 }
 
+// A panel is its backing (the glass, its cover and the dim of what is behind) and its content (the text and the buttons). The backing
+// leads: it reaches full cover by about 35% of the opening and the content fades in after it, so what is behind never shows through
+// the panel's own text. Closing runs the same curves backwards (content out first, then the backing).
+inline float backing_alpha(float amount) {
+	const float t = std::clamp(amount / 0.35f, 0.0f, 1.0f);
+	return t * t * (3.0f - 2.0f * t);
+}
+inline float content_alpha(float amount) {
+	const float t = std::clamp((amount - 0.30f) / 0.70f, 0.0f, 1.0f);
+	return t * t * (3.0f - 2.0f * t);
+}
+
 // What a section's content is drawn with while two sections change places: opacity and vertical offset
 struct Pose {
 	float alpha = 1.0f;
@@ -97,8 +110,11 @@ struct Pose {
 class SectionSwap {
 public:
 	// The content changed places. dir is the rail's direction: +1 down the rail (the new section is lower), -1 up.
-	void start(int dir, bool reduced) {
-		carry_ = active_ ? incoming().alpha : 1.0f;   // a swap that is still going on is not cut off: the outgoing one starts where the incoming one is
+	// keep_leaving: the caller goes on with the section that was leaving (only when leaving() was true) as the outgoing one
+	void start(int dir, bool reduced, bool keep_leaving = false) {
+		// a swap that is still going on is not cut off: the outgoing content starts where the one before it was on screen (the incoming one,
+		// or the one that was still leaving)
+		carry_ = keep_leaving && leaving() ? outgoing().alpha : (active_ ? incoming().alpha : 1.0f);
 		dir_ = dir >= 0 ? 1 : -1;
 		reduced_ = reduced;
 		p_ = 0.0f;
@@ -119,22 +135,27 @@ public:
 		}
 	}
 	bool active() const { return active_; }
+	// In the first part of a swap the section that is leaving is still on screen and the one that arrives is not there yet. A new swap
+	// that starts now can go on with the leaving section (the caller keeps it as the outgoing one, start's keep_leaving) instead of making
+	// it vanish at once.
+	bool leaving() const { return active_ && progress() < kOutShare; }
 	float progress() const { return std::clamp(p_, 0.0f, 1.0f); }
-	// Fades out, and slides up to 24 px opposite to the rail's direction
+	// The two layers are staggered so text never sits on text: the outgoing content fades out and slides up to 24 px opposite to
+	// the rail's direction over the first 40% of the move, the incoming one rises from the rail's side and fades in over the
+	// remaining 60%. At the join (40%) neither is there, so at any moment at most one of them is above 25% opacity.
+	static constexpr float kOutShare = 0.4f;
 	Pose outgoing() const {
-		const float p = progress();
+		const float q = std::clamp(progress() / kOutShare, 0.0f, 1.0f);
 		Pose pose;
-		pose.alpha = carry_ * (1.0f - smooth(p));
-		pose.dy = reduced_ ? 0.0f : -static_cast<float>(dir_) * kSwapDistance * p;
+		pose.alpha = carry_ * (1.0f - smooth(q));
+		pose.dy = reduced_ ? 0.0f : -static_cast<float>(dir_) * kSwapDistance * q;
 		return pose;
 	}
-	// Starts 24 px on the rail's side and rises into place while it fades in (the two fades mirror each other, so at the middle
-	// three quarters of a picture is there, never a hole)
 	Pose incoming() const {
-		const float p = progress();
+		const float q = std::clamp((progress() - kOutShare) / (1.0f - kOutShare), 0.0f, 1.0f);
 		Pose pose;
-		pose.alpha = smooth(p);
-		pose.dy = reduced_ ? 0.0f : static_cast<float>(dir_) * kSwapDistance * (1.0f - p);
+		pose.alpha = smooth(q);
+		pose.dy = reduced_ ? 0.0f : static_cast<float>(dir_) * kSwapDistance * (1.0f - q);
 		return pose;
 	}
 

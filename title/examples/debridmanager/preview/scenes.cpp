@@ -404,7 +404,9 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("library-torbox", "TorBox library: two columns of cards, the card with a very long name focused", "cross,down,down,right", library_torbox) \
 	DM_SCENE("atmosphere-focus-left", "The atmosphere with the focus on a card in the left column: the amber light gathers there", "cross,down", library_torbox) \
 	DM_SCENE("atmosphere-focus-right", "The same screen with the focus moved to the right column: the light has followed", "cross,down,right", library_torbox) \
-	DM_SCENE_AT("transition-section-mid", "R1 was pressed: the TorBox library fading out and sliding up while Real-Debrid rises in (7 frames into the move)", "r1", 157, library_torbox) \
+	DM_SCENE_AT("transition-section-out", "R1 was pressed: the TorBox content fading out and sliding up, nothing of Real-Debrid yet (3 frames into the move)", "r1", 153, library_torbox) \
+	DM_SCENE_AT("transition-section-mid", "The swap point of the move: the old content is gone and the new one has not come yet, never two texts on top of each other (5 frames in)", "r1", 155, library_torbox) \
+	DM_SCENE_AT("transition-section-in", "Real-Debrid rising into place and fading in, nothing of TorBox left (7 frames in)", "r1", 157, library_torbox) \
 	DM_SCENE_AT("transition-panel-mid", "The details panel half open: scaling up from 96% and fading in over the dimmed grid", "cross,down,down,right,cross", 178, library_torbox) \
 	DM_SCENE_AT("frametime-overlay", "L3 + R3 held for a second: the frame-time readout top right (average, worst, a missed 16.7 ms flag) over the library", "", 300, frametime_overlay) \
 	DM_SCENE("library-details", "TorBox details panel of the long-named entry: Download all, As one ZIP and its files", "cross,down,down,right,cross", library_torbox) \

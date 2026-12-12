@@ -114,7 +114,7 @@ TEST(the_outgoing_content_slides_against_the_rail_and_the_incoming_rises_from_it
 	SectionSwap down, up;
 	down.start(1, false);
 	up.start(-1, false);
-	for (int i = 0; i < 6; i++) {
+	for (int i = 0; i < 3; i++) {
 		down.update(kDt);
 		up.update(kDt);
 	}
@@ -126,17 +126,44 @@ TEST(the_outgoing_content_slides_against_the_rail_and_the_incoming_rises_from_it
 	CHECK(std::fabs(down.outgoing().dy + up.outgoing().dy) < 1e-4f);   // mirror images
 }
 
-TEST(a_swap_never_leaves_a_hole_in_the_middle) {
+TEST(the_two_sections_text_is_never_on_top_of_each_other) {
+	// staggered: the outgoing content is gone before the incoming one comes, so at most one layer is above 25%
+	for (const bool reduced : {false, true}) {
+		SectionSwap s;
+		s.start(1, reduced);
+		int frames_both = 0;
+		float incoming_first_seen = -1.0f, outgoing_last_seen = -1.0f;
+		for (int i = 0; i < 40 && s.active(); i++) {
+			s.update(kDt);
+			const float t = static_cast<float>(i);
+			if (s.outgoing().alpha > 0.25f && s.incoming().alpha > 0.25f)
+				frames_both++;
+			if (s.outgoing().alpha > 0.25f)
+				outgoing_last_seen = t;
+			if (s.incoming().alpha > 0.25f && incoming_first_seen < 0.0f)
+				incoming_first_seen = t;
+		}
+		CHECK(frames_both == 0);
+		CHECK(outgoing_last_seen < incoming_first_seen);
+	}
+}
+
+TEST(the_outgoing_content_leaves_first_and_the_incoming_gets_most_of_the_time) {
 	SectionSwap s;
 	s.start(1, false);
-	float worst = 9.0f;
-	for (int i = 0; i < 20; i++) {
+	float out_gone_at = -1.0f, in_whole_at = -1.0f;
+	float t = 0.0f;
+	while (s.active() && t < 1.0f) {
 		s.update(kDt);
-		// one minus the product of what is missing from each: how much of the picture is there
-		const float shown = 1.0f - (1.0f - s.outgoing().alpha) * (1.0f - s.incoming().alpha);
-		worst = std::min(worst, shown);
+		t += kDt;
+		if (out_gone_at < 0.0f && s.outgoing().alpha < 0.01f)
+			out_gone_at = t;
+		if (in_whole_at < 0.0f && s.incoming().alpha > 0.99f)
+			in_whole_at = t;
 	}
-	CHECK(worst > 0.74f);
+	CHECK(out_gone_at > 0.0f && out_gone_at < 0.12f);
+	CHECK(in_whole_at > out_gone_at);
+	CHECK(s.progress() == 1.0f);
 }
 
 TEST(a_swap_started_during_a_swap_keeps_the_picture_continuous) {
@@ -148,6 +175,125 @@ TEST(a_swap_started_during_a_swap_keeps_the_picture_continuous) {
 	s.start(1, false);
 	CHECK(std::fabs(s.outgoing().alpha - visible) < 1e-5f);   // the new outgoing starts as bright as the incoming was
 	CHECK(s.incoming().alpha == 0.0f);
+}
+
+TEST(a_swap_asked_again_while_the_first_content_is_still_leaving_goes_on_with_it) {
+	SectionSwap s;
+	s.start(1, false);
+	s.update(kDt);
+	s.update(kDt);
+	CHECK(s.leaving());
+	const float visible = s.outgoing().alpha;
+	CHECK(visible > 0.05f && visible < 0.99f);   // it is part way out
+	s.start(1, false, true);                     // the caller keeps that section as the outgoing one
+	CHECK(std::fabs(s.outgoing().alpha - visible) < 1e-5f);   // so it does not pop out or back in
+	CHECK(s.incoming().alpha == 0.0f);
+	CHECK(s.leaving());
+	// without keep_leaving (the caller changed the outgoing section) the old behaviour holds: the outgoing starts where the incoming was
+	SectionSwap t;
+	t.start(1, false);
+	t.update(kDt);
+	t.start(1, false, false);
+	CHECK(t.outgoing().alpha == 0.0f);
+}
+
+TEST(leaving_is_true_only_in_the_first_40_percent_of_a_swap) {
+	SectionSwap s;
+	CHECK(!s.leaving());   // no swap
+	s.start(1, false);
+	CHECK(s.leaving());
+	bool left = false;
+	while (s.active()) {
+		s.update(kDt);
+		if (s.progress() >= SectionSwap::kOutShare)
+			left = true;
+		CHECK(s.leaving() == (s.active() && s.progress() < SectionSwap::kOutShare));
+	}
+	CHECK(left);
+	CHECK(!s.leaving());
+}
+
+TEST(the_outgoing_fades_in_the_first_40_percent_and_the_incoming_in_the_remaining_60) {
+	SectionSwap s;
+	s.start(1, false);
+	// the outgoing one is untouched at 0 and gone at 40%; the incoming one is not there until 40% and whole at 100%
+	CHECK(s.outgoing().alpha == 1.0f && s.incoming().alpha == 0.0f);
+	bool seen_join = false;
+	for (int i = 0; i < 40 && s.active(); i++) {
+		s.update(kDt);
+		const float p = s.progress();
+		if (p < SectionSwap::kOutShare) {
+			CHECK(s.incoming().alpha == 0.0f);     // nothing of the incoming one before 40%
+			CHECK(s.outgoing().alpha > 0.0f || p > 0.39f);
+		} else {
+			CHECK(s.outgoing().alpha == 0.0f);     // nothing of the outgoing one from 40% on
+			seen_join = true;
+		}
+		// the slide follows the fade: the outgoing one is at its full 24 px when it is gone, the incoming one starts 24 px away
+		if (p >= SectionSwap::kOutShare)
+			CHECK(std::fabs(s.outgoing().dy) <= kSwapDistance + 1e-4f);
+	}
+	CHECK(seen_join);
+}
+
+TEST(a_panels_backing_reaches_full_cover_by_35_percent_and_its_content_follows) {
+	CHECK(backing_alpha(0.0f) == 0.0f);
+	CHECK(std::fabs(backing_alpha(0.35f) - 1.0f) < 1e-6f);   // full cover by 35% of the opening
+	CHECK(backing_alpha(1.0f) == 1.0f);
+	CHECK(content_alpha(0.0f) == 0.0f);
+	CHECK(content_alpha(0.30f) == 0.0f);                     // the content has not started yet when the backing is nearly there
+	CHECK(std::fabs(content_alpha(1.0f) - 1.0f) < 1e-6f);
+	float prev_b = 0.0f, prev_c = 0.0f;
+	for (int i = 0; i <= 100; i++) {
+		const float a = static_cast<float>(i) / 100.0f;
+		const float b = backing_alpha(a), c = content_alpha(a);
+		CHECK(b >= prev_b - 1e-6f && c >= prev_c - 1e-6f);   // both only grow as the panel opens (and only shrink as it closes)
+		CHECK(b >= c - 1e-6f);                               // the backing always leads its content
+		if (c > 0.25f)
+			CHECK(b > 0.97f);                                // content above a quarter: the backing is already (nearly) whole
+		prev_b = b;
+		prev_c = c;
+	}
+	// out of range amounts (a spring's overshoot) are clamped
+	CHECK(backing_alpha(-0.1f) == 0.0f && backing_alpha(1.2f) == 1.0f);
+	CHECK(content_alpha(-0.1f) == 0.0f && content_alpha(1.2f) == 1.0f);
+}
+
+TEST(opening_a_panel_covers_what_is_behind_before_its_content_shows_and_closing_reverses_it) {
+	// the real spring, frame by frame: at no frame is the content more than a tenth there while the backing is under 90%
+	Presence open;
+	int first_content = -1, first_backing_full = -1;
+	for (int i = 0; i < 60; i++) {
+		open.step(true, kDt, false);
+		const float b = backing_alpha(open.value), c = content_alpha(open.value);
+		if (c > 0.1f)
+			CHECK(b >= 0.9f);
+		if (first_content < 0 && c > 0.05f)
+			first_content = i;
+		if (first_backing_full < 0 && b > 0.99f)
+			first_backing_full = i;
+	}
+	CHECK(first_backing_full >= 0 && first_content >= 0);
+	CHECK(first_backing_full <= first_content);   // the backing is whole before the content starts to show
+	CHECK(first_backing_full <= 6);               // within about 100 ms
+	// closing: the content is out before the backing starts to go
+	Presence close(1.0f);
+	float backing_when_content_gone = -1.0f;
+	for (int i = 0; i < 60; i++) {
+		close.step(false, kDt, false);
+		const float b = backing_alpha(close.value), c = content_alpha(close.value);
+		if (b < 0.95f)
+			CHECK(c < 0.2f);   // the backing is thinning: the text is already (nearly) gone
+		if (backing_when_content_gone < 0.0f && c < 0.01f)
+			backing_when_content_gone = b;
+	}
+	CHECK(backing_when_content_gone > 0.8f);   // by the time the content is gone the backing has hardly started to go
+	CHECK(backing_alpha(close.value) == 0.0f && content_alpha(close.value) == 0.0f);
+	// Reduce motion: the amount is a plain linear fade, and the same curves apply to it
+	Presence r;
+	for (int i = 0; i < 4; i++)
+		r.step(true, 0.03f, true);
+	CHECK(backing_alpha(r.value) == 1.0f && content_alpha(r.value) == 1.0f);
 }
 
 TEST(reduce_motion_turns_the_swap_into_a_plain_crossfade) {

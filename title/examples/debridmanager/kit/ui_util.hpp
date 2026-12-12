@@ -49,13 +49,19 @@ inline float shown(float amount) { return std::clamp(amount, 0.0f, 1.0f); }
 // way in reverse, faster. Pushes one opacity and one transform: end with list.pop_transform(); list.pop_opacity();
 inline void push_panel(hui::gfx::DrawList &list, const hui::gfx::Rect &r, float amount, bool reduced) {
 	const float a = shown(amount);
-	list.push_opacity(a);
+	list.push_opacity(backing_alpha(a));
 	list.push_transform(panel_scale(a, reduced), r.cx(), r.cy(), 0.0f, 0.0f);
+}
+
+// After the backing is drawn: what follows (the text and the buttons) comes in behind it
+inline void panel_content(hui::gfx::DrawList &list, float amount) {
+	list.pop_opacity();
+	list.push_opacity(content_alpha(shown(amount)));
 }
 
 // The dark veil behind a dialog
 inline void veil(hui::gfx::DrawList &list, float amount) {
-	list.rounded_rect({0.0f, 0.0f, kScreenW, kScreenH}, 0.0f, hui::gfx::Color{0.02f, 0.025f, 0.03f, 0.62f * amount});
+	list.rounded_rect({0.0f, 0.0f, kScreenW, kScreenH}, 0.0f, hui::gfx::Color{0.02f, 0.025f, 0.03f, 0.62f * backing_alpha(shown(amount))});
 }
 
 // Utf-8: drop the last character

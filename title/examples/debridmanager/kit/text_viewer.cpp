@@ -111,6 +111,7 @@ void TextViewer::draw(const SectionDraw &d) const {
 	util::push_panel(list, P, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	glass_panel(list, paint, context_.glass_theme, P, kGlassCover);
+	util::panel_content(list, a);   // the backing leads, the content follows
 	hui::ui::text(list, context_.fonts.display, title_, P.x + 56.0f, P.y + 74.0f, 36.0f, k.text);
 	list.rounded_rect({P.x + 40.0f, P.y + 96.0f, P.w - 80.0f, 2.0f}, 1.0f, k.line.with_alpha(0.7f));
 

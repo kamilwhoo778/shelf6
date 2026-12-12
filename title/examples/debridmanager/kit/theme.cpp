@@ -80,6 +80,18 @@ const hui::ui::Theme &graphite_amber() {
 	return theme;
 }
 
+// debrid-manager: Polish fix round 1 (S3). The glass for a panel that floats over full-screen art: the same frosted surface with a thin
+// graphite surface (kClearGlassSurface), so the blurred hills and the warm glow of the picture come through. The panel adds its own frost on
+// top, denser where its text is (install_section.cpp), to keep every line at 4.5:1 or better.
+const hui::ui::Theme &graphite_amber_glass_clear() {
+	static const hui::ui::Theme theme = [] {
+		hui::ui::Theme t = make(hui::ui::SurfaceStyle::glass);
+		t.surface = tokens().card.with_alpha(kClearGlassSurface);
+		return t;
+	}();
+	return theme;
+}
+
 const hui::ui::Theme &graphite_amber_glass() {
 	static const hui::ui::Theme theme = [] {
 		hui::ui::Theme t = make(hui::ui::SurfaceStyle::glass);

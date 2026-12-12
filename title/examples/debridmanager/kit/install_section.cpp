@@ -51,7 +51,16 @@ constexpr float kCardW = 648.0f, kCardH = 164.0f, kGapX = 24.0f, kGapY = 20.0f;
 constexpr float kFadeH = 44.0f;
 constexpr float kStripH = 124.0f, kStripGap = 16.0f;
 constexpr float kPanelW = 640.0f;
-constexpr float kDetailsCover = 0.12f;   // Polish P3: how much graphite lies over the details panel's glass, so the frosted art reads (0.94 elsewhere)
+// Polish P3 and fix round 1 (S3): the Install details panel floats over the game's art and lets it show through. With the art in, the art
+// behind is veiled by kArtVeil (what the whole screen sees); the panel's glass has a thin graphite surface (kClearGlassSurface, theme.hpp) and,
+// on top of it, a frost that is dense at the panel's left edge, where the labels sit, and fades to nothing at its right edge. Measured in the
+// PNG (install-details-glass): every line of text stays at 4.5:1 or better against the backing behind it, with the picture's sun behind the
+// labels. Without art (a disk image, or the picture not there yet) the panel lies over the landscape and keeps today's look: the 0.46 veil and
+// the same graphite as the other glass panels (kPlainVeil, kPlainCover over the clear glass). The two looks are mixed by how much art is shown.
+constexpr float kArtVeil = 0.40f;
+constexpr float kDetailsFrost = 0.80f;
+constexpr float kPlainVeil = 0.46f;
+constexpr float kPlainCover = 0.6365f;   // over kClearGlassSurface: the same graphite as the glass theme's 0.62 surface under a 0.12 cover
 constexpr float kIcon = 132.0f;
 constexpr float kScreenW = hui::gfx::kVirtualWidth, kScreenH = hui::gfx::kVirtualHeight;
 constexpr int kDriveRows = 6;
@@ -1009,24 +1018,33 @@ void InstallSection::draw_details(const SectionDraw &d) const {
 	bg.rounded_rect(screen, 0.0f, k.page.with_alpha(a));
 	if (context_.backdrop_texture != 0)
 		bg.image(context_.backdrop_texture, screen, cover_uv(context_.backdrop_aspect, kScreenW / kScreenH), Color{1.0f, 1.0f, 1.0f, a});
+	float art_mix = 0.0f;   // 0: the landscape alone, 1: the game's art is in
 	if (item->source == inst::Source::Folder) {
 		const Picture art = context_.images.art(item->path);
 		if (art.texture != 0) {
+			art_mix = smooth01(art_shown_);
 			const bool reduced = context_.reduced_motion;
 			const float zoom = art_zoom(art_time_, reduced);
 			const float spare_x = (zoom - 1.0f) * kScreenW * 0.5f;   // the sideways room the zoom leaves to drift in
 			const Rect drawn{screen.x - (zoom - 1.0f) * kScreenW * 0.5f + spare_x * art_drift(art_time_, reduced), screen.y - (zoom - 1.0f) * kScreenH * 0.5f,
 			                 kScreenW * zoom, kScreenH * zoom};
 			bg.image(art.texture, drawn, cover_uv(art.height > 0 ? static_cast<float>(art.width) / static_cast<float>(art.height) : 1.78f, kScreenW / kScreenH),
-			         Color{1.0f, 1.0f, 1.0f, a * smooth01(art_shown_)});
+			         Color{1.0f, 1.0f, 1.0f, a * art_mix});
 		}
 	}
-	bg.rounded_rect(screen, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.46f * a});
+	const float veil = kPlainVeil + (kArtVeil - kPlainVeil) * art_mix;
+	bg.rounded_rect(screen, 0.0f, Color{0.02f, 0.025f, 0.03f, veil * backing_alpha(a)});
 
 	const Rect P = panel_rect();
 	util::push_panel(list, P, a, context_.reduced_motion);
-	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
-	util::glass_panel(list, paint, context_.glass_theme, P, kDetailsCover);
+	const hui::ui::Theme &glass = graphite_amber_glass_clear();
+	Painter paint(list, context_.fonts, glass, d.glass_texture);
+	util::glass_panel(list, paint, glass, P, kPlainCover * (1.0f - art_mix));
+	if (art_mix > 0.0f) {
+		list.gradient_rect_h(P, glass.radius_card, k.card.with_alpha(kDetailsFrost * art_mix), k.card.with_alpha(0.0f));
+		list.bordered_rect(P, glass.radius_card, Color{1.0f, 1.0f, 1.0f, 0.0f}, 1.5f, Color{1.0f, 1.0f, 1.0f, 0.13f * art_mix});   // the edge of the glass
+	}
+	util::panel_content(list, a);   // the backing leads, the content follows
 
 	const hui::ui::FontRef &semibold = context_.fonts.semibold;
 	const hui::ui::FontRef &regular = context_.fonts.regular;
@@ -1144,6 +1162,7 @@ void InstallSection::draw_picker(const SectionDraw &d) const {
 	util::push_panel(list, r, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	util::glass_panel(list, paint, context_.glass_theme, r, 0.94f);
+	util::panel_content(list, a);   // the backing leads, the content follows
 	hui::ui::text(list, context_.fonts.display, item->kind == inst::Kind::Unknown || item->source == inst::Source::Image ? "Add to your library" : "Add to your library", x, r.y + 68.0f, 36.0f, k.text);
 	hui::ui::text(list, context_.fonts.semibold, fitted(context_.fonts.semibold, inst::title_of(*item), 28.0f, w), x, r.y + 112.0f, 28.0f, k.text);
 	const std::string need = item->size > 0 ? "Needs about " + format_bytes(inst::room_needed(item->size)) + " free: its size, 5% more and 1 GB to spare." : std::string("Choose where it goes.");
@@ -1208,6 +1227,7 @@ void InstallSection::draw_prompt(const SectionDraw &d) const {
 	util::push_panel(list, r, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	util::glass_panel(list, paint, context_.glass_theme, r, 0.94f);
+	util::panel_content(list, a);   // the backing leads, the content follows
 	const float x = r.x + 40.0f;
 	float y = r.y + 70.0f;
 	for (const std::string &line : head_lines) {

@@ -444,6 +444,7 @@ void FolderPicker::draw(const SectionDraw &d) const {
 	util::push_panel(list, P, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	glass_panel(list, paint, context_.glass_theme, P, kGlassCover);
+	util::panel_content(list, a);   // the backing leads, the content follows
 
 	const DirListing &l = browser_.listing();
 	const float x0 = P.x + 40.0f;
