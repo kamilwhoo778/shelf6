@@ -1240,9 +1240,11 @@ static int runnable_walk(const char *path, const struct stat *st, int depth, run
 }
 
 // Reads the modes back: every folder, eboot.bin at the game folder's top and every .prx and .sprx at any depth (the
-// whole name ends so: "x.prx.esbak" is an ordinary file) must have all their execute bits. 0, or -1 with bad_path (and
+// whole name ends so: "x.prx.esbak" is an ordinary file) must have all their execute bits. A folder that is a mount point
+// of another device cannot be checked (nor was it walked), so it fails too. 0, or -1 with bad_path (and
 // bad_mode when that is the entry's mode, or bad_errno when it could not be looked at).
 static int runnable_check(const char *path, const struct stat *st, int depth, runnable_ctx *c) {
+    if (S_ISDIR(st->st_mode) && st->st_dev != c->dev) return runnable_bad(c, path, EXDEV); // a mount point: it cannot be checked
     if (S_ISLNK(st->st_mode) || !(S_ISREG(st->st_mode) || S_ISDIR(st->st_mode)) || st->st_dev != c->dev) return 0;
     const char *name = base_name(path);
     int needs = S_ISDIR(st->st_mode) || ends_with(name, ".prx") || ends_with(name, ".sprx") || (depth == 1 && !strcasecmp(name, "eboot.bin"));
