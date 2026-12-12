@@ -59,6 +59,15 @@ The title can use RecompStore's native rendering approach as a reference. Direct
 
 The title should first query a small daemon health/protocol endpoint. If the daemon is absent, it sends its bundled ELF to port 9021 and waits for a verified health response. A successful socket send alone is not proof that the payload started. If the loader is unavailable, the title must show a clear startup error. The daemon should keep the existing single-instance lock and graceful replacement path. It must not tie its lifetime to a title-held socket, and closing the title should not signal daemon shutdown. A console reboot still requires loader autostart or another explicit launch mechanism.
 
+As built, the title follows these rules around the service (`core/daemon.cpp`, `core/worker.cpp`):
+
+- It never sends its bundled ELF over a service that is newer, or while a newer one is still expected. It remembers the highest version it has seen. After the service installs an update and restarts itself, the title waits (30 s) for the service to come back and does not send its own ELF in that gap.
+- A service that speaks another protocol than the title is not used. The title stops with a plain message that says both versions and asks for the newest release of both. An older service is still replaced.
+- A separate heartbeat thread calls `GET /api/health` every two seconds, so the service keeps seeing the title as open while one of the title's own requests is slow.
+- `GET /api/health` carries a boot id. When it changes, the service restarted: the title drops everything it held about jobs and installs (download history, speed graph, toasts, confirmations, the install watcher) and reads it again.
+- Closing the title never waits for a request in flight: they are cut short, and the worker threads stop at once.
+- Pictures that cannot be fetched or are too large are remembered as failed for a while instead of being asked for again on every frame (20 s when the service did not answer, 5 min when it refused them); decoding is capped (4096 px for artwork, 1024 px for icons).
+
 ## Provider boundary that needs resolution
 
 *Resolved for 2.0.0: provider resolution stays in the service ELF (see the status section above).*

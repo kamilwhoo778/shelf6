@@ -7,7 +7,9 @@ Debrid Manager 2.0.0
 - Downloads shows speed, time left and a short speed history. Pause, resume, retry, move or remove a download, and type an archive password on screen.
 - New Install screen for finished games and packages, with their icons and artwork. Install a package, or add a game folder or disk image and choose the drive. Folders and disk images need ShadowMountPlus.
 - Before it installs, the app checks there is room. It warns you about a game that is already installed, an older version, or a patch without its base game.
-- New in Settings > Downloads: Install automatically after download (packages only) and Delete after successful installation. Files are deleted only after the console confirms the install. Otherwise they are kept and the app says why.
+- New in Settings > Downloads: Install automatically after download (packages only, needs ShadowMountPlus) and Delete after successful installation. Files are deleted only after the console confirms the install. Otherwise they are kept and the app says why.
+- A finished download stays on the Install screen when you clear it from Downloads or restart the app. Remove from list takes it off the screen and never deletes its files.
 - The app starts its background service by itself. Downloads carry on after you close the app. If no payload loader is running, the app tells you.
 - Settings > Service and updates shows new versions and installs them. What's new appears after an update.
+- Adding an item by pasting a link is gone. Add items on your provider's own site or app, and they show up in the library.
 - The old Debrid Manager tile under Media is no longer added. If you still have it, you can delete it.
