@@ -247,7 +247,7 @@ Explanation explain(const Item &it) {
 		e = {"Password needed", "", it.note.empty() ? std::string("The archive needs a password.") : it.note, "Enter the password and unpacking continues."};
 	else if (it.nospace)
 		e = {"Not enough space", at_text(it, "Stopped at"), it.note,
-		     "Choose another drive and it carries on there, or free some space on the PS5 and retry."};
+		     "Choose another drive and it carries on there."};
 	else if (it.failed)
 		e = {"Download failed", at_text(it, "Stopped at"), it.note, "Retry tries again from where it stopped."};
 	else if (it.raw == "paused")

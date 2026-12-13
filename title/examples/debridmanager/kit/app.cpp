@@ -455,6 +455,12 @@ void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb)
 	now.update(frame);
 	if (zone_ == Zone::Content && now.wants_rail())
 		zone_ = Zone::Rail;
+	// debrid-manager: smart space: a section opened a question of its own accord (a queue that did not fit): the pad is its
+	if (navigation_.want_focus) {
+		navigation_.want_focus = false;
+		if (now.dialog_open())
+			zone_ = Zone::Content;
+	}
 	// debrid-manager: a section asked for Settings > Accounts (a signed-out provider's sign-in card)
 	if (navigation_.accounts) {
 		navigation_.accounts = false;
@@ -954,8 +960,19 @@ void App::draw_strip(DrawList &list, float) const {
 	if (!t.space.empty()) {
 		if (any)
 			separator();
-		const float w = slot(t.space, "9999 GB free");
-		hui::ui::text(list, fonts.regular, t.space, x, base(cy, 26.0f), 26.0f, k.muted, Align::right);
+		// debrid-manager: smart space. "179 GB free after downloads" (and a drive's name) is longer than "179 GB free": when it would
+		// crowd the section's title, "after queue" says the same shorter, and a name that still does not fit is cut short
+		const float title_end = strip.x + 30.0f + fonts.display.measure(section_label(current()), 36.0f) + 48.0f;
+		const float fixed = (t.service.empty() ? 0.0f : fonts.regular.measure(t.service, 26.0f) + 22.0f + 18.0f + 36.0f) +
+		                    (t.warning.empty() ? 0.0f : fonts.regular.measure("Not updated", 26.0f) + 18.0f + 30.0f + 36.0f);
+		const float room = std::max(x - fixed - title_end, fonts.regular.measure("9999 GB free", 26.0f));
+		std::string text = t.space;
+		if (fonts.regular.measure(text, 26.0f) > room && !t.space_compact.empty())
+			text = t.space_compact;
+		if (fonts.regular.measure(text, 26.0f) > room)
+			text = fonts.regular.font->fit(text, 26.0f, room);
+		const float w = slot(text, "9999 GB free");
+		hui::ui::text(list, fonts.regular, text, x, base(cy, 26.0f), 26.0f, k.muted, Align::right);
 		x -= w;
 		any = true;
 	}

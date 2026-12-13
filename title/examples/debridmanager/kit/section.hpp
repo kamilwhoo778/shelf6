@@ -61,6 +61,9 @@ struct Navigation {
 	bool celebrate = false;
 	// Settings > Display changed Reduce motion: the shell applies it and keeps it in the preferences
 	std::optional<bool> reduce_motion;
+	// debrid-manager: smart space. A question opened by itself (a queue that did not fit asks where the rest goes, a minute after the
+	// button was pressed): the content takes the pad, so the answer can be given even if the rail had it
+	bool want_focus = false;
 	// debrid-manager: Task 10b. A finished download's Install button: the Install section opens on that download's items
 	bool install = false;
 	int install_job = 0;

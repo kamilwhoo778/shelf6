@@ -142,8 +142,12 @@ Snapshot library_snapshot(const SceneEnv &env, bool signed_in) {
 	return s;
 }
 
-SceneSetup library(const SceneEnv &env, SectionId section, bool signed_in, std::function<void(FixtureService &)> tune = nullptr) {
-	auto source = std::make_shared<FixedSource>(library_snapshot(env, signed_in));
+SceneSetup library(const SceneEnv &env, SectionId section, bool signed_in, std::function<void(FixtureService &)> tune = nullptr,
+                   std::function<void(Snapshot &)> shape = nullptr) {
+	Snapshot first = library_snapshot(env, signed_in);
+	if (shape)
+		shape(first);
+	auto source = std::make_shared<FixedSource>(first);
 	auto service = std::make_shared<FixtureService>(env.fixtures_dir);
 	if (tune)
 		tune(*service);
@@ -155,6 +159,35 @@ SceneSetup library(const SceneEnv &env, SectionId section, bool signed_in, std::
 }
 
 SceneSetup library_torbox(const SceneEnv &env) { return library(env, SectionId::TorBox, true); }
+
+// debrid-manager: smart space. What the service says about room: the default folder cannot hold the selection (and 1 GB is still to
+// arrive there), the other drives that hold it, the roomiest listed last on purpose (the question sorts them), one that is too small
+const char *const kSpaceNow = R"({"ok":true,"free":192188399616,"free_now":442381631488,"pending":250193231872,"need":0,"fits":true,"root":"/data"})";
+const char *const kSpaceShort =
+    R"({"ok":true,"free":1288490188,"free_now":2362232012,"pending":1073741824,"need":25769803776,"fits":false,"why":"space","root":"/data","drives":[)"
+    R"({"root":"/mnt/usb0","folder":"/mnt/usb0/debrid-manager/downloads","free":214748364800,"free_now":214748364800,"need":25769803776,"fits":true},)"
+    R"({"root":"/mnt/usb1","folder":"/mnt/usb1/debrid-manager/downloads","free":4294967296,"free_now":4294967296,"need":25769803776,"fits":false},)"
+    R"({"root":"/mnt/ext0","folder":"/mnt/ext0/debrid-manager/downloads","free":536870912000,"free_now":536870912000,"need":25769803776,"fits":true}]})";
+const char *const kSpaceNone =
+    R"({"ok":true,"free":1288490188,"free_now":2362232012,"pending":1073741824,"need":25769803776,"fits":false,"why":"space","root":"/data","drives":[)"
+    R"({"root":"/mnt/usb0","folder":"/mnt/usb0/debrid-manager/downloads","free":10737418240,"free_now":10737418240,"need":25769803776,"fits":false},)"
+    R"({"root":"/mnt/usb1","folder":"/mnt/usb1/debrid-manager/downloads","free":4294967296,"free_now":4294967296,"need":25769803776,"fits":false}]})";
+SceneSetup library_space(const SceneEnv &env, const char *answer) {
+	return library(env, SectionId::TorBox, true, [answer](FixtureService &s) { s.body("space?", answer); },
+	               [](Snapshot &snapshot) { snapshot.space.value = parse(kSpaceNow); snapshot.space.at_ms = 5000; });
+}
+// The default folder is on an extended drive and a download is still to arrive: the strip names the drive and shortens "after downloads"
+// to "after queue" when the longer words would crowd the section's title
+SceneSetup shell_space_drive(const SceneEnv &env) {
+	return library(env, SectionId::RealDebrid, true, nullptr, [](Snapshot &snapshot) {
+		snapshot.space.value = parse(R"({"ok":true,"free":192188399616,"free_now":442381631488,"pending":250193231872,"root":"/mnt/ext1"})");
+		snapshot.space.at_ms = 5000;
+		snapshot.summary.active = 3;
+		snapshot.summary.speed = 53ll * 1024 * 1024;
+	});
+}
+SceneSetup library_space_fits(const SceneEnv &env) { return library_space(env, kSpaceShort); }
+SceneSetup library_space_none(const SceneEnv &env) { return library_space(env, kSpaceNone); }
 // debrid-manager: the focus light with Reduce motion on: it still sits on the focused card, with no breathing and no travel
 SceneSetup library_torbox_reduced(const SceneEnv &env) {
 	SceneSetup setup = library(env, SectionId::TorBox, true);
@@ -351,8 +384,11 @@ json::Value jobs_behind(const json::Value &doc, int behind, int steps) {
 
 // The fixtures as the final answer, preceded by `steps` one-second answers: a minute of history for the sparkline, played
 // in the first seconds of the run (two frames apart, so no answer is skipped)
-SceneSetup downloads_history(const SceneEnv &env, const char *jobs_file, const char *streams_file, bool reduced = false, int steps = 70) {
-	const Snapshot last = downloads_snapshot(env, jobs_file, streams_file, 10000 + (steps - 1) * 1000);
+SceneSetup downloads_history(const SceneEnv &env, const char *jobs_file, const char *streams_file, bool reduced = false, int steps = 70,
+                             const char *space_answer = nullptr) {
+	Snapshot last = downloads_snapshot(env, jobs_file, streams_file, 10000 + (steps - 1) * 1000);
+	last.space.value = parse(kSpaceNow);   // debrid-manager: smart space: the line under the status
+	last.space.at_ms = 5000;
 	const auto at = [&](int k) {
 		Snapshot s = last;
 		s.seq = static_cast<uint64_t>(k) + 1;
@@ -365,6 +401,11 @@ SceneSetup downloads_history(const SceneEnv &env, const char *jobs_file, const c
 	auto source = std::make_shared<FixedSource>(at(0));
 	for (int k = 1; k < steps; k++)
 		source->at(0.034 * k, at(k));
+	if (space_answer) {
+		auto service = std::make_shared<FixtureService>(env.fixtures_dir);
+		service->body("space?", space_answer);
+		source->respond([service](const Request &request) { return (*service)(request); });
+	}
 	SceneSetup setup;
 	setup.source = source;
 	setup.section = SectionId::Downloads;
@@ -376,6 +417,8 @@ SceneSetup downloads_active(const SceneEnv &env) { return downloads_history(env,
 SceneSetup downloads_mixed(const SceneEnv &env) { return downloads_history(env, "jobs-mixed.json", nullptr); }
 SceneSetup downloads_full(const SceneEnv &env) { return downloads_history(env, "jobs-full.json", "streams-mixed.json"); }
 SceneSetup downloads_reduced(const SceneEnv &env) { return downloads_history(env, "jobs-active.json", nullptr, true); }
+// debrid-manager: smart space. A download that stopped for room, with the other drives the service says would hold it
+SceneSetup downloads_space(const SceneEnv &env) { return downloads_history(env, "jobs-full.json", "streams-mixed.json", false, 70, kSpaceShort); }
 
 // A download finishes 1 s in: its toast is on screen at the default frame
 SceneSetup downloads_toast(const SceneEnv &env) {
@@ -460,6 +503,10 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("library-error", "Every source failed: the error card with Try again", "cross", library_error) \
 	DM_SCENE("library-partial", "One source failed: the cards that did load and a banner", "", library_partial) \
 	DM_SCENE("library-confirm", "Download all asks first: files, size, destination folder and free space", "cross,down,down,right,cross,cross", library_torbox) \
+	DM_SCENE("library-space", "Start with a selection that does not fit the default folder: 'Not enough space', the drives that hold it (roomiest first, chosen), Choose a folder and Cancel; the header says 'after downloads'", "cross,down,down,right,cross,cross,cross,wait12", library_space_fits) \
+	DM_SCENE("shell-space-drive", "The default folder is on an extended drive with a download still to arrive: the strip names the drive and says 'after queue' when 'after downloads' would not fit", "", shell_space_drive) \
+	DM_SCENE("library-space-none", "The same when no other drive holds it: how far off the roomiest is, then only Choose a folder and Cancel", "cross,down,down,right,cross,cross,cross,wait12", library_space_none) \
+	DM_SCENE("downloads-space", "A download stopped for space: its main action is Choose another drive, which offers the drives that hold it", "cross,down,down,down,down,down,down,down,down,down,cross,wait12", downloads_space) \
 	DM_SCENE("library-install", "Stream Install of a pkg file asks first, with what the install does", "cross,down,down,right,cross,down,triangle", library_torbox) \
 	DM_SCENE("library-sort", "The Sort menu (square): six orders, the current one marked", "cross,square,down", library_torbox) \
 	DM_SCENE("library-filters", "The quick filters PS5 and PKG on: the list narrows, the count reads N of M entries", "cross,up,right,cross,right,right,cross", library_torbox) \

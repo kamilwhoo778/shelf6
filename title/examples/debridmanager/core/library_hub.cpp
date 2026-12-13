@@ -454,7 +454,7 @@ void LibraryHub::pump_run(const std::shared_ptr<Run> &run) {
 	if (q.blocked()) {
 		// not an error: the folder is full, and the rest can go to another drive. Ask where.
 		offers_.push_back({q.rest(), q.offer(), run->title});
-		toasts_.push(q.queued() > 0 ? q.message() : "Not enough space for " + run->title + ". Choose where it goes.", ToastKind::Warning, 6.0f);
+		toasts_.push(q.queued() > 0 ? q.message() : "Not enough space where it was going. Choose another drive.", ToastKind::Warning, 6.0f);
 	} else {
 		toasts_.push(q.message(), q.succeeded() ? ToastKind::Success : q.partial() ? ToastKind::Warning : ToastKind::Error, q.succeeded() ? 5.0f : 8.0f);
 	}

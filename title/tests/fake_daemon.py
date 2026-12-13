@@ -101,7 +101,8 @@ class Handler(socketserver.BaseRequestHandler):
                 {"id": 1, "state": "downloading", "speed": 2000000, "total": 100, "done": 10, "name": "a"},
                 {"id": 2, "state": "done", "speed": 0, "total": 5, "done": 5, "name": "b"}]})
         if path == "/api/space":
-            return self.reply(200, {"ok": True, "free": 123456789, "need": 0, "fits": True})
+            return self.reply(200, {"ok": True, "free": 123456789, "free_now": 123456789, "pending": 0, "need": 0, "fits": True,
+                                    "why": "", "root": "/data"})
         if path == "/api/nope":
             return self.reply(409, {"ok": False, "error": "nope"})
         if path == "/api/torbox-error":

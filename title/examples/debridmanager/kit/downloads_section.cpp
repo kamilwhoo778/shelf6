@@ -16,6 +16,7 @@
 #include "../core/download_settings.hpp"
 #include "icons.hpp"
 #include "sounds.hpp"
+#include "space_dialog.hpp"
 #include "theme.hpp"
 #include "light_draw.hpp"
 #include "ui_util.hpp"
@@ -48,7 +49,7 @@ using util::glass_panel;
 namespace {
 
 constexpr Rect kArea{456.0f, 142.0f, 1368.0f, 790.0f};   // App::content_rect(); update() is not handed it
-constexpr float kHeaderH = 76.0f;
+constexpr float kHeaderH = 92.0f;   // debrid-manager: smart space: 76 before the line of free space under the status
 constexpr float kListW = 800.0f;
 constexpr float kPanelGap = 24.0f;
 constexpr float kCardGap = 12.0f;
@@ -191,7 +192,7 @@ float item_height(const dl::Item &it) { return kCardH + (it.note.empty() ? 0.0f 
 
 class DownloadsSection final : public Section {
 public:
-	explicit DownloadsSection(SectionContext &context) : context_(context), picker_(context), settings_(context.results) {
+	explicit DownloadsSection(SectionContext &context) : context_(context), picker_(context), space_(context), settings_(context.results) {
 		keys_.style.theme = keyboard_theme(context_.theme);
 		keys_.style.bindings = hui::ui::KeyboardBindings::standard();
 		keys_.style.panel = false;
@@ -219,7 +220,8 @@ public:
 
 	bool focusable() const override { return connected_ && (!rows_.empty() || filter_ != dl::Filter::All || counts_.total > 0); }
 	bool dialog_open() const override {
-		return menu_open_ || confirm_open_ || pass_open_ || menu_amount_ > 0.02f || confirm_amount_ > 0.02f || pass_amount_ > 0.02f || picker_.visible();
+		return menu_open_ || confirm_open_ || pass_open_ || menu_amount_ > 0.02f || confirm_amount_ > 0.02f || pass_amount_ > 0.02f || picker_.visible() ||
+		       space_.visible() || space_asking_;
 	}
 	bool wants_rail() const override { return want_rail_; }
 	std::span<const Hint> hints(bool) const override { return hints_; }
@@ -240,6 +242,12 @@ public:
 	bool back() override {
 		if (picker_.is_open())
 			return picker_.back();
+		if (space_.is_open())
+			return space_.back();
+		if (space_asking_) {
+			space_asking_ = false;   // the service's answer, when it comes, is dropped
+			return true;
+		}
 		if (confirm_open_) {
 			confirm_open_ = false;
 			return true;
@@ -290,6 +298,8 @@ private:
 		close_password();
 		if (picker_.is_open())
 			picker_.back();
+		space_.close();
+		space_asking_ = false;
 	}
 	void close_password() {
 		pass_open_ = false;
@@ -320,6 +330,10 @@ private:
 		const std::string start = context_.source.snapshot()->status.value.str("default_folder");
 		picker_.open(start, "Move to");
 	}
+	// debrid-manager: smart space. A job that stopped for room: ask the service which other drives hold it (the same accounting as
+	// every download), then offer them (space_dialog.hpp); "Choose a folder..." is the picker above
+	void choose_drive(const dl::Item &item, hui::ui::Feedback &fb);
+	void drives_answered(const std::string &key, uint64_t asked, const ActionResult &result);
 
 	void input_list(const SectionFrame &f);
 	void input_menu(const SectionFrame &f);
@@ -399,6 +413,12 @@ private:
 
 	// debrid-manager: Task 8: the folder picker of Move
 	FolderPicker picker_;
+	// debrid-manager: smart space: the question of which drive a job that ran out of room goes to
+	SpaceDialog space_;
+	bool space_asking_ = false;        // the service has been asked which drives hold it, the answer is not in yet
+	uint64_t space_asked_ = 0;         // that request's id
+	std::string space_key_;            // the job it is about
+	std::string space_line_;           // "Internal storage: 412 GB free now, 179 GB after the queue"
 	SettingsStore settings_;
 	std::string move_key_;
 };
@@ -494,7 +514,10 @@ void DownloadsSection::run(const dl::Action &action, const dl::Item &item, hui::
 		fb.play(Cue::modal_open);
 		return;
 	case dl::ActionKind::Move:
-		choose_folder(item);
+		if (item.nospace)
+			choose_drive(item, fb);
+		else
+			choose_folder(item);
 		return;
 	case dl::ActionKind::Cancel:
 	case dl::ActionKind::Stop:
@@ -524,6 +547,42 @@ void DownloadsSection::run(const dl::Action &action, const dl::Item &item, hui::
 	}
 	send(dl::request_for(item, action.kind));
 	fb.play(Cue::select);
+}
+
+void DownloadsSection::choose_drive(const dl::Item &item, hui::ui::Feedback &fb) {
+	menu_open_ = false;
+	space_key_ = item.key;
+	space_asking_ = true;
+	const std::string folder = !item.folder.empty() ? item.folder : context_.source.snapshot()->status.value.str("default_folder");
+	const std::string key = item.key;
+	// what it takes is the service's own figure for the job (it counts the unpacking, the clusters and the files already in place)
+	space_asked_ = context_.results.submit(api::space(folder, item.need, 0, 0, item.total, true),
+	                                       [this, key](const ActionResult &r) { drives_answered(key, r.id, r); });
+	fb.play(Cue::select);
+}
+
+void DownloadsSection::drives_answered(const std::string &key, uint64_t asked, const ActionResult &result) {
+	if (!space_asking_ || asked != space_asked_)
+		return;   // closed with ○, or asked again
+	space_asking_ = false;
+	const dl::Item *it = find(key);
+	if (!it)
+		return;
+	if (!result.reply.ok) {
+		// the service could not say: the folder picker still lets the job go somewhere else
+		context_.toasts.push(result.reply.error.empty() ? "Could not check the other drives." : result.reply.error, ToastKind::Warning, 5.0f);
+		choose_folder(*it);
+		return;
+	}
+	const SpaceAnswer answer = parse_space(result.reply.json);
+	if (answer.known && answer.fits) {
+		// room was made since it stopped: no need to move it
+		send(dl::request_for(*it, dl::ActionKind::Resume));
+		context_.toasts.push("There is room again. Trying " + it->name + " once more.", ToastKind::Info);
+		return;
+	}
+	space_.open(make_offer(answer, it->folder), it->name);
+	context_.navigation.want_focus = true;
 }
 
 // ---------- update ----------
@@ -582,6 +641,8 @@ void DownloadsSection::update(const SectionFrame &f) {
 	if (context_.downloads.service_epoch() != service_epoch_) {
 		service_epoch_ = context_.downloads.service_epoch();
 		menu_open_ = confirm_open_ = false;
+		space_.close();
+		space_asking_ = false;
 		if (pass_open_)
 			close_password();
 	}
@@ -592,6 +653,8 @@ void DownloadsSection::update(const SectionFrame &f) {
 		confirm_open_ = false;
 	if (pass_open_ && !find(pass_key_))
 		close_password();
+	if (space_.is_open() && !find(space_key_))
+		space_.close();
 
 	// debrid-manager: Task 8. The folder picker takes the pad while it is open; what it chose is sent as the web page's moveJob does
 	picker_.update(f);
@@ -609,7 +672,23 @@ void DownloadsSection::update(const SectionFrame &f) {
 		if (!err.empty())
 			context_.toasts.push(err, ToastKind::Error, 6.0f);
 	}
-	if (f.focused && !picker_.is_open()) {
+	// debrid-manager: smart space. The drive of the question was chosen: the job moves there (the service checks again and says no
+	// if the room has gone); "Choose a folder..." is the picker, as Move always was
+	const bool space_had_pad = space_.is_open();
+	space_.update(f);
+	{
+		const SpaceDialog::Answer answer = space_.take_answer();
+		const dl::Item *it = find(space_key_);
+		if (answer.kind == SpaceDialog::Answer::Kind::Drive && it && answer.index < space_.offer().choices.size()) {
+			const SpaceChoice &choice = space_.offer().choices[answer.index];
+			send(dl::request_for(*it, dl::ActionKind::Move, choice.folder));
+			context_.toasts.push("Moving to " + choice.label, ToastKind::Info);
+		} else if (answer.kind == SpaceDialog::Answer::Kind::Folder && it) {
+			choose_folder(*it);
+		}
+	}
+	space_line_ = downloads_space_line(f.snapshot.space.value);
+	if (f.focused && !picker_.is_open() && !space_had_pad && !space_.is_open()) {
 		if (confirm_open_)
 			input_confirm(f);
 		else if (menu_open_)
@@ -730,6 +809,11 @@ void DownloadsSection::build_hints() {
 			hints_.push_back(h);
 		return;
 	}
+	if (space_.is_open()) {
+		for (const Hint &h : space_.hints())
+			hints_.push_back(h);
+		return;
+	}
 	if (confirm_open_) {
 		hints_.push_back({Button::dpad, "Choose"});
 		hints_.push_back({Button::cross, "Select"});
@@ -769,6 +853,7 @@ void DownloadsSection::build_hints() {
 			case dl::ActionKind::Pause: label = "Pause"; break;
 			case dl::ActionKind::Remove: label = "Remove from list"; break;
 			case dl::ActionKind::Stop: label = "Stop"; break;
+			case dl::ActionKind::Move: label = "Choose another drive"; break;   // only a job stopped for space has Move as its main action
 			default: break;
 			}
 			hints_.push_back({Button::cross, label});
@@ -1026,10 +1111,15 @@ void DownloadsSection::draw_header(const SectionDraw &d) const {
 	const float room = h.status_right - kArea.x - 24.0f;
 	const std::string speed = counts_.speed > 0 ? format_speed(counts_.speed) : std::string();
 	const float speed_w = speed.empty() ? 0.0f : context_.fonts.semibold.measure(speed, 28.0f) + 30.0f;
-	const float used = hui::ui::text(d.list, context_.fonts.regular, fitted(context_.fonts.regular, status, 28.0f, room - speed_w), kArea.x, kArea.y + 41.0f, 28.0f,
+	// debrid-manager: smart space. The drive's room, in one line under the status: what is free now, and what will be once the queue
+	// is done (the number the header of the title shows)
+	const float status_y = space_line_.empty() ? kArea.y + 41.0f : kArea.y + 34.0f;
+	const float used = hui::ui::text(d.list, context_.fonts.regular, fitted(context_.fonts.regular, status, 28.0f, room - speed_w), kArea.x, status_y, 28.0f,
 	                                 counts_.attention > 0 && counts_.running == 0 && counts_.queued == 0 ? k.danger : k.muted);
 	if (!speed.empty())
-		hui::ui::text(d.list, context_.fonts.semibold, speed, kArea.x + used + 30.0f, kArea.y + 41.0f, 28.0f, k.accent);
+		hui::ui::text(d.list, context_.fonts.semibold, speed, kArea.x + used + 30.0f, status_y, 28.0f, k.accent);
+	if (!space_line_.empty())
+		hui::ui::text(d.list, context_.fonts.regular, fitted(context_.fonts.regular, space_line_, 22.0f, room), kArea.x, kArea.y + 68.0f, 22.0f, k.muted.with_alpha(0.85f));
 
 	// the filters
 	const char *labels[2] = {"Active", "Needs attention"};
@@ -1423,6 +1513,7 @@ void DownloadsSection::draw(const SectionDraw &d) const {
 		draw_password(d);
 	if (confirm_amount_ > 0.005f)
 		draw_confirm(d);
+	space_.draw(d);    // debrid-manager: smart space: the question of which drive, under the folder picker it can open
 	picker_.draw(d);   // debrid-manager: Task 8
 }
 

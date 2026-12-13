@@ -20,6 +20,7 @@
 #include "icons.hpp"
 #include "theme.hpp"
 #include "light_draw.hpp"
+#include "space_dialog.hpp"
 #include "ui_util.hpp"
 #include "ui/components/keyboard.hpp"
 #include "ui/components/skeleton.hpp"
@@ -237,7 +238,7 @@ struct Row {
 class LibrarySection final : public Section {
 public:
 	LibrarySection(SectionContext &context, SectionId id, std::shared_ptr<LibraryShared> shared)
-	    : context_(context), id_(id), shared_(std::move(shared)), picker_(context) {
+	    : context_(context), id_(id), shared_(std::move(shared)), picker_(context), space_(context) {
 		lib::provider_of(id, provider_);
 		for (hui::ui::Skeleton &s : skeleton_) {
 			s.style.theme = context_.theme;
@@ -282,7 +283,7 @@ public:
 	bool focusable() const override { return connected_ && status_known_ && (signed_in_ || shared_->hub.sign_in_available(provider_)); }
 	bool dialog_open() const override {
 		return confirm_open_ || sort_open_ || search_open_ || details_open_ || details_amount_ > 0.02f || confirm_amount_ > 0.02f ||
-		       sort_amount_ > 0.02f || search_amount_ > 0.02f || picker_.visible();
+		       sort_amount_ > 0.02f || search_amount_ > 0.02f || picker_.visible() || space_.visible() || space_picking_;
 	}
 	bool wants_rail() const override { return want_rail_; }
 	std::span<const Hint> hints(bool) const override { return hints_; }
@@ -291,6 +292,8 @@ public:
 	bool back() override {
 		if (picker_.is_open())
 			return picker_.back();
+		if (space_.is_open())
+			return space_.back();   // Cancel: the rest is not queued
 		if (confirm_open_) {
 			confirm_open_ = false;
 			return true;
@@ -430,6 +433,9 @@ private:
 		details_amount_ = confirm_amount_ = sort_amount_ = search_amount_ = 0.0f;
 		if (picker_.is_open())
 			picker_.back();
+		// the question is the hub's and stays there: it is shown again when a library screen is back
+		space_.close();
+		space_picking_ = false;
 	}
 
 	// ---- geometry ----
@@ -685,6 +691,10 @@ private:
 	hui::ui::Keyboard keys_;
 
 	FolderPicker picker_;   // debrid-manager: Task 8
+	// debrid-manager: smart space. A queue that did not fit asks where the rest goes (the hub keeps the question, space_offer()): this
+	// dialog shows it, and "Choose a folder..." opens the folder picker above it.
+	SpaceDialog space_;
+	bool space_picking_ = false;   // the folder picker is for the question
 };
 
 // ---------- update ----------
@@ -746,13 +756,42 @@ void LibrarySection::update(const SectionFrame &f) {
 	picker_.update(f);
 	{
 		std::string chosen;
-		if (picker_.take_chosen(chosen) && !chosen.empty())
-			chosen_folder_ = chosen;
+		if (picker_.take_chosen(chosen) && !chosen.empty()) {
+			if (space_picking_)
+				hub().choose_space_folder(chosen);   // the rest of the selection goes there
+			else
+				chosen_folder_ = chosen;
+			space_picking_ = false;
+		}
+		if (space_picking_ && !picker_.is_open())
+			space_picking_ = false;   // closed without a folder: the question is asked again
+	}
+	// debrid-manager: smart space. The hub's question (a queue that did not fit) is shown by whichever library screen is up
+	const bool space_had_pad = space_.is_open();
+	space_.update(f);
+	if (!space_had_pad && !space_.visible() && !space_picking_ && !picker_.is_open()) {
+		if (const SpaceOffer *offer = hub().space_offer()) {
+			space_.open(*offer, hub().space_offer_title());
+			context_.navigation.want_focus = true;
+			f.feedback.play(Cue::modal_open);
+		}
+	}
+	{
+		const SpaceDialog::Answer answer = space_.take_answer();
+		switch (answer.kind) {
+		case SpaceDialog::Answer::Kind::Drive: hub().choose_space(answer.index); break;
+		case SpaceDialog::Answer::Kind::Folder:
+			space_picking_ = true;
+			picker_.open(hub().folder(), "Download to");
+			break;
+		case SpaceDialog::Answer::Kind::Cancel: hub().dismiss_space(); break;
+		case SpaceDialog::Answer::Kind::None: break;
+		}
 	}
 	// what the screens share is what the title keeps for next time
 	shared_->prefs.sort = shared_->sort;
 	shared_->prefs.quick = shared_->quick;
-	if (f.focused && !picker_.is_open()) {
+	if (f.focused && !picker_.is_open() && !space_had_pad && !space_.is_open()) {
 		if (confirm_open_)
 			input_confirm(f);
 		else if (sort_open_)
@@ -864,6 +903,11 @@ void LibrarySection::build_hints(Mode m, const Listing &l) {
 	hints_.clear();
 	if (picker_.is_open()) {
 		for (const Hint &h : picker_.hints())
+			hints_.push_back(h);
+		return;
+	}
+	if (space_.is_open()) {
+		for (const Hint &h : space_.hints())
 			hints_.push_back(h);
 		return;
 	}
@@ -1534,7 +1578,8 @@ void LibrarySection::draw(const SectionDraw &d) const {
 		draw_search(d);
 	if (confirm_amount_ > 0.005f)
 		draw_confirm(d);
-	picker_.draw(d);   // debrid-manager: Task 8: above the confirmation
+	space_.draw(d);    // debrid-manager: smart space: the question of where the rest goes, above the confirmation
+	picker_.draw(d);   // debrid-manager: Task 8: above the confirmation (and above that question)
 }
 
 void LibrarySection::draw_details(const SectionDraw &d) const {
@@ -1668,6 +1713,8 @@ void LibrarySection::draw_confirm(const SectionDraw &d) const {
 			std::string free = free_text_;
 			if (free.size() > 5 && free.compare(free.size() - 5, 5, " free") == 0)
 				free.resize(free.size() - 5);
+			else if (const size_t at = free.find(" free after"); at != std::string::npos)
+				free.erase(at, 5);   // "179 GB after downloads"
 			line("Free space", free);
 		}
 	}

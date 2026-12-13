@@ -272,6 +272,8 @@
       "cdn": "",
       "name": "Hollow.Crown.PS5.pkg",
       "path": "/data/debrid-manager/downloads/Hollow.Crown.PS5.pkg",
+      "folder": "/data/debrid-manager/downloads",
+      "need": 70866960384,
       "err": "Not enough space in the download folder: 12.4 GB needed, 3.1 GB free",
       "note": "",
       "complete": false,

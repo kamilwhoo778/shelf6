@@ -1,6 +1,10 @@
 {
  "ok": true,
  "free": 442381631488,
+ "free_now": 442381631488,
+ "pending": 0,
  "need": 0,
- "fits": true
+ "fits": true,
+ "why": "",
+ "root": "/data"
 }
