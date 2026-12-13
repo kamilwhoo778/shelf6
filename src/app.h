@@ -284,6 +284,7 @@ void dl_install_settings_get(int *auto_install, int *delete_after_install, char 
 // unpacked (unpacking off, or a part still missing) holds content nobody has seen.
 typedef struct {
     int id, ready, root_is_file, is_archive, unpacked;
+    int active; // queued, downloading, unpacking or moving, or a worker still holds it: nothing of it may be deleted
     char folder[1024], root[1800], path[1800], busy[64];
 } dl_output;
 dl_output *dl_outputs(int *count); // free() it
@@ -363,6 +364,10 @@ int smp_add(const char *path, const char *dest, int confirm, int base_first, sbu
 int smp_cancel(const char *path, sbuf *out); // POST /api/installs/cancel ("" = everything)
 void smp_rescan(void);                        // POST /api/installs/rescan
 int smp_dismiss(const char *path, sbuf *out);  // POST /api/installs/dismiss: off the Install screen; the files are never touched
+// POST /api/installs/delete: deletes the downloaded files of one Install item (path) or of one finished download (job id > 0)
+// through the one safe remover, and takes them off their lists. Returns the HTTP status; out gets the answer (the bytes freed,
+// or the plain reason nothing was deleted).
+int smp_delete_files(const char *path, int job_id, sbuf *out);
 int smp_scan(void);                           // asks ShadowMountPlus to scan again (after a title update): 1 when it answered
 int smp_game_path(const char *title_id, char *path, size_t len); // where it lists a title from: 1 when it answered, path "" if not listed
 void smp_icon(http_req *r);                   // GET /api/installs/icon?path=

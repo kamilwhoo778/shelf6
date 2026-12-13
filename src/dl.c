@@ -2820,6 +2820,7 @@ dl_output *dl_outputs(int *count) {
         char key[600];
         o->is_archive = arc_kind(j->name, key, sizeof key);
         o->unpacked = j->unpacked;
+        o->active = j->owners != 0 || busy(j);
         o->ready = j->state == J_DONE && j->complete && !j->waiting_parts && !j->owners;
         const char *why = "";
         switch (j->state) {

@@ -570,6 +570,26 @@ static void route_installs_dismiss(http_req *r) {
     sb_free(&b);
 }
 
+// POST installs/delete: path = an Install item, or job = a finished download: deletes its downloaded files (smp.c).
+static void route_installs_delete(http_req *r) {
+    char *path = malloc(1100), job[16] = "";
+    if (!path) {
+        json_err(r->fd, 500, "Out of memory.");
+        return;
+    }
+    form_get(r->body, "path", path, 1100);
+    form_get(r->body, "job", job, sizeof job);
+    int job_id = job[0] ? atoi(job) : 0;
+    sbuf b;
+    sb_init(&b);
+    int status = 400;
+    if (path[0] || job_id > 0) status = smp_delete_files(path, job_id, &b);
+    else sb_puts(&b, "{\"ok\":false,\"error\":\"Choose what to delete.\",\"code\":\"no_path\"}");
+    http_send_json(r->fd, status, &b);
+    sb_free(&b);
+    free(path);
+}
+
 static void route_installs_cancel(http_req *r) {
     char path[1100] = "";
     form_get(r->body, "path", path, sizeof path);
@@ -820,6 +840,7 @@ void api_handle(http_req *r) {
     else if (post && !strcmp(p, "installs/add")) route_installs_add(r);
     else if (post && !strcmp(p, "installs/cancel")) route_installs_cancel(r);
     else if (post && !strcmp(p, "installs/dismiss")) route_installs_dismiss(r);
+    else if (post && !strcmp(p, "installs/delete")) route_installs_delete(r);
     else if (post && !strcmp(p, "installs/rescan")) {
         smp_rescan();
         json_ok(r->fd);

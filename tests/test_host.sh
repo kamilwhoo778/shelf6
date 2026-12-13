@@ -5,7 +5,8 @@
 # transfers, direct links), the update check, title updates (a swap, refusals, rollback, waiting for the title,
 # recovery after a crash), installing finished downloads through a stand-in for ShadowMountPlus (classification,
 # the queue, folders and images, guards, delete after install, auto-install, the allow-list, the fallback through
-# shsrv), the health endpoint, the title header, the 404 at / (no page) and the release package (tools/package_title.py).
+# shsrv), deleting downloaded files at the user's request (an Install item, a whole finished download, and what is refused),
+# the health endpoint, the title header, the 404 at / (no page) and the release package (tools/package_title.py).
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 bin=$here/build/host/debrid-manager
@@ -2404,6 +2405,269 @@ curl -s -m 20 -H 'X-Debrid-Manager: 1' --data-urlencode "path=$(xpath PPSA86402-
 check "no base version: the records agree: it is confirmed and removed, as a patch is" x_wait_field PPSA86402-base.pkg cleanup deleted 60
 ictl blank_base_version=
 x_stop
+
+# ---------- deleting downloaded files at the user's request (POST installs/delete) ----------
+# Remove an Install item's files, or a whole finished download's, through the one safe remover. A copy of the app and of the
+# ShadowMountPlus stand-in of their own (ports 38xxx), so no other section can disturb it. File and title names here avoid
+# the words the allow-list test greps for.
+cport=38082 cmock=38343
+cbase=http://127.0.0.1:$cport
+cmockurl=http://127.0.0.1:$cmock
+cdl=$work/clean/dl cdata=$work/clean/data cmnt=$work/clean/mnt
+cout=$work/clean/outside
+mkdir -p "$cdl" "$cdata/homebrew" "$cmnt/usb0" "$cout/G"
+echo secret > "$cout/secret"; echo game > "$cout/G/eboot.bin"
+true > "$work/cmock.log"
+python3 -I "$here/tests/mock_smp.py" $cmock "$work/cmock.log" "$work" > "$work/cmock-server.log" 2>&1 &
+pids+=($!)
+for _ in $(seq 50); do curl -s -o /dev/null "$cmockurl/control/state" && break; sleep 0.1; done
+echo "/user 1000000000000" > "$work/clean-free"
+cenv=("${app_env[@]}" TORBOX_PORT=$cport TORBOX_APP_DIR=$work/app-clean TORBOX_DOWNLOADS=$cdl DEBRID_SMP_PORT=$cmock
+    DEBRID_TEST_FREE_FILE=$work/clean-free DEBRID_TEST_DATA=$cdata DEBRID_TEST_MNT=$cmnt DEBRID_TEST_VERIFY_MS=3000 DEBRID_TEST_SETTLE_MS=2500
+    DEBRID_TEST_DESTS_TTL_MS=200 DEBRID_TEST_USER=$work/clean/user DEBRID_TEST_APP_DB=$work/clean/app.db DEBRID_HOMEBREW_DIR=$work/clean/brew)
+env "${cenv[@]}" "$bin" >> "$work/app-clean.log" 2>&1 &
+cpid=$!
+pids+=($cpid)
+for _ in $(seq 50); do curl -s "$cbase/api/status" > /dev/null && break; sleep 0.1; done
+
+cget() { curl -s -m 20 "$cbase/api/$1"; }
+cpost() { local p=$1; shift; curl -s -m 60 -H 'X-Debrid-Manager: 1' "$@" "$cbase/api/$p"; }
+cctl() { curl -s -m 20 "$cmockurl/control?$1" > /dev/null; }
+cfield() { # path-suffix field: that field of the item whose path ends with the suffix
+    cget installs | jq_ "([i for i in d['items'] if i['path'].endswith('$1')] or [{}])[0].get('$2')"
+}
+cpath() { cget installs | jq_ "[i['path'] for i in d['items'] if i['path'].endswith('$1')][0]"; }
+cwait_item() { for _ in $(seq $(($2 * 10))); do [[ $(cfield "$1" path) != None ]] && return 0; sleep 0.1; done; return 1; }
+cwait_field() { # suffix field value seconds
+    for _ in $(seq $(($4 * 10))); do [[ $(cfield "$1" "$2") == "$3" ]] && return 0; sleep 0.1; done
+    echo "     $1 $2 is $(cfield "$1" "$2") ($(cfield "$1" error))"; return 1
+}
+cjob() { cget jobs | jq_ "([j for j in d['jobs'] if j['id']==$1] or [{}])[0].get('$2')"; }
+cwait_job() { for _ in $(seq $(($3 * 10))); do [[ $(cjob "$1" state) == "$2" ]] && return 0; sleep 0.1; done; echo "     job $1 is $(cjob "$1" state)"; return 1; }
+cmkpack() { python3 -I "$here/tests/make_install_pack.py" "$work/served/$1" "${@:2}"; }
+cfetch() { # zip subdir [more form args]: downloads a pack into $cdl/<subdir>, waits until it is unpacked, prints the job id
+    local id
+    id=$(cpost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/local/$1" -d "name=$1" \
+        --data-urlencode "folder=$cdl" --data-urlencode "subdir=$2" "${@:3}" | jq_ 'd.get("id", d.get("error"))')
+    cwait_job "$id" done 30 > /dev/null || return 1
+    sleep 0.3
+    echo "$id"
+}
+cdel() { # path-suffix [more form args]: POST installs/delete for that item; prints "<json> <http code>"
+    cpost installs/delete -w ' %{http_code}' --data-urlencode "path=$(cpath "$1")" "${@:2}"
+}
+cdelp() { cpost installs/delete -w ' %{http_code}' --data-urlencode "path=$1"; } # a path as the client gives it
+cdelj() { cpost installs/delete -w ' %{http_code}' -d "job=$1"; }
+rp() { # "<json> <code>" expression: prints the code and the expression over the JSON d (a tuple: its parts)
+    python3 -I -c 'import json,sys
+body, code = sys.argv[1].rsplit(" ", 1)
+d = json.loads(body)
+v = eval(sys.argv[2])
+print(code, *(v if isinstance(v, tuple) else (v,)))' "$1" "$2"
+}
+treehash() { # a folder: a hash of its names, kinds, sizes and links (not of what the files hold)
+    python3 -I -c '
+import hashlib, os, sys
+h = hashlib.sha1()
+for r, ds, fs in os.walk(sys.argv[1]):
+    ds.sort()
+    for n in sorted(ds + fs):
+        p = os.path.join(r, n)
+        st = os.lstat(p)
+        h.update(os.path.relpath(p, sys.argv[1]).encode() + b"%d %o" % (0 if os.path.isdir(p) or os.path.islink(p) else st.st_size, st.st_mode & 0o170000))
+        if os.path.islink(p): h.update(os.readlink(p).encode())
+print(h.hexdigest())' "$1"
+}
+treebytes() { # the bytes of the regular files below a path (a file: its own size); links are not followed
+    python3 -I -c '
+import os, sys
+p = sys.argv[1]
+print(os.path.getsize(p) if os.path.isfile(p) else sum(os.lstat(os.path.join(r, f)).st_size for r, _, fs in os.walk(p) for f in fs if not os.path.islink(os.path.join(r, f))))' "$1"
+}
+export -f cget cpost cfield cpath cjob treehash treebytes rp
+export cbase cdl cout cmockurl
+cstorage() { # the drives the stand-in lists: the internal one with its homebrew folder
+    python3 -I - "$cdata" "$cmnt" <<'PY' | curl -s --data-binary @- "$cmockurl/control/storage" > /dev/null
+import json, sys
+data, mnt = sys.argv[1], sys.argv[2]
+def fs(free): return {"total_bytes": 1000 * 10**9, "free_bytes": free, "available_bytes": free, "used_bytes": 0, "read_only": False}
+print(json.dumps({"mounts": [dict(fs(500 * 10**9), source="/dev/da0p1", mount_point=mnt + "/usb0", filesystem="exfatfs")],
+                  "destinations": [dict(fs(500 * 10**9), path=data + "/homebrew", mount_point=data, filesystem="ufs")]}))
+PY
+}
+cstorage
+cpost settings -d unpack=1 -d delete=0 -d auto_install=0 -d delete_after_install=0 -d auto_remove_completed=0 \
+    --data-urlencode "install_destination=$cdata/homebrew" > /dev/null
+cget installs > /dev/null; cget installs/destinations > /dev/null; sleep 1.5 # the first look starts the detection and the polling
+
+# --- one Install item: a package (nothing else of its download changes)
+cmkpack clean1.zip "pkg,CLEAN1-A.pkg,PPSA9C101,base,01.000.000" "pkg,CLEAN1-B.pkg,PPSA9C102,base,01.000.000" \
+    "pkg,CLEAN1-C.pkg,PPSA9C103,base,01.000.000"
+c1job=$(cfetch clean1.zip clean1)
+check "delete files: a pack of three packages is downloaded and listed" cwait_item CLEAN1-C.pkg 15
+c1a=$(cpath CLEAN1-A.pkg)
+c1_before=$(treehash "$cdl/clean1")
+r=$(cdel CLEAN1-A.pkg)
+check "delete files: a package goes, and the answer says the bytes freed (200, true, 100000, no job)" test "$(rp "$r" 'd["ok"], d["freed"], d["removed_jobs"]')" = "200 True 100000 0"
+check "delete files: its file is gone, the other two and the archive are not" bash -c "test ! -e '$c1a' && test -s '$cdl/clean1/CLEAN1-B.pkg' && test -s '$cdl/clean1/CLEAN1-C.pkg' && test -s '$cdl/clean1/clean1.zip'"
+check "delete files: it left the list, the others stayed, and the download is still on the Downloads list" bash -c \
+    "[[ \$(cget installs | jq_ 'sorted(i[\"name\"] for i in d[\"items\"])') == \"['CLEAN1-B.pkg', 'CLEAN1-C.pkg']\" && \$(cjob $c1job state) == done ]]"
+check "delete files: it is logged with its path and bytes" grep -q "installs: deleted $c1a at the user's request (100000 bytes)" "$work/app-clean/log.txt"
+cpost installs/rescan -X POST > /dev/null; sleep 2.5
+check "delete files: a new listing does not bring it back" bash -c "[[ \$(cfield CLEAN1-A.pkg path) == None && \$(cfield CLEAN1-B.pkg path) != None ]]"
+r=$(cdelp "$c1a")
+check "delete files: asking again for what is gone is refused (404, not on the list)" test "$(rp "$r" 'd["ok"], d["code"]')" = "404 False not_listed"
+
+# --- one Install item: a game folder (a link inside it is removed, never followed) and an image
+cmkpack clean2.zip "game,CleanGame,PPSA9C201,01.000.000" "image,clean2.exfat"
+cfetch clean2.zip clean2 > /dev/null
+check "delete files: a game folder and an image are listed" cwait_item clean2.exfat 15
+check "delete files: ... and the folder" cwait_item CleanGame 15
+ln -s "$cout" "$cdl/clean2/CleanGame/extlink"
+c2g=$(cpath CleanGame)
+c2_bytes=$(treebytes "$c2g")
+r=$(cdel CleanGame)
+check "delete files: the folder goes with its link; the answer is the bytes of its files ($c2_bytes)" test "$(rp "$r" 'd["ok"], d["freed"]')" = "200 True $c2_bytes"
+check "delete files: the folder is gone, the link's target is not, the image and the archive are" bash -c \
+    "test ! -e '$c2g' && test ! -L '$c2g/extlink' && test -f '$cout/secret' && test -f '$cout/G/eboot.bin' && test -s '$cdl/clean2/clean2.exfat' && test -s '$cdl/clean2/clean2.zip'"
+r=$(cdel clean2.exfat)
+check "delete files: an image goes" test "$(rp "$r" 'd["ok"], d["freed"]')" = "200 True 100000"
+check "delete files: only the archive is left of that download" bash -c "[[ \$(ls $cdl/clean2) == clean2.zip ]]"
+
+# --- a whole finished download: its output, the archive with it, its job leaves the Downloads list
+cmkpack clean3.zip "pkg,CLEAN3-A.pkg,PPSA9C301,base,01.000.000" "game,CleanTree,PPSA9C302,01.000.000"
+c3job=$(cfetch clean3.zip clean3)
+check "delete files: a download with a package and a game folder is listed" cwait_item CleanTree 15
+c3_bytes=$(treebytes "$cdl/clean3")
+c1_after=$(treehash "$cdl/clean1")
+r=$(cdelj "$c3job")
+check "delete files: its whole output is deleted and the answer is its bytes ($c3_bytes), one job" test "$(rp "$r" 'd["ok"], d["freed"], d["removed_jobs"]')" = "200 True $c3_bytes 1"
+check "delete files: the output folder, the archive and the items are gone" bash -c \
+    "test ! -e '$cdl/clean3' && [[ \$(cjob $c3job state) == None ]] && [[ \$(cfield CLEAN3-A.pkg path) == None && \$(cfield CleanTree path) == None ]]"
+check "delete files: another download and the download folder are untouched" bash -c "[[ \$(treehash $cdl/clean1) == $c1_after ]] && test -d '$cdl'"
+check "delete files: a download that is gone is not on the list (404)" test "$(rp "$(cdelj "$c3job")" 'd["code"]')" = "404 not_listed"
+
+# --- two jobs of one output folder: it goes once, and both leave the list
+cmkpack clean4a.zip "pkg,CLEAN4-A.pkg,PPSA9C401,base,01.000.000"
+cmkpack clean4b.zip "pkg,CLEAN4-B.pkg,PPSA9C402,base,01.000.000"
+c4a=$(cfetch clean4a.zip clean4)
+c4b=$(cfetch clean4b.zip clean4)
+check "delete files: two downloads share one folder" bash -c "test -s $cdl/clean4/CLEAN4-A.pkg && test -s $cdl/clean4/CLEAN4-B.pkg"
+r=$(cdelj "$c4a")
+check "delete files: deleting one deletes the folder and takes both jobs off the list (2 jobs)" test "$(rp "$r" 'd["ok"], d["removed_jobs"]')" = "200 True 2"
+check "delete files: the folder and both jobs are gone" bash -c "test ! -e '$cdl/clean4' && [[ \$(cjob $c4a state) == None && \$(cjob $c4b state) == None ]]"
+
+# --- a partly downloaded job (paused): its half file goes too, with or without a folder of its own
+for kind in file folder; do
+    sub=""; [[ $kind == folder ]] && sub=cleanpart
+    id=$(cpost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((40 * 1048576))?rate=2000000" \
+        --data-urlencode "folder=$cdl" --data-urlencode "subdir=$sub" -d name=cleanhalf-$kind.bin | jq_ 'd["id"]')
+    sleep 2
+    cpost jobs/pause -d "id=$id" > /dev/null
+    check "delete files: a paused download ($kind) holds its half file" cwait_job "$id" paused 20
+    check "delete files: ... as a .part file" bash -c "ls $cdl/${sub:+$sub/}cleanhalf-$kind.bin.part > /dev/null"
+    r=$(cdelj "$id")
+    check "delete files: a paused download ($kind) is deleted with its half file" test "$(rp "$r" 'd["ok"], d["freed"] > 0, d["removed_jobs"]')" = "200 True True 1"
+    check "delete files: ... nothing of it is left and it left the list" bash -c "! ls $cdl/${sub:+$sub/}cleanhalf-$kind.bin* 2>/dev/null | grep -q . && [[ \$(cjob $id state) == None ]]"
+done
+check "delete files: the folder of a paused download goes with it" test ! -e "$cdl/cleanpart"
+
+# --- refused: a download that is still going, alone or beside a finished one in the same folder
+cmkpack clean5.zip "pkg,CLEAN5-A.pkg,PPSA9C501,base,01.000.000"
+c5job=$(cfetch clean5.zip clean5)
+busy=$(cpost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((30 * 1048576))?rate=1000000" \
+    --data-urlencode "folder=$cdl" -d subdir=clean5 -d name=CLEAN5-busy.bin | jq_ 'd["id"]')
+sleep 1.5
+check "refused: (a download still runs into the folder)" test "$(cjob "$busy" state)" = downloading
+r=$(cdelj "$c5job")
+check "refused: a finished download is kept while another into its folder still runs (409, busy)" test "$(rp "$r" 'd["ok"], d["code"], d["error"]')" = "409 False busy Another download into the same folder is still working."
+r=$(cdelj "$busy")
+check "refused: the running download itself (409, busy, 'still downloading', what to do)" test "$(rp "$r" 'd["code"], d["error"]')" = "409 busy It is still downloading. Cancel it first, or wait until it has finished."
+r=$(cdelp "$cdl/clean5/CLEAN5-A.pkg")
+check "refused: its item is not listed while its folder is not finished (404)" test "$(rp "$r" 'd["ok"]')" = "404 False"
+check "refused: nothing of the finished download was deleted" bash -c "test -s $cdl/clean5/CLEAN5-A.pkg && test -s $cdl/clean5/clean5.zip && test -e $cdl/clean5/CLEAN5-busy.bin.part"
+cpost jobs/cancel -d id="$busy" > /dev/null
+check "refused: (the running download is cancelled)" cwait_job "$busy" cancelled 20
+cpost jobs/remove -d id="$busy" > /dev/null
+
+# --- refused: an install that runs, or waits in ShadowMountPlus's queue; ... and once it has finished the item may go, and
+# the game stays installed (nothing is ever uninstalled)
+cmkpack clean6.zip "pkg,CLEAN6-A.pkg,PPSA9C601,base,01.000.000" "pkg,CLEAN6-B.pkg,PPSA9C602,base,01.000.000"
+c6job=$(cfetch clean6.zip clean6)
+check "refused: (two packages to install)" cwait_item CLEAN6-B.pkg 15
+cctl install_ms=6000
+cpost installs/add --data-urlencode "path=$(cpath CLEAN6-A.pkg)" > /dev/null
+check "refused: (an install runs)" cwait_field CLEAN6-A.pkg state installing 15
+c6_before=$(treehash "$cdl/clean6")
+r=$(cdel CLEAN6-A.pkg)
+check "refused: the package that is being installed (409, busy, 'Cancel it first')" test "$(rp "$r" 'd["code"], d["error"]')" = "409 busy This is being installed. Cancel it first."
+r=$(cdelj "$c6job")
+check "refused: the whole download while an install of it runs (409, busy)" test "$(rp "$r" 'd["code"], d["error"]')" = "409 busy Another install still needs these files."
+check "refused: nothing of it changed" test "$(treehash "$cdl/clean6")" = "$c6_before"
+check "refused: (the install finishes)" cwait_field CLEAN6-A.pkg state installed 30
+cctl install_ms=600
+r=$(cdel CLEAN6-A.pkg)
+check "installed: its package may go now" test "$(rp "$r" 'd["ok"], d["freed"]')" = "200 True 100000"
+check "installed: ... and the game is still installed (ShadowMountPlus was not asked to remove it)" bash -c \
+    "[[ \$(curl -s $cmockurl/control/state | jq_ 'd[\"games\"][\"PPSA9C601\"][\"installed\"]') == True ]] && test ! -e '$cdl/clean6/CLEAN6-A.pkg' && test -s '$cdl/clean6/CLEAN6-B.pkg'"
+# another client's queue entry that lies inside the item's files
+curl -s -m 5 --data-binary "{\"path\":\"$cdl/clean6/CLEAN6-B.pkg/part.bin\",\"title_id\":\"PPSA9C699\"}" "$cmockurl/control/queue" > /dev/null
+r=$(cdel CLEAN6-B.pkg)
+check "refused: an entry of ShadowMountPlus's queue inside the item keeps it (409, busy)" test "$(rp "$r" 'd["code"], d["error"]')" = "409 busy Another install still needs these files."
+check "refused: ... its file is there" test -s "$cdl/clean6/CLEAN6-B.pkg"
+check "no uninstall: (so far) ShadowMountPlus was never asked to delete, uninstall or eject anything" bash -c "! grep -qi 'delete\|uninstall\|eject\|REFUSED' $work/cmock.log"
+curl -s -m 5 "$cmockurl/control/reset" > /dev/null # (this forgets the queue entry, the games, the drives and its log)
+cstorage; sleep 0.5; cget installs/destinations > /dev/null
+
+# --- refused: a game that ShadowMountPlus runs from the downloaded files (an in-place source)
+cmkpack clean7.zip "game,CleanInPlace,PPSA9C701,01.000.000"
+c7job=$(cfetch clean7.zip clean7)
+check "in place: (a game folder to install)" cwait_item CleanInPlace 15
+cctl inplace=1
+cpost installs/add --data-urlencode "path=$(cpath CleanInPlace)" > /dev/null
+check "in place: (it is installed, and the console runs it from the downloaded files)" cwait_field CleanInPlace state installed 40
+cctl inplace=
+c7_before=$(treehash "$cdl/clean7")
+r=$(cdel CleanInPlace)
+check "in place: the game folder is refused with the reason (409, in_place)" test "$(rp "$r" 'd["ok"], d["code"], d["error"]')" = "409 False in_place The console runs this game from these files, so they stay."
+r=$(cdelj "$c7job")
+check "in place: so is the whole download (409, in_place)" test "$(rp "$r" 'd["code"], d["error"]')" = "409 in_place The console runs this game from these files, so they stay."
+check "in place: nothing of it changed" test "$(treehash "$cdl/clean7")" = "$c7_before"
+
+# --- refused: what is not a download's file (a path outside, a link, the download folder itself, '..'), nothing changes
+cmkpack clean8.zip "game,CleanSwap,PPSA9C801,01.000.000"
+cfetch clean8.zip clean8 > /dev/null
+cwait_item CleanSwap 15 > /dev/null || true
+swap=$(cpath CleanSwap)
+out_before=$(treehash "$cout"); dl_before=$(treehash "$cdl")
+for bad in "/etc/passwd" "$cout/secret" "$cout/G" "$cdl" "$cdl/clean8" "$cdl/clean8/../clean1" "$cdl/../outside/secret" "relative/path"; do
+    r=$(cdelp "$bad")
+    check "refused: '${bad#"$work/"}' is not an item (404)" test "$(rp "$r" 'd["ok"]')" = "404 False"
+done
+check "refused: ... and nothing changed" bash -c "[[ \$(treehash $cout) == $out_before && \$(treehash $cdl) == $dl_before ]]"
+rm -rf "$swap"; ln -s "$cout/G" "$swap"
+r=$(cpost installs/delete -w ' %{http_code}' --data-urlencode "path=$swap")
+check "refused: a game folder swapped for a link out of the download is refused (403)" test "$(rp "$r" 'd["ok"], d["code"]')" = "403 False not_a_download"
+check "refused: ... the link and what it points to are as they were" bash -c "test -L '$swap' && test -f '$cout/G/eboot.bin' && [[ \$(treehash $cout) == $out_before ]]"
+rm -f "$swap"
+
+# --- the files are gone already, no job, no request
+cmkpack clean9.zip "pkg,CLEAN9-A.pkg,PPSA9C901,base,01.000.000"
+c9job=$(cfetch clean9.zip clean9)
+rm -rf "$cdl/clean9"
+r=$(cdelj "$c9job")
+check "gone: a download whose files were removed by hand: 404 'no longer there', the job stays for Remove from list" test "$(rp "$r" 'd["code"], d["error"]')" = "404 missing The files are no longer there."
+check "gone: ... it is still on the list until it is removed" test "$(cjob "$c9job" state)" = done
+cpost jobs/remove -d id="$c9job" > /dev/null
+check "request: neither path nor job is a 400" test "$(rp "$(cpost installs/delete -X POST -w ' %{http_code}')" 'd["code"]')" = "400 no_path"
+check "request: a job that does not exist is a 404" test "$(rp "$(cdelj 99999)" 'd["code"]')" = "404 not_listed"
+check "request: without the app header it is refused (403)" bash -c "[[ \$(curl -s -o /dev/null -w '%{http_code}' -d job=1 $cbase/api/installs/delete) == 403 ]]"
+
+# --- nothing but the allowed calls reached ShadowMountPlus, and the service lived through all of it
+check "no uninstall: ShadowMountPlus was never asked to delete, uninstall or eject anything" bash -c "! grep -qi 'delete\|uninstall\|eject\|REFUSED' $work/cmock.log"
+check "the app is still running" kill -0 "$cpid"
+kill "$cpid" 2>/dev/null || true
+wait "$cpid" 2>/dev/null || true
 
 ipost quit -X POST > /dev/null
 sleep 1
