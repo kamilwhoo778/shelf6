@@ -330,6 +330,22 @@ public:
 		(void)fb;
 	}
 
+	// Triangle and Square from the rail: Search and Sort, as the buttons do in the grid, for a signed-in library the service answers for
+	RailFacts rail_facts() const override {
+		RailFacts facts;
+		facts.library_ready = connected_ && sort_and_search_on(mode_) && !dialog_open();
+		return facts;
+	}
+	RailResult run_rail_action(RailAction action, hui::ui::Feedback &fb) override {
+		if (!rail_facts().library_ready)
+			return RailResult::None;
+		switch (action) {
+		case RailAction::Search: open_search(fb); return RailResult::NeedsFocus;
+		case RailAction::Sort: open_sort(fb); return RailResult::NeedsFocus;
+		default: return RailResult::None;
+		}
+	}
+
 private:
 	using Listing = LibraryHub::Listing;
 
@@ -360,6 +376,8 @@ private:
 		}
 	}
 	bool bar_usable(Mode m) const { return m == Mode::Grid || m == Mode::Empty || (m == Mode::Loading && signed_in_); }
+	// Sort and Search are there in every state but the signed-out card and the first load before the sign-in is known
+	bool sort_and_search_on(Mode m) const { return !(m == Mode::SignedOut || (m == Mode::Loading && !signed_in_)); }
 	bool filtering() const { return !shared_->query.empty() || shared_->quick.any(); }
 	const char *primary_label(Primary p) const {
 		switch (p) {
@@ -548,6 +566,14 @@ private:
 	// Task 8: the folder picker. It changes where `plan_` downloads to; the confirmation shows the new folder.
 	void choose_destination() {
 		picker_.open(chosen_folder_.empty() ? hub().folder() : chosen_folder_, "Download to");
+	}
+
+	// ---- sort ----
+	void open_sort(hui::ui::Feedback &fb) {
+		sort_open_ = true;
+		sort_focus_ = static_cast<int>(shared_->sort);
+		sort_pill_.snap(sort_row(sort_focus_));
+		fb.play(Cue::modal_open);
 	}
 
 	// ---- search ----
@@ -882,7 +908,7 @@ void LibrarySection::build_hints(Mode m, const Listing &l) {
 	}
 	if (primary_ != Primary::None)
 		hints_.push_back({Button::cross, primary_ == Primary::SignIn ? "Sign in" : primary_ == Primary::Retry ? "Try again" : "Select"});
-	if (m == Mode::SignedOut || (m == Mode::Loading && !signed_in_))
+	if (!sort_and_search_on(m))
 		return;
 	if (bar_ >= 0)
 		hints_.push_back({Button::cross, shared_->quick.has(static_cast<lib::Quick>(bar_)) ? "Turn off" : "Turn on"});
@@ -988,16 +1014,12 @@ void LibrarySection::input_grid(const SectionFrame &f, const Listing &l, Mode m)
 		if (pad.is_pressed(Action::confirm))
 			run_primary(primary_, f.feedback);
 	}
-	if (m == Mode::SignedOut || (m == Mode::Loading && !signed_in_))
+	if (!sort_and_search_on(m))
 		return;
-	if (pad.is_pressed(Action::west)) {
-		sort_open_ = true;
-		sort_focus_ = static_cast<int>(shared_->sort);
-		sort_pill_.snap(sort_row(sort_focus_));
-		f.feedback.play(Cue::modal_open);
-	} else if (pad.is_pressed(Action::north)) {
+	if (pad.is_pressed(Action::west))
+		open_sort(f.feedback);
+	else if (pad.is_pressed(Action::north))
 		open_search(f.feedback);
-	}
 }
 
 void LibrarySection::input_details(const SectionFrame &f) {

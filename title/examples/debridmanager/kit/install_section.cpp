@@ -207,6 +207,20 @@ public:
 		pending_age_ = 0.0f;
 	}
 
+	// Triangle from the rail: Look again, as in the list (Square is the focused item's action, so it stays there). The list may be empty:
+	// then the rail is the only place to press it.
+	RailFacts rail_facts() const override {
+		RailFacts facts;
+		facts.look_again = connected_ && !dialog_open();
+		return facts;
+	}
+	RailResult run_rail_action(RailAction action, hui::ui::Feedback &fb) override {
+		if (action != RailAction::LookAgain || !rail_facts().look_again)
+			return RailResult::None;
+		look_again(fb);
+		return RailResult::Done;
+	}
+
 	void update(const SectionFrame &f) override;
 	void draw(const SectionDraw &d) const override;
 
@@ -259,6 +273,7 @@ private:
 	void build_hints();
 
 	void input_grid(const SectionFrame &f);
+	void look_again(hui::ui::Feedback &fb);
 	void input_details(const SectionFrame &f);
 	void input_picker(const SectionFrame &f);
 	void input_prompt(const SectionFrame &f);
@@ -727,12 +742,16 @@ void InstallSection::input_grid(const SectionFrame &f) {
 			}
 		}
 	}
-	if (pad.is_pressed(Action::north)) {
-		flow_.rescan();
-		context_.source.refresh();
-		context_.toasts.push("Looking for things to install...", ToastKind::Info, 2.5f);
-		f.feedback.play(Cue::tab);
-	}
+	if (pad.is_pressed(Action::north))
+		look_again(f.feedback);
+}
+
+// △ in the list and from the rail: ask the service to scan again
+void InstallSection::look_again(hui::ui::Feedback &fb) {
+	flow_.rescan();
+	context_.source.refresh();
+	context_.toasts.push("Looking for things to install...", ToastKind::Info, 2.5f);
+	fb.play(Cue::tab);
 }
 
 void InstallSection::input_details(const SectionFrame &f) {

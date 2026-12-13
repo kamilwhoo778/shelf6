@@ -500,7 +500,15 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("install-progress", "Install running: the queue strip with its filament and Cancel, and the cards' own progress", "cross", install_progress) \
 	DM_SCENE("install-no-smp", "ShadowMountPlus is missing: the banner, and packages left to the console's installer", "cross", install_no_smp) \
 	DM_SCENE("install-cancel-all", "Cancel all in the queue strip asks first: the safe choice (Keep installing) is focused", "cross,up,cross", install_progress) \
-	DM_SCENE("install-dismiss", "Remove from list (triangle in the details) asks first and says the files stay", "cross,cross,triangle", install_ready)
+	DM_SCENE("install-dismiss", "Remove from list (triangle in the details) asks first and says the files stay", "cross,cross,triangle", install_ready) \
+	DM_SCENE("rail-library", "TorBox with the focus on the left menu: the hint bar adds Sort and Search", "", library_torbox) \
+	DM_SCENE("rail-search", "Triangle on the left menu of TorBox opens Search: the keyboard is up and the focus is in the content", "triangle", library_torbox) \
+	DM_SCENE("rail-search-closed", "Circle closes that Search: the cards have the focus again, as after a Search opened there", "triangle,circle", library_torbox) \
+	DM_SCENE("rail-sort", "Square on the left menu of TorBox opens Sort", "square", library_torbox) \
+	DM_SCENE("rail-library-signed-out", "TorBox signed out, focus on the left menu: no Sort or Search in the hint bar, and the buttons do nothing", "triangle,square", library_signed_out) \
+	DM_SCENE("rail-downloads", "Downloads with finished entries, focus on the left menu: the hint bar adds Clear finished", "", downloads_mixed) \
+	DM_SCENE("rail-downloads-empty", "Downloads with nothing in it, focus on the left menu: no Clear finished", "triangle", downloads_empty) \
+	DM_SCENE("rail-install", "Install, focus on the left menu: the hint bar adds Look again, and Triangle looks", "triangle", install_ready)
 
 const std::vector<Scene> registry = {
 #define DM_SCENE(name, description, input, factory) { name, description, input, factory, 0 },

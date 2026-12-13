@@ -225,6 +225,18 @@ public:
 	std::span<const Hint> hints(bool) const override { return hints_; }
 	Rect focus_rect() const override { return focus_rect_; }
 
+	// Triangle from the rail: Clear finished, the same flow as in the list, whatever the list's own focus (Square is "More" for an item)
+	RailFacts rail_facts() const override {
+		RailFacts facts;
+		facts.clear_finished = connected_ && counts_.finished > 0 && !dialog_open();
+		return facts;
+	}
+	RailResult run_rail_action(RailAction action, hui::ui::Feedback &fb) override {
+		if (action != RailAction::ClearFinished || !rail_facts().clear_finished)
+			return RailResult::None;
+		return clear_finished(fb) ? RailResult::NeedsFocus : RailResult::Done;
+	}
+
 	bool back() override {
 		if (picker_.is_open())
 			return picker_.back();
@@ -296,6 +308,7 @@ private:
 	const dl::Item *focused_item() const { return cell_ >= 0 && static_cast<size_t>(cell_) < rows_.size() ? &rows_[static_cast<size_t>(cell_)] : nullptr; }
 
 	void run(const dl::Action &action, const dl::Item &item, hui::ui::Feedback &fb);
+	bool clear_finished(hui::ui::Feedback &fb);
 	void send(Request request);
 	void open_menu(const dl::Item &item, hui::ui::Feedback &fb);
 	void open_password(const dl::Item &item);
@@ -847,25 +860,30 @@ void DownloadsSection::input_list(const SectionFrame &f) {
 			open_menu(*it, f.feedback);
 		}
 	}
-	if (pad.is_pressed(Action::north) && counts_.finished > 0) {
-		if (kConfirmClear) {
-			dl::Action ask;
-			ask.kind = dl::ActionKind::Remove;
-			ask.confirm = true;
-			ask.heading = "Clear finished downloads?";
-			ask.body = "Finished downloads leave the list. Their files stay on the console.";
-			ask.yes = "Clear";
-			ask.no = "Keep them";
-			confirm_open_ = true;
-			confirm_key_.clear();
-			confirm_action_ = ask;
-			confirm_focus_ = 1;
-			f.feedback.play(Cue::modal_open);
-		} else {
-			send(dl::clear_request());
-			f.feedback.play(Cue::select);
-		}
+	if (pad.is_pressed(Action::north) && counts_.finished > 0)
+		clear_finished(f.feedback);
+}
+
+// Clear finished: from △ in the list and from the rail. True when it asked first (a confirmation is open and takes the pad).
+bool DownloadsSection::clear_finished(hui::ui::Feedback &fb) {
+	if (kConfirmClear) {
+		dl::Action ask;
+		ask.kind = dl::ActionKind::Remove;
+		ask.confirm = true;
+		ask.heading = "Clear finished downloads?";
+		ask.body = "Finished downloads leave the list. Their files stay on the console.";
+		ask.yes = "Clear";
+		ask.no = "Keep them";
+		confirm_open_ = true;
+		confirm_key_.clear();
+		confirm_action_ = ask;
+		confirm_focus_ = 1;
+		fb.play(Cue::modal_open);
+		return true;
 	}
+	send(dl::clear_request());
+	fb.play(Cue::select);
+	return false;
 }
 
 void DownloadsSection::input_menu(const SectionFrame &f) {

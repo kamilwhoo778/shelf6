@@ -4,6 +4,8 @@
 
 Everything is done with the controller. **L1** and **R1** switch between TorBox, Real-Debrid, Premiumize, Downloads, Install and Settings, and the bar at the bottom of the screen always shows what each button does right now. **✕** selects, **○** closes a panel or dialog or, on a screen, moves back to the list of sections, and **OPTIONS** opens the menu (it can close the app).
 
+**△** and **□** also work while the list of sections has the focus: in a signed-in TorBox, Real-Debrid or Premiumize they open Search and Sort, **△** clears finished downloads in Downloads and looks again in Install, and the bar at the bottom shows which are available.
+
 ![A TorBox library: two columns of cards, the focused one lifted](ui/app-library.png)
 
 *Rendered by the app's preview tool on a Mac from sample data; on the PS5 it looks the same. The names are made up.*

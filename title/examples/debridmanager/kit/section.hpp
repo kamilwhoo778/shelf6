@@ -23,6 +23,7 @@
 #include "../core/installs.hpp"
 #include "../core/light.hpp"
 #include "../core/preferences.hpp"
+#include "../core/rail_shortcuts.hpp"
 #include "../core/results.hpp"
 #include "../core/shell_model.hpp"
 #include "../core/source.hpp"
@@ -163,6 +164,13 @@ public:
 	// The rectangle of what has focus (the card, row, chip or tab, in canvas pixels, as laid out: not the lifted one), for the amber light
 	// to follow and to bloom around. A zero-size rect: no preference.
 	virtual hui::gfx::Rect focus_rect() const { return {}; }
+
+	// debrid-manager: Triangle and Square from the rail (core/rail_shortcuts.hpp decides which shortcut each section has). The facts it reads
+	// about this section right now (every one false while a dialog or panel is open), and the running of the shortcut it chose: the same
+	// code, sounds included, as the button does in the content. Done: it acted and opened nothing; NeedsFocus: it opened something
+	// that takes the pad, so the shell moves the focus to the content.
+	virtual RailFacts rail_facts() const { return {}; }
+	virtual RailResult run_rail_action(RailAction action, hui::ui::Feedback &feedback) { return RailResult::None; }
 
 	// debrid-manager: the entries this section adds to the OPTIONS menu, above Settings ("Go to top"); the list should not change while
 	// the menu is open. Choosing one calls run_menu_action(index) and closes the menu.

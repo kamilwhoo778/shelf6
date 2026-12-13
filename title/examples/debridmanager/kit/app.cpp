@@ -375,6 +375,7 @@ void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb)
 		show_whats_new_once(fb);
 	Section &section = *sections_[static_cast<size_t>(current_)];
 	InputFrame forward = input;
+	const int shown_at_start = current_;
 
 	const bool dialog = section.dialog_open();
 	// L1 and R1 cycle the sections from anywhere (not under a dialog)
@@ -424,6 +425,26 @@ void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb)
 			fb.play(Cue::select);
 			forward.pressed &= ~hui::action_bit(hui::Action::confirm);
 			forward.nav = hui::Direction::none;
+		}
+	}
+
+	// debrid-manager: Triangle and Square from the rail do what the section offers there (core/rail_shortcuts.hpp: Search and Sort in a
+	// library, Clear finished in Downloads, Look again in Install). Not on a frame that moved the selection, whose section has not
+	// updated yet. A shortcut that opened something that takes the pad moves the focus to the content, and the press is not handed on.
+	if (zone_ == Zone::Rail && current_ == shown_at_start) {
+		struct Press {
+			hui::Action pad;
+			RailButton button;
+		};
+		for (const Press press : {Press{hui::Action::north, RailButton::Triangle}, Press{hui::Action::west, RailButton::Square}}) {
+			if (!input.is_pressed(press.pad))
+				continue;
+			const RailAction action = rail_action(current(), now.rail_facts(), press.button);
+			if (action == RailAction::None)
+				continue;
+			zone_ = zone_after_rail_shortcut(now.run_rail_action(action, fb));
+			forward.pressed &= ~(hui::action_bit(hui::Action::north) | hui::action_bit(hui::Action::west));
+			break;
 		}
 	}
 
@@ -988,6 +1009,9 @@ void App::draw_hints(DrawList &list, float alpha) const {
 			hints.push_back({Button::dpad, "Choose"});
 			if (section.focusable())
 				hints.push_back({Button::cross, "Open"});
+			// debrid-manager: the shortcuts the rail offers right now (core/rail_shortcuts.hpp), in the content's own words
+			for (const RailShortcut &shortcut : rail_shortcuts(current(), section.rail_facts()))
+				hints.push_back({shortcut.button == RailButton::Triangle ? Button::triangle : Button::square, shortcut.label});
 		}
 		// debrid-manager: L1/R1 are ignored while a dialog or panel is open, so the hint goes too
 		if (!section.dialog_open())
