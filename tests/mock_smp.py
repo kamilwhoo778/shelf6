@@ -19,6 +19,7 @@ Test control (not part of the real API):
                                   drop_eboot, inplace (1: the game is registered from its source), fail (comma list of title ids
                                   whose install fails), skip_register (title ids that finish without being installed),
                                   patch_version (what an installed patch reports), no_icon, delay_ms (every answer waits),
+                                  games_delay_ms (only the list of games waits),
                                   blank_base_version (an installed base reports no base_version, which SMP documents as possible),
                                   copy_file_mode, copy_dir_mode (octal: the modes the copy of a folder ends up with, as on a drive
                                   that keeps modes of its own), copy_modes (name:octal,name:octal: files of those names get
@@ -332,6 +333,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.err(500, 5, "mock failure")
         if int(S.cfg.get("delay_ms", 0)):
             time.sleep(int(S.cfg["delay_ms"]) / 1000.0)
+        if name == "games" and int(S.cfg.get("games_delay_ms", 0)):  # only the list of games is slow
+            time.sleep(int(S.cfg["games_delay_ms"]) / 1000.0)
         with LOCK:
             fn(body)
 

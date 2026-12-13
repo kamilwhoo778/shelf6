@@ -2886,6 +2886,24 @@ if [[ $(id -u) != 0 ]]; then
     cexpect "partial: ... it is refused if someone tries to install it (409, partial)" "409 partial" "$(rp "$r" 'd["code"]')"
     check "partial: ... the service says that it deleted part of it" grep -q "could only be deleted in part" "$work/app-clean/log.txt"
     check "partial: ... and wrote down that it is not whole (it stays in installs.txt for a restart)" grep -q "^P	$c17\$" "$work/app-clean/installs.txt"
+    # asked again while it still cannot go: the note is an X while the deletion runs (a restart in it is told), the files stay marked as
+    # partly there, and when it takes nothing the note is the P it was
+    true > "$work/clean-hold"
+    r=$(cquery --data-urlencode "path=$c17"); c17_tok=$(rp "$r" 'd["token"]'); c17_tok=${c17_tok#* }
+    r=$(cpost installs/delete -w ' %{http_code}' --data-urlencode "path=$c17" -d "token=$c17_tok")
+    c17_id=$(rp "$r" 'd["id"]'); c17_id=${c17_id#* }
+    check "partial: asked again, the note says that it may not end (the P becomes an X in the file)" bash -c "grep -q '^X	$c17\$' '$work/app-clean/installs.txt' && ! grep -q '^P	$c17\$' '$work/app-clean/installs.txt'"
+    cpost installs/rescan -X POST > /dev/null; sleep 3
+    cexpect "partial: ... while it runs the files are being deleted, and still partly there" "True True" "$(cfield CleanPart deleting) $(cfield CleanPart partial)"
+    rm -f "$work/clean-hold"
+    check "partial: (the deletion ends)" cwait_delete "$c17_id" 20
+    cexpect "partial: ... it could not remove more (failed, kept)" "kept failed" "$(rp "$(cresult "$c17_id")" 'd["code"], d["state"]' | cut -d' ' -f2-)"
+    check "partial: ... the note is the P it was, and the item still says it is partly there and is not being deleted" bash -c "grep -q '^P	$c17\$' '$work/app-clean/installs.txt' && ! grep -q '^X' '$work/app-clean/installs.txt' && [[ \$(cfield CleanPart partial) == True && \$(cfield CleanPart deleting) == False ]]"
+    # a download that is accepted into that place writes over what was left: the note goes (the new files are not partly deleted)
+    c17new=$(cpost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/2048" --data-urlencode "folder=$cdl" \
+        -d subdir=clean17/CleanPart/newer -d name=fresh.bin | jq_ 'd["id"]')
+    check "partial: a download accepted into the place drops the note that it is partly there (installs.txt)" bash -c "! grep -q '^[XP]	$c17\$' '$work/app-clean/installs.txt'"
+    cpost jobs/cancel -d id="$c17new" > /dev/null; sleep 1; cpost jobs/remove -d id="$c17new" > /dev/null
     chmod 755 "$c17" "$c17/sce_sys"
     r=$(cdelp "$c17")
     cexpect "partial: once the folder can be written to, deleting again takes the rest" "200 True -" "$(rp "$r" 'd["ok"], d["error"] or "-"')"
@@ -3030,6 +3048,8 @@ true > "$work/clean-hold"
 r=$(cquery --data-urlencode "path=$c25a"); c25_tok=$(rp "$r" 'd["token"]'); c25_tok=${c25_tok#* }
 r=$(cpost installs/delete -w ' %{http_code}' --data-urlencode "path=$c25a" -d "token=$c25_tok")
 check "restart: (the deletion is accepted and waits)" test "$(rp "$r" 'd["deleting"]')" = "202 True"
+c25_epoch=$(rp "$r" 'd["epoch"]'); c25_epoch=${c25_epoch#* }
+check "restart: the answer says which run of the service the id belongs to" test "$c25_epoch" -gt 0
 check "restart: it was written down before anything was removed (installs.txt, X and the path)" grep -q "^X	$c25a\$" "$work/app-clean/installs.txt"
 kill -9 "$cpid" 2>/dev/null || true
 wait "$cpid" 2>/dev/null || true
@@ -3044,6 +3064,8 @@ cexpect "restart: what was being deleted is marked as only partly there: not ins
 cexpect "restart: the other package is not" "False False" "$(cfield CLEAN25-B.pkg partial) $(cfield CLEAN25-B.pkg deleting)"
 cexpect "restart: the list says a deletion did not finish (failed, interrupted), for the title to tell" "[('failed', 'interrupted', 'CLEAN25-A.pkg')]" \
     "$(cget installs | jq_ "[(x['state'], x['code'], x['name']) for x in d['deletes'] if x['code'] == 'interrupted']")"
+c25_epoch2=$(cget installs | jq_ "[x['epoch'] for x in d['deletes'] if x['code'] == 'interrupted'][0]")
+check "restart: the run after it has an epoch of its own, so that its ids never repeat the ids of the one before" test "$c25_epoch2" -gt 0 -a "$c25_epoch2" != "$c25_epoch"
 r=$(cpost installs/add -w ' %{http_code}' --data-urlencode "path=$c25a")
 cexpect "restart: it is refused if someone tries to install it (409, partial)" "409 partial" "$(rp "$r" 'd["code"]')"
 r=$(cdelp "$c25a")
@@ -3051,6 +3073,145 @@ cexpect "restart: it can still be deleted" "200 True" "$(rp "$r" 'd["ok"]')"
 check "restart: ... and then nothing is written down about it" bash -c "! grep -q 'CLEAN25-A' '$work/app-clean/installs.txt'"
 r=$(cdel CLEAN25-B.pkg)
 cexpect "restart: (the other package goes too)" "200 True" "$(rp "$r" 'd["ok"]')"
+
+# --- a deletion that is queued or running must never leave whole files marked as partly deleted or being deleted, whatever becomes of
+# it, and listing everything again while it waits (the Install screen opening does that) must not change it
+cnonote() { ! grep -q "^[XP]$(printf '\t')" "$work/app-clean/installs.txt"; }
+cmkpack clean26.zip "pkg,CLEAN26-A.pkg,PPSA9CQ01,base,01.000.000"
+c26job=$(cfetch clean26.zip clean26)
+check "marks: (a download to delete)" cwait_item CLEAN26-A.pkg 15
+c26_state=$(cfield CLEAN26-A.pkg state)
+true > "$work/clean-hold"
+r=$(cquery -d "job=$c26job"); c26_tok=$(rp "$r" 'd["token"]'); c26_tok=${c26_tok#* }
+r=$(cpost installs/delete -w ' %{http_code}' -d "job=$c26job" -d "token=$c26_tok")
+c26_id=$(rp "$r" 'd["id"]'); c26_id=${c26_id#* }
+cpost installs/rescan -X POST > /dev/null; sleep 3
+cexpect "marks: while it waits, listed again, its files are being deleted and are not partly deleted" "True False" "$(cfield CLEAN26-A.pkg deleting) $(cfield CLEAN26-A.pkg partial)"
+echo late > "$cdl/clean26/arrived.txt"
+rm -f "$work/clean-hold"
+check "marks: (the deletion ends)" cwait_delete "$c26_id" 20
+r=$(cresult "$c26_id")
+check "marks: it was refused (failed, changed)" test "$(rp "$r" 'd["code"], d["state"]')" = "200 changed failed"
+cpost installs/rescan -X POST > /dev/null; sleep 3
+cexpect "marks: ... the files that stayed are not marked as being deleted or as partly deleted, and are what they were" "False False $c26_state" \
+    "$(cfield CLEAN26-A.pkg deleting) $(cfield CLEAN26-A.pkg partial) $(cfield CLEAN26-A.pkg state)"
+check "marks: ... and nothing is written down about it" cnonote
+rm -f "$cdl/clean26/arrived.txt"
+cdelj "$c26job" > /dev/null
+
+# the same for a game folder that is around the files, with two deletions inside it: one refused, one done
+cmkpack clean27.zip "game,CleanAround,PPSA9CR01,01.000.000"
+c27job=$(cfetch clean27.zip clean27)
+check "around: (a game folder)" cwait_item CleanAround 15
+c27=$(cpath CleanAround)
+for n in extra extra2; do
+    c27n=$(cpost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/2048" --data-urlencode "folder=$cdl" \
+        -d "subdir=clean27/CleanAround/$n" -d name=n.bin | jq_ 'd["id"]')
+    check "around: (a download into $n)" cwait_job "$c27n" done 30
+    eval "c27_$n=$c27n"
+done
+sleep 1
+true > "$work/clean-hold"
+r=$(cquery -d "job=$c27_extra"); c27_tok1=$(rp "$r" 'd["token"]'); c27_tok1=${c27_tok1#* }
+check "around: (the question for the first: 200)" test "$(rp "$r" 'd["ok"]')" = "200 True"
+r=$(cpost installs/delete -w ' %{http_code}' -d "job=$c27_extra" -d "token=$c27_tok1")
+c27_id1=$(rp "$r" 'd["id"]'); c27_id1=${c27_id1#* }
+check "around: (the first is accepted and waits)" test "$(rp "$r" 'd["deleting"]')" = "202 True"
+r=$(cquery -d "job=$c27_extra2"); c27_tok2=$(rp "$r" 'd["token"]'); c27_tok2=${c27_tok2#* }
+check "around: a second deletion inside the same game folder may be asked for while the first waits (200)" test "$(rp "$r" 'd["ok"]')" = "200 True"
+r=$(cpost installs/delete -w ' %{http_code}' -d "job=$c27_extra2" -d "token=$c27_tok2")
+c27_id2=$(rp "$r" 'd["id"]'); c27_id2=${c27_id2#* }
+check "around: ... and queued behind it (202)" test "$(rp "$r" 'd["deleting"]')" = "202 True"
+cpost installs/rescan -X POST > /dev/null; sleep 3
+cexpect "around: listed again, the game folder around them is being deleted from, and is not partly deleted" "True False" "$(cfield CleanAround deleting) $(cfield CleanAround partial)"
+r=$(cpost installs/add -w ' %{http_code}' --data-urlencode "path=$c27")
+check "around: ... and it is not installed meanwhile (409, deleting)" test "$(rp "$r" 'd["code"]')" = "409 deleting"
+echo late > "$cdl/clean27/CleanAround/extra/arrived.txt"
+rm -f "$work/clean-hold"
+check "around: (the first ends)" cwait_delete "$c27_id1" 30
+check "around: (the second ends)" cwait_delete "$c27_id2" 30
+r=$(cresult "$c27_id1")
+check "around: the first was refused, a file had come (failed, changed)" test "$(rp "$r" 'd["code"], d["state"]')" = "200 changed failed"
+r=$(cresult "$c27_id2")
+check "around: the second went (done)" test "$(rp "$r" 'd["ok"], d["state"]')" = "200 True done"
+check "around: ... the first kept everything, the second took only its own, the game is whole" bash -c "test -s $cdl/clean27/CleanAround/extra/n.bin && test -s $cdl/clean27/CleanAround/extra/arrived.txt && test ! -e $cdl/clean27/CleanAround/extra2 && test -s $c27/sce_sys/param.json"
+cpost installs/rescan -X POST > /dev/null; sleep 3
+cexpect "around: ... and the game folder is not marked as being deleted or as partly deleted any more" "False False" "$(cfield CleanAround deleting) $(cfield CleanAround partial)"
+check "around: ... and nothing is written down about them" cnonote
+rm -f "$cdl/clean27/CleanAround/extra/arrived.txt"
+cdelj "$c27job" > /dev/null
+
+# a folder that ShadowMountPlus lays over every backported game (its global fakelib) is something the console uses, though no list names it
+cmkpack clean28.zip "pkg,CLEAN28-A.pkg,PPSA9CS01,base,01.000.000"
+c28job=$(cfetch clean28.zip clean28)
+mkdir -p "$cdl/clean28/mylibs" "$cdata/shadowmount"; echo lib > "$cdl/clean28/mylibs/libkernel.sprx"
+printf '[fakelib]\nglobal_enabled = on\nglobal_path = %s\n' "$cdl/clean28/mylibs" > "$cdata/shadowmount/config.ini"
+r=$(cquery -d "job=$c28job")
+check "fakelib: the files hold the folder it uses for its fakelib files: they stay (409, in_place)" \
+    test "$(rp "$r" 'd["code"], d["error"]')" = "409 in_place ShadowMountPlus uses a folder in these files for its fakelib files, so they stay."
+printf 'global_fakelib_path=%s\n' "$cdl/clean28/mylibs" > "$cdata/shadowmount/config.ini"
+r=$(cquery -d "job=$c28job")
+check "fakelib: ... the old key says the same (409, in_place)" test "$(rp "$r" 'd["code"]')" = "409 in_place"
+printf '[fakelib]\nglobal_path = %s\n' "$cdl/elsewhere" > "$cdata/shadowmount/config.ini"
+r=$(cquery -d "job=$c28job")
+check "fakelib: ... when it uses another folder they may go (200)" test "$(rp "$r" 'd["ok"]')" = "200 True"
+rm -f "$cdata/shadowmount/config.ini"
+r=$(cquery -d "job=$c28job")
+check "fakelib: ... and with no settings its own folder is not in them (200)" test "$(rp "$r" 'd["ok"]')" = "200 True"
+cdelj "$c28job" > /dev/null
+
+# what is measured last is what goes: a file that comes while ShadowMountPlus is being asked about the games is in the last measure
+cmkpack clean29.zip "game,CleanSlow,PPSA9CT01,01.000.000"
+c29job=$(cfetch clean29.zip clean29)
+check "slow: (a game folder to delete)" cwait_item CleanSlow 15
+c29=$(cpath CleanSlow)
+r=$(cquery --data-urlencode "path=$c29"); c29_tok=$(rp "$r" 'd["token"]'); c29_tok=${c29_tok#* }
+check "slow: (the question is asked while it answers at once: 200)" test "$(rp "$r" 'd["ok"]')" = "200 True"
+cctl games_delay_ms=4000
+r=$(cpost installs/delete -w ' %{http_code}' --data-urlencode "path=$c29" -d "token=$c29_tok")
+c29_id=$(rp "$r" 'd["id"]'); c29_id=${c29_id#* }
+check "slow: (the deletion is accepted, and waits for the list of games)" test "$(rp "$r" 'd["deleting"]')" = "202 True"
+sleep 1.5
+echo late > "$c29/written-while-it-asked.txt"
+check "slow: (the deletion ends)" cwait_delete "$c29_id" 30
+cctl games_delay_ms=0
+r=$(cresult "$c29_id")
+check "slow: the file written while it asked was in the last measure: nothing was taken (failed, changed)" test "$(rp "$r" 'd["code"], d["state"]')" = "200 changed failed"
+check "slow: ... and the game is whole, the new file too" bash -c "test -s $c29/eboot.bin && test -s $c29/sce_sys/param.json && test -s $c29/written-while-it-asked.txt"
+rm -f "$c29/written-while-it-asked.txt"
+cdelj "$c29job" > /dev/null
+
+# a paused download inside the files is resumed, and one is moved into the folder, while it is being deleted: neither goes
+cmkpack clean30.zip "pkg,CLEAN30-A.pkg,PPSA9CU01,base,01.000.000"
+c30job=$(cfetch clean30.zip clean30)
+c30x=$(cpost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((200 * 1048576))?rate=500000" \
+    --data-urlencode "folder=$cdl" -d subdir=clean30/inner -d name=slow.bin | jq_ 'd["id"]')
+mkdir -p "$cdl/mvsrc"
+c30y=$(cpost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((200 * 1048576))?rate=500000" \
+    --data-urlencode "folder=$cdl/mvsrc" -d subdir=clean30 -d name=other.bin | jq_ 'd["id"]')
+sleep 2
+cpost jobs/pause -d "id=$c30x" > /dev/null; cpost jobs/pause -d "id=$c30y" > /dev/null
+check "resume: (the download inside is paused)" cwait_job "$c30x" paused 20
+check "resume: (the other one, in another folder, is paused)" cwait_job "$c30y" paused 20
+true > "$work/clean-hold"
+r=$(cquery -d "job=$c30job"); c30_tok=$(rp "$r" 'd["token"]'); c30_tok=${c30_tok#* }
+check "resume: (the question names both downloads: 200, 2)" test "$(rp "$r" 'd["ok"], d["job_count"]')" = "200 True 2"
+r=$(cpost installs/delete -w ' %{http_code}' -d "job=$c30job" -d "token=$c30_tok")
+c30_id=$(rp "$r" 'd["id"]'); c30_id=${c30_id#* }
+check "resume: (the deletion is accepted and waits)" test "$(rp "$r" 'd["deleting"]')" = "202 True"
+r=$(cpost jobs/resume -w ' %{http_code}' -d "id=$c30x")
+check "resume: the paused download inside is not resumed (409, being deleted)" test "$(rp "$r" 'd["error"]')" = "409 The downloaded files are being deleted."
+r=$(cpost jobs/move -w ' %{http_code}' -d "id=$c30x" --data-urlencode "folder=$cdata/homebrew")
+check "resume: ... nor moved away (409, being deleted)" test "$(rp "$r" 'd["error"]')" = "409 The downloaded files are being deleted."
+r=$(cpost jobs/move -w ' %{http_code}' -d "id=$c30y" --data-urlencode "folder=$cdl")
+check "resume: a download moved to where the files are being deleted is refused (409, being deleted)" test "$(rp "$r" 'd["error"]')" = "409 The downloaded files are being deleted. Move it once that has finished."
+cexpect "resume: ... it stays where it was, paused" "paused $cdl/mvsrc" "$(cjob "$c30y" state) $(cjob "$c30y" folder)"
+rm -f "$work/clean-hold"
+check "resume: (the deletion ends)" cwait_delete "$c30_id" 30
+r=$(cresult "$c30_id")
+check "resume: it took both downloads of the folder (done, 2)" test "$(rp "$r" 'd["ok"], d["removed_jobs"]')" = "200 True 2"
+cpost jobs/cancel -d "id=$c30y" > /dev/null; sleep 1; cpost jobs/remove -d "id=$c30y" > /dev/null
+rm -rf "$cdl/mvsrc"
 
 # --- refused: what is not a download's file (a path outside, a link, the download folder itself, '..'), nothing changes
 cmkpack clean8.zip "game,CleanSwap,PPSA9C801,01.000.000"

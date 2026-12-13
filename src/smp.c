@@ -388,7 +388,7 @@ static int g_rescan_pending;    // one came sooner than RESCAN_MIN_MS after that
 enum { DS_QUEUED, DS_RUNNING, DS_DONE, DS_FAILED };
 typedef struct {
     int id, state, kind, job_id, njobs, removed_jobs;
-    int pend_new;              // bit 0: path, bit 1: real: this deletion wrote the note that it may not end (see g_pend)
+    int armed;                 // queued for good: the note is written and nothing else was found busy (until then no thread takes it)
     char name[256], key[1100], path[1800], real[1800], token[24], error[300], code[16];
     int jobs[DEL_JOBS];
     long long freed;
@@ -396,6 +396,7 @@ typedef struct {
 } del_t;
 static del_t g_dels[MAX_DELS];
 static int g_ndels, g_del_seq, g_del_running;
+static int g_del_epoch; // which run of the service the ids of its deletions belong to: they start at 1 with each (see start)
 
 static int caps_usable(const caps_t *c) { return c->ok && c->pkg_install; }
 
@@ -814,8 +815,14 @@ static int g_ndismissed;
 // downloaded files the user chose"). Written to installs.txt before anything is removed and cleared when it is all gone, so a
 // restart in the middle of one is still known afterwards.
 #define MAX_PEND 32
-static char g_pend[MAX_PEND][1800];
-static int g_pend_ended[MAX_PEND]; // 0: it may still be running (or the service stopped in it), 1: it ended with some files left
+typedef struct {
+    char path[1800];
+    int ended;        // 1: it ended with some files left (P in the file); 0: it may not have ended (X)
+    int live;         // 1: this run's own deletion of it is queued or running: its files are not marked as partly deleted for that
+    int was_partial;  // 1: it was a note of files only partly there before that deletion started (it stays so while it runs)
+    int ended_before; // what ended was then, for putting it back when that deletion takes nothing
+} pend_t;
+static pend_t g_pend[MAX_PEND];
 static int g_npend;
 static int g_known_dirty;
 static pthread_mutex_t g_known_file_lock = PTHREAD_MUTEX_INITIALIZER; // taken before g_lock, never inside it
@@ -851,52 +858,79 @@ static void known_remove_locked(const char *root) {
     g_known_dirty = 1;
 }
 
-static int pend_overlaps_locked(const char *path) {
+// Are the files at or around path only partly there, as far as the notes say? A note whose deletion is queued or running now does
+// not say so (its files are whole until it removes them, and it says how it ended); one from before this start (the service
+// stopped in the middle of it), or from a deletion that ended with files left, does, and so does a note of that kind that a new
+// deletion is going over again.
+static int pend_partial_locked(const char *path) {
     for (int i = 0; i < g_npend; i++)
-        if (overlaps(path, g_pend[i])) return i;
+        if ((!g_pend[i].live || g_pend[i].was_partial) && overlaps(path, g_pend[i].path)) return 1;
+    return 0;
+}
+
+static int pend_find_locked(const char *path) {
+    for (int i = 0; i < g_npend; i++)
+        if (!strcmp(g_pend[i].path, path)) return i;
     return -1;
 }
 
-// 1 when the note is new, 0 when there was one, -1 when it could not be kept.
+// The deletion of path is queued: its note is written (live). 1 when the note is new, 0 when there was one (it ended with files left,
+// or the service stopped in it: the files stay marked as partly there, and a P becomes an X in the file), -1 when it could not be kept.
 static int pend_add_locked(const char *path) {
-    for (int i = 0; i < g_npend; i++)
-        if (!strcmp(g_pend[i], path)) {
-            g_pend_ended[i] = 0;
-            return 0;
-        }
-    if (g_npend >= MAX_PEND || !plain_path(path) || strlen(path) >= sizeof g_pend[0]) return -1;
-    snprintf(g_pend[g_npend], sizeof g_pend[0], "%s", path);
-    g_pend_ended[g_npend++] = 0;
+    int i = pend_find_locked(path);
+    if (i >= 0) {
+        pend_t *n = &g_pend[i];
+        n->was_partial = !n->live;
+        n->ended_before = n->ended;
+        n->live = 1;
+        if (n->ended) g_known_dirty = 1;
+        n->ended = 0;
+        return 0;
+    }
+    if (g_npend >= MAX_PEND || !plain_path(path) || strlen(path) >= sizeof g_pend[0].path) return -1;
+    pend_t *n = &g_pend[g_npend++];
+    memset(n, 0, sizeof *n);
+    snprintf(n->path, sizeof n->path, "%s", path);
+    n->live = 1;
     g_known_dirty = 1;
     return 1;
 }
 
 static void pend_drop_locked(int i) {
-    memmove(g_pend[i], g_pend[i + 1], (size_t)(g_npend - i - 1) * sizeof g_pend[0]);
-    memmove(&g_pend_ended[i], &g_pend_ended[i + 1], (size_t)(g_npend - i - 1) * sizeof g_pend_ended[0]);
+    memmove(&g_pend[i], &g_pend[i + 1], (size_t)(g_npend - i - 1) * sizeof g_pend[0]);
     g_npend--;
     g_known_dirty = 1;
 }
 
-// The note for exactly this path goes (the deletion that wrote it did not take anything).
-static void pend_forget_locked(const char *path) {
-    for (int i = g_npend - 1; i >= 0; i--)
-        if (!strcmp(g_pend[i], path)) pend_drop_locked(i);
+// The deletion that wrote the note of exactly this path did not take anything: a note it made goes, and one that was there goes back
+// to what it was.
+static void pend_undo_locked(const char *path) {
+    int i = pend_find_locked(path);
+    if (i < 0) return;
+    pend_t *n = &g_pend[i];
+    if (!n->was_partial) {
+        pend_drop_locked(i);
+        return;
+    }
+    n->live = 0;
+    if (n->ended != n->ended_before) g_known_dirty = 1;
+    n->ended = n->ended_before;
 }
 
 // path is gone for good: it and every note inside it are no longer in doubt.
 static void pend_remove_locked(const char *path) {
     for (int i = g_npend - 1; i >= 0; i--)
-        if (inside(path, g_pend[i])) pend_drop_locked(i);
+        if (inside(path, g_pend[i].path)) pend_drop_locked(i);
 }
 
 // The deletion of path ended with some of its files left: it is not what it was, and a restart does not make it so again.
 static void pend_ended_locked(const char *path) {
-    for (int i = 0; i < g_npend; i++)
-        if (!strcmp(g_pend[i], path) && !g_pend_ended[i]) {
-            g_pend_ended[i] = 1;
-            g_known_dirty = 1;
-        }
+    int i = pend_find_locked(path);
+    if (i < 0) return;
+    g_pend[i].live = 0;
+    g_pend[i].was_partial = 0;
+    if (!g_pend[i].ended) g_known_dirty = 1;
+    g_pend[i].ended = 1;
 }
 
 static int dismissed_find_locked(const char *path) {
@@ -928,7 +962,7 @@ static int known_flush(void) {
     if (dirty) {
         for (int i = 0; i < g_nknown; i++) sb_printf(&b, "R\t%d\t%s\t%s\n", g_known[i].root_is_file, g_known[i].folder, g_known[i].root);
         for (int i = 0; i < g_ndismissed; i++) sb_printf(&b, "D\t%s\n", g_dismissed[i]);
-        for (int i = 0; i < g_npend; i++) sb_printf(&b, "%c\t%s\n", g_pend_ended[i] ? 'P' : 'X', g_pend[i]);
+        for (int i = 0; i < g_npend; i++) sb_printf(&b, "%c\t%s\n", g_pend[i].ended ? 'P' : 'X', g_pend[i].path);
     }
     pthread_mutex_unlock(&g_lock);
     if (dirty) {
@@ -990,14 +1024,16 @@ static void known_load(void) {
                 continue;
             }
             if (pend_add_locked(line + 2) < 0) continue;
-            if (line[0] == 'P') {
-                pend_ended_locked(line + 2);
-                continue;
-            }
+            pend_t *note = &g_pend[pend_find_locked(line + 2)];
+            note->live = 0; // a note from before this start: no deletion of this run is behind it
+            note->was_partial = 0;
+            note->ended = line[0] == 'P';
+            if (line[0] == 'P') continue;
             if (g_ndels >= MAX_DELS) continue;
             del_t *d = &g_dels[g_ndels++];
             memset(d, 0, sizeof *d);
             d->id = ++g_del_seq;
+            d->armed = 1;
             d->state = DS_FAILED;
             d->done_ms = now_ms();
             snprintf(d->name, sizeof d->name, "%s", base_name(line + 2));
@@ -1025,6 +1061,15 @@ static void item_partial_locked(item *it) {
     snprintf(it->error, sizeof it->error, "%s", PARTIAL_TEXT);
 }
 
+// The note that these files were only partly there is gone (they were downloaded again): they are what they were.
+static void item_whole_locked(item *it) {
+    it->partial = 0;
+    if (it->state == IS_FAILED && !strcmp(it->error, PARTIAL_TEXT)) {
+        it->state = IS_READY;
+        it->error[0] = 0;
+    }
+}
+
 // Is a deletion the user asked for (queued or running) going to take files at or around path? Called with g_lock held.
 static int del_overlaps_locked(const char *path) {
     for (int i = 0; i < g_ndels; i++)
@@ -1032,6 +1077,9 @@ static int del_overlaps_locked(const char *path) {
             return 1;
     return 0;
 }
+
+// Is something being deleted at the user's request at, below or around this item (its mark may lag a moment behind)?
+static int item_deleting_locked(const item *it) { return it->deleting || del_overlaps_locked(it->path); }
 
 // Lists a root again and brings the table up to date; what an install has recorded about an item is kept.
 static void classify_root(int ri) {
@@ -1103,9 +1151,12 @@ static void classify_root(int ri) {
         it->base_queued = f[i].base_queued;
         it->has_icon = f[i].has_icon;
         it->replaceable = f[i].replaceable;
-        // Found while files are being deleted (or after a deletion that did not end): it is not to be installed from.
-        if (del_overlaps_locked(it->path)) it->deleting = 1;
-        if (pend_overlaps_locked(it->path) >= 0) item_partial_locked(it);
+        // Files that are being deleted, now, are not to be installed from, whether they are inside the deletion or around it, and a
+        // deletion that has ended clears that. Files that an earlier deletion only partly took (or that the service stopped in the
+        // middle of) are not complete; a deletion that is running does not make them so.
+        it->deleting = del_overlaps_locked(it->path);
+        if (pend_partial_locked(it->path)) item_partial_locked(it);
+        else if (it->partial) item_whole_locked(it);
     }
     // What is no longer there goes, unless an install is using it or it records a clean-up that removed it.
     for (int i = g_nitems - 1; i >= 0; i--) {
@@ -1773,10 +1824,12 @@ static void deletes_json_locked(sbuf *out) {
     sb_puts(out, "[");
     for (int i = 0; i < g_ndels; i++) {
         const del_t *d = &g_dels[i];
-        if ((d->state == DS_DONE || d->state == DS_FAILED) && now - d->done_ms > DEL_KEEP_MS) continue;
-        sb_puts(out, first ? "{\"id\":" : ",{\"id\":");
+        // A finished one stays a while; one that did not end before the service stopped stays while what it left is still there
+        if ((d->state == DS_DONE || d->state == DS_FAILED) && now - d->done_ms > DEL_KEEP_MS && !(!strcmp(d->code, "interrupted") && pend_find_locked(d->path) >= 0))
+            continue;
+        sb_puts(out, first ? "{\"epoch\":" : ",{\"epoch\":");
         first = 0;
-        sb_printf(out, "%d,\"state\":\"%s\",\"kind\":\"%s\",\"name\":", d->id,
+        sb_printf(out, "%d,\"id\":%d,\"state\":\"%s\",\"kind\":\"%s\",\"name\":", g_del_epoch, d->id,
                   d->state == DS_QUEUED || d->state == DS_RUNNING ? "deleting" : d->state == DS_DONE ? "done" : "failed", d->kind ? "job" : "item");
         sb_json_str(out, d->name);
         sb_puts(out, ",\"path\":");
@@ -2032,7 +2085,7 @@ static int add_checked(const char *path, const char *dest_arg, int confirm, int 
     int is_pkg = !strcmp(it->source_type, "pkg");
     if (item_busy(it)) refuse(r, 409, "in_progress", "This is already being installed.");
     else if (it->cleanup == CL_DELETED) refuse(r, 409, "removed", "This was installed and its files were removed.");
-    else if (it->deleting) refuse(r, 409, "deleting", "The downloaded files are being deleted.");
+    else if (item_deleting_locked(it)) refuse(r, 409, "deleting", "The downloaded files are being deleted.");
     else if (it->partial) refuse(r, 409, "partial", "Some of its files were deleted, so it is not complete. Delete the downloaded files, then download it again.");
     else if (!is_pkg && !caps.ok) refuse(r, 409, "needs_smp", "Installing game folders and images needs ShadowMountPlus");
     else if (!is_pkg && !caps.install_source) refuse(r, 409, "needs_smp", "Installing game folders and images needs ShadowMountPlus. The version that runs cannot do it: update it.");
@@ -2097,9 +2150,10 @@ static int add_checked(const char *path, const char *dest_arg, int confirm, int 
     }
     pthread_mutex_lock(&g_lock);
     it = find_item_locked(path);
-    if (!it || item_busy(it) || it->deleting) {
+    int deleting_now = it && item_deleting_locked(it);
+    if (!it || item_busy(it) || deleting_now) {
         pthread_mutex_unlock(&g_lock);
-        if (it && it->deleting) refuse(r, 409, "deleting", "The downloaded files are being deleted.");
+        if (deleting_now) refuse(r, 409, "deleting", "The downloaded files are being deleted.");
         else refuse(r, 409, "in_progress", "This is already being installed.");
         return -1;
     }
@@ -2260,6 +2314,24 @@ static void roots_dirty(const char *root) {
     pthread_mutex_lock(&g_lock);
     roots_dirty_locked(root);
     pthread_mutex_unlock(&g_lock);
+}
+
+// A download was accepted that will write at path: what an earlier deletion left there is written over or sits beside what comes, so
+// the notes that files at or around path are only partly there are dropped (and the items listed again), or the new, whole files
+// would be marked as partly deleted too. A deletion that is running keeps its own note.
+void smp_output_renewed(const char *path) {
+    if (!path || path[0] != '/') return;
+    int dropped = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = g_npend - 1; i >= 0; i--)
+        if (!g_pend[i].live && overlaps(path, g_pend[i].path)) {
+            for (int k = 0; k < g_nitems; k++)
+                if (overlaps(g_items[k].path, g_pend[i].path)) roots_dirty_locked(g_items[k].root);
+            pend_drop_locked(i);
+            dropped = 1;
+        }
+    pthread_mutex_unlock(&g_lock);
+    if (dropped) known_flush();
 }
 
 // The worker's part of an install that was accepted.
@@ -3022,6 +3094,7 @@ static void walk(const char *path, int depth, walk_t *w) {
 typedef struct {
     char root[64][1100];
     int n, depth, custom;
+    char fakelib[1100]; // the folder it lays over backported games (the global fakelib): it is something the console runs from
 } scan_cfg;
 
 static const char *smp_dir(void) {
@@ -3042,6 +3115,7 @@ static int scan_add(scan_cfg *c, const char *path) {
 static int scan_load(scan_cfg *c) {
     memset(c, 0, sizeof *c);
     c->depth = 1;
+    snprintf(c->fakelib, sizeof c->fakelib, "%s/fakelib", smp_dir());
     char file[800];
     snprintf(file, sizeof file, "%s/config.ini", smp_dir());
     FILE *f = fopen(file, "r");
@@ -3076,6 +3150,13 @@ static int scan_load(scan_cfg *c) {
         } else if (!strcasecmp(key, "recursive_scan")) { // the old way to say depth 2 (ShadowMountPlus converts it when it starts)
             if (!strcasecmp(val, "on") || !strcasecmp(val, "true") || !strcasecmp(val, "yes") || !strcasecmp(val, "ro") || !strcmp(val, "1")) rec = 1;
             else if (strcasecmp(val, "off") && strcasecmp(val, "false") && strcasecmp(val, "no") && strcasecmp(val, "rw") && strcmp(val, "0")) bad = 1;
+        } else if ((!strcasecmp(section, "fakelib") && !strcasecmp(key, "global_path")) || !strcasecmp(key, "global_fakelib_path")) {
+            // read-only: where it takes the fakelib files it lays over every backported game
+            if (val[0] != '/' || strlen(val) >= sizeof c->fakelib) bad = 1;
+            else {
+                snprintf(c->fakelib, sizeof c->fakelib, "%s", val);
+                strip_slash(c->fakelib);
+            }
         } else if ((in_scan && !strcasecmp(key, "depth")) || !strcasecmp(key, "scan_depth")) {
             int v = atoi(val);
             c->depth = v < 1 ? 1 : v > 2 ? 2 : v;
@@ -3152,6 +3233,22 @@ static int prove_no_game(const scope_t *sc, refusal *r) {
     if (sc->games_over) {
         refuse(r, 409, "unchecked", "There are too many games in these files to check them all, so nothing was deleted.");
         return -1;
+    }
+    // The folder it lays over backported games (its global fakelib) is something the console runs from, though no list names it: it
+    // stays when the files hold it or sit inside it. (A game in the files is what needs it to answer; this only reads its settings,
+    // and an unreadable file is only a doubt when there is a game to be sure about.)
+    {
+        scan_cfg *fc = malloc(sizeof *fc);
+        int touched = 0;
+        if (fc && !scan_load(fc) && fc->fakelib[0]) {
+            char rr[PATH_MAX];
+            touched = scope_touches(sc, fc->fakelib) || (realpath(fc->fakelib, rr) && scope_touches(sc, rr));
+        }
+        free(fc);
+        if (touched) {
+            refuse(r, 409, "in_place", "ShadowMountPlus uses a folder in these files for its fakelib files, so they stay.");
+            return 1;
+        }
     }
     if (!sc->ngames) return 0; // nothing a game can run from
     caps_refresh(1);
@@ -3329,9 +3426,10 @@ static void scope_token(scope_t *sc) {
     snprintf(sc->token, sizeof sc->token, "%016llx", (unsigned long long)h);
 }
 
-static void items_mark_locked(const char *path, int on) {
-    for (int i = 0; i < g_nitems; i++)
-        if (inside(path, g_items[i].path)) g_items[i].deleting = on;
+// The deleting mark of every item follows the deletions that are queued or running: set for the files inside them and around them,
+// and gone with the deletion. Called whenever one is queued, taken back or ends.
+static void items_deleting_locked(void) {
+    for (int i = 0; i < g_nitems; i++) g_items[i].deleting = del_overlaps_locked(g_items[i].path);
 }
 
 // 1 when a token is the shape of one this service gave: sixteen hexadecimal digits.
@@ -3356,7 +3454,8 @@ static int scope_busy(scope_t *sc, int mode, refusal *r) {
             rc = -1;
         } else if (!mine && o[k].resumable && scope_touches(sc, o[k].path)) {
             // paused or failed: its half-written file is in the files, and resuming it would put it back
-            refuse(r, 409, "busy", "A download that is paused or failed keeps its files here (%s). Cancel it first, or let it finish.", base_name(o[k].path));
+            refuse(r, 409, "busy", "A download that is paused or failed keeps its files here (%s). Cancel it first, or let it finish.",
+                   o[k].name[0] ? o[k].name : base_name(o[k].path));
             rc = -1;
         } else if (mine) {
             if (sc->njobs == DEL_JOBS) {
@@ -3374,13 +3473,19 @@ static int scope_busy(scope_t *sc, int mode, refusal *r) {
 
     pthread_mutex_lock(&g_lock);
     const item *self = sc->kind ? NULL : find_item_locked(sc->key);
+    for (int i = 0; i < g_ndels && !rc && mode != SC_RECHECK; i++) // (the deletion's own look is of its own, running, entry)
+        if ((g_dels[i].state == DS_QUEUED || g_dels[i].state == DS_RUNNING) && (scope_touches(sc, g_dels[i].path) || scope_touches(sc, g_dels[i].real))) {
+            refuse(r, 409, "busy", "These files are already being deleted.");
+            rc = -1;
+        }
     for (int i = 0; i < g_nitems && !rc; i++) {
         const item *it = &g_items[i];
         if (!scope_touches(sc, it->path)) continue;
-        if (it != self && (item_busy(it) || it->verifying || (it->deleting && mode != SC_RECHECK))) {
+        int within = inside(sc->t[0].path, it->path) || inside(sc->t[0].real, it->path); // an item around the files may be marked for another deletion
+        if (it != self && (item_busy(it) || it->verifying || (it->deleting && within && mode != SC_RECHECK))) {
             refuse(r, 409, "busy", "Another install still needs these files.");
             rc = -1;
-        } else if (inside(sc->t[0].path, it->path) || inside(sc->t[0].real, it->path)) {
+        } else if (within) {
             if (sc->nitems < SC_ITEMS) {
                 snprintf(sc->item_name[sc->nitems], sizeof sc->item_name[0], "%s", it->title_name[0] ? it->title_name : it->name);
                 sc->item_installed[sc->nitems] = it->installed || it->base_installed;
@@ -3476,14 +3581,13 @@ static void scope_unqueue(scope_t *sc) {
     for (int i = 0; i < g_ndels; i++)
         if (g_dels[i].id == sc->del_id) {
             const del_t *d = &g_dels[i];
-            if (d->pend_new & 1) pend_forget_locked(d->path);
-            if (d->pend_new & 2) pend_forget_locked(d->real);
+            pend_undo_locked(d->path);
+            if (strcmp(d->path, d->real)) pend_undo_locked(d->real);
             memmove(&g_dels[i], &g_dels[i + 1], (size_t)(g_ndels - i - 1) * sizeof g_dels[0]);
             g_ndels--;
             break;
         }
-    items_mark_locked(sc->t[0].path, 0);
-    if (strcmp(sc->t[0].path, sc->t[0].real)) items_mark_locked(sc->t[0].real, 0);
+    items_deleting_locked();
     g_revision++;
     pthread_mutex_unlock(&g_lock);
     known_flush();
@@ -3495,7 +3599,7 @@ static void scope_unqueue(scope_t *sc) {
 static int scope_queue(scope_t *sc, refusal *r) {
     pthread_mutex_lock(&g_lock);
     const item *self = sc->kind ? NULL : find_item_locked(sc->key);
-    int rc = 0, pend[2] = {-1, -1};
+    int rc = 0;
     for (int i = 0; i < g_ndels && !rc; i++)
         if ((g_dels[i].state == DS_QUEUED || g_dels[i].state == DS_RUNNING) &&
             (scope_touches(sc, g_dels[i].path) || scope_touches(sc, g_dels[i].real)))
@@ -3503,7 +3607,8 @@ static int scope_queue(scope_t *sc, refusal *r) {
     for (int i = 0; i < g_nitems && !rc; i++) {
         const item *it = &g_items[i];
         if (it == self || !scope_touches(sc, it->path)) continue;
-        if (item_busy(it) || it->verifying || it->deleting) rc = -1;
+        int within = inside(sc->t[0].path, it->path) || inside(sc->t[0].real, it->path);
+        if (item_busy(it) || it->verifying || (it->deleting && within)) rc = -1;
     }
     if (!rc && !sc->kind && (!self || item_busy(self) || self->verifying || self->deleting)) rc = -1;
     for (int i = 0; i < sc->nt && !rc; i++)
@@ -3519,11 +3624,11 @@ static int scope_queue(scope_t *sc, refusal *r) {
         else memmove(&g_dels[old], &g_dels[old + 1], (size_t)(--g_ndels - old) * sizeof g_dels[0]);
     }
     if (!rc) { // written down before anything is removed (see g_pend)
-        pend[0] = pend_add_locked(sc->t[0].path);
-        pend[1] = strcmp(sc->t[0].path, sc->t[0].real) ? pend_add_locked(sc->t[0].real) : 0;
-        if (pend[0] < 0 || pend[1] < 0) {
-            if (pend[0] > 0) pend_forget_locked(sc->t[0].path);
-            if (pend[1] > 0) pend_forget_locked(sc->t[0].real);
+        int a = pend_add_locked(sc->t[0].path);
+        int b = strcmp(sc->t[0].path, sc->t[0].real) ? pend_add_locked(sc->t[0].real) : 0;
+        if (a < 0 || b < 0) {
+            if (a >= 0) pend_undo_locked(sc->t[0].path);
+            if (b >= 0) pend_undo_locked(sc->t[0].real);
             rc = -4;
         }
     }
@@ -3531,11 +3636,10 @@ static int scope_queue(scope_t *sc, refusal *r) {
         del_t *d = &g_dels[g_ndels++];
         memset(d, 0, sizeof *d);
         d->id = ++g_del_seq;
-        d->state = DS_QUEUED;
+        d->state = DS_QUEUED; // it counts as being deleted from now on, but no thread takes it until the rest of this has gone well (armed)
         d->kind = sc->kind;
         d->job_id = sc->job_id;
         d->njobs = sc->njobs;
-        d->pend_new = (pend[0] > 0 ? 1 : 0) | (pend[1] > 0 ? 2 : 0);
         memcpy(d->jobs, sc->jobs, sizeof(int) * (size_t)sc->njobs);
         snprintf(d->name, sizeof d->name, "%s", sc->name);
         snprintf(d->key, sizeof d->key, "%s", sc->key);
@@ -3543,8 +3647,7 @@ static int scope_queue(scope_t *sc, refusal *r) {
         snprintf(d->real, sizeof d->real, "%s", sc->t[0].real);
         snprintf(d->token, sizeof d->token, "%s", sc->want);
         sc->del_id = d->id;
-        items_mark_locked(sc->t[0].path, 1);
-        if (strcmp(sc->t[0].path, sc->t[0].real)) items_mark_locked(sc->t[0].real, 1);
+        items_deleting_locked();
         g_revision++;
     }
     pthread_mutex_unlock(&g_lock);
@@ -3571,6 +3674,10 @@ static int scope_queue(scope_t *sc, refusal *r) {
         refuse(r, 409, "busy", "Another download into the same folder is still working.");
         return -1;
     }
+    pthread_mutex_lock(&g_lock); // queued for good: the delete thread may take it now
+    for (int i = 0; i < g_ndels; i++)
+        if (g_dels[i].id == sc->del_id) g_dels[i].armed = 1;
+    pthread_mutex_unlock(&g_lock);
     return 0;
 }
 
@@ -3659,14 +3766,15 @@ static int remove_scope(scope_t *sc, long long *freed, int *touched, refusal *r)
         }
     }
     if (failed) {
-        for (int i = 0; i < sc->nt; i++) items_mark_locked(sc->t[i].path, 0);
-        for (int i = 0; i < sc->nt; i++)
-            if (strcmp(sc->t[i].path, sc->t[i].real)) items_mark_locked(sc->t[i].real, 0);
         // What was only partly deleted is not what it was: it must not be installed from, so it fails with the reason (deleting it again is
         // still possible)
         for (int g = 0; g < npartly; g++)
             for (int i = 0; i < g_nitems; i++)
                 if (inside(partly[g], g_items[i].path)) item_partial_locked(&g_items[i]);
+        if (removed) { // and what is left of it says so too, so that listing it again does not make it whole
+            pend_ended_locked(sc->t[0].path);
+            if (strcmp(sc->t[0].path, sc->t[0].real)) pend_ended_locked(sc->t[0].real);
+        }
     }
     *touched = removed;
     roots_dirty_locked(sc->root);
@@ -3694,6 +3802,7 @@ static void del_record(int id, int state, long long freed, int removed_jobs, con
                 snprintf(d->code, sizeof d->code, "%s", r->code);
             }
         }
+    items_deleting_locked(); // the files are the user's again (or gone)
     g_revision++;
     pthread_mutex_unlock(&g_lock);
 }
@@ -3736,27 +3845,18 @@ static void run_delete(int id) {
         } else
             rc = 1; // refused while removing: the items are unmarked already
     }
-    if (rc < 0) { // refused before anything was removed: the files are the user's again
-        pthread_mutex_lock(&g_lock);
-        items_mark_locked(d.path, 0);
-        if (strcmp(d.path, d.real)) items_mark_locked(d.real, 0);
-        g_revision++;
-        pthread_mutex_unlock(&g_lock);
-        plat_log("installs: not deleted: %s (%s)", d.name, r.error);
-    }
+    if (rc < 0) plat_log("installs: not deleted: %s (%s)", d.name, r.error); // refused before anything was removed: the files are the user's again
     if (rc == 1) plat_log("installs: not all of %s was deleted: %s", d.name, r.error);
     // The note that it might not end (written when it was queued): gone when the files are, gone with the deletion when it took
-    // nothing, and kept (as ended with files left) when part of them is still there.
+    // nothing (what was there before it comes back), and kept as ended with files left when part of them is still there (remove_scope
+    // wrote that when it marked what was left).
     pthread_mutex_lock(&g_lock);
     if (rc == 0) {
         pend_remove_locked(d.path);
         pend_remove_locked(d.real);
-    } else if (rc == 1 && touched) {
-        pend_ended_locked(d.path);
-        if (strcmp(d.path, d.real)) pend_ended_locked(d.real);
-    } else {
-        if (d.pend_new & 1) pend_forget_locked(d.path);
-        if (d.pend_new & 2) pend_forget_locked(d.real);
+    } else if (!(rc == 1 && touched)) {
+        pend_undo_locked(d.path);
+        if (strcmp(d.path, d.real)) pend_undo_locked(d.real);
     }
     pthread_mutex_unlock(&g_lock);
     known_flush();
@@ -3770,7 +3870,7 @@ static void *delete_thread(void *arg) {
         int id = 0;
         pthread_mutex_lock(&g_lock);
         for (int i = 0; i < g_ndels && !id; i++)
-            if (g_dels[i].state == DS_QUEUED) id = g_dels[i].id;
+            if (g_dels[i].state == DS_QUEUED && g_dels[i].armed) id = g_dels[i].id;
         if (!id) g_del_running = 0;
         pthread_mutex_unlock(&g_lock);
         if (!id) return NULL;
@@ -3827,7 +3927,7 @@ int smp_delete_files(const char *path, int job_id, int preview, const char *toke
         }
         sb_puts(out, "]}");
     } else {
-        sb_printf(out, "{\"ok\":true,\"deleting\":true,\"id\":%d,\"name\":", sc->del_id);
+        sb_printf(out, "{\"ok\":true,\"deleting\":true,\"epoch\":%d,\"id\":%d,\"name\":", g_del_epoch, sc->del_id);
         sb_json_str(out, sc->name);
         sb_puts(out, "}");
         status = 202;
@@ -3841,9 +3941,10 @@ int smp_delete_files(const char *path, int job_id, int preview, const char *toke
             refuse(&f, 500, "thread", "The deletion could not be started.");
             pthread_mutex_lock(&g_lock);
             g_del_running = 0;
-            items_mark_locked(sc->t[0].path, 0);
-            if (strcmp(sc->t[0].path, sc->t[0].real)) items_mark_locked(sc->t[0].real, 0);
+            pend_undo_locked(sc->t[0].path);
+            if (strcmp(sc->t[0].path, sc->t[0].real)) pend_undo_locked(sc->t[0].real);
             pthread_mutex_unlock(&g_lock);
+            known_flush();
             del_record(sc->del_id, DS_FAILED, 0, 0, &f);
         }
     }
@@ -4152,7 +4253,7 @@ static void auto_install_pass(void) {
     for (int i = 0; i < g_nitems && n < 32; i++) {
         item *it = &g_items[i];
         int base;
-        if (it->auto_tried || it->deleting || it->state != IS_READY || strcmp(it->source_type, "pkg") || it->rel || base_status_locked(it, &base) == 2) continue;
+        if (it->auto_tried || item_deleting_locked(it) || it->state != IS_READY || strcmp(it->source_type, "pkg") || it->rel || base_status_locked(it, &base) == 2) continue;
         it->auto_tried = 1;
         snprintf(paths[n], 1024, "%s", it->path);
         rank[n] = !strcmp(it->kind, "patch") ? 1 : !strcmp(it->kind, "dlc") ? 2 : 0;
@@ -4217,7 +4318,12 @@ void smp_init(void) {
     int start = g_items && !g_started;
     if (start) g_started = 1;
     pthread_mutex_unlock(&g_lock);
-    if (start) known_load(); // what the Install screen kept before this start
+    if (start) {
+        struct timespec ts; // the ids of the deletions start at 1 with each run: this says which run they are of
+        clock_gettime(CLOCK_REALTIME, &ts);
+        g_del_epoch = (int)(((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000 + (long long)getpid()) % 2000000000) + 1;
+        known_load(); // what the Install screen kept before this start
+    }
     if (start && plat_start_thread(worker, NULL)) plat_log("installs: the worker did not start");
 }
 

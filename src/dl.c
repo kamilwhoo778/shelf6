@@ -2691,7 +2691,11 @@ int dl_add(const char *kind, long long item_id, long long file_id, const char *u
     int id = j->id;
     save_queue_locked();
     pthread_cond_broadcast(&g_cv);
+    char at[1900]; // where it writes (a link whose name is not known yet: its folder)
+    snprintf(at, sizeof at, "%s", j->name[0] ? j->path : "");
+    if (!j->name[0] && j->subdir[0]) snprintf(at, sizeof at, "%s/%s", j->folder, j->subdir);
     pthread_mutex_unlock(&g_lock);
+    smp_output_renewed(at); // what an earlier deletion left there is not what this makes (file I/O: not under the lock)
     plat_log("job %d: queued %s", id, j->path);
     return id;
 }
@@ -2854,6 +2858,7 @@ dl_output *dl_outputs(int *count) {
         if (!j->name[0] || !j->path[0]) continue;
         dl_output *o = &out[n++];
         o->id = j->id;
+        snprintf(o->name, sizeof o->name, "%s", j->name);
         snprintf(o->folder, sizeof o->folder, "%s", j->folder);
         snprintf(o->path, sizeof o->path, "%s", j->path);
         if (j->subdir[0]) dir_of(j, o->root, sizeof o->root);
