@@ -197,8 +197,10 @@ std::vector<InstallsMonitor::DeleteNote> InstallsMonitor::take_delete_notes() {
 	return out;
 }
 
-// Each answer: a deletion that finished says how it went (once); one that the service no longer lists (it restarted, or forgot it) is
-// dropped after a few answers without a word, as the service's list may be older than the request that started it
+// Each answer: a deletion that finished says how it went (once). One that the service no longer lists was lost when it restarted: after
+// a few answers (its list may be older than the request that started it) that is said too, as the deletion did not finish. And a
+// deletion that did not finish before the service stopped, which the service tells at its start (code "interrupted"), is said once
+// even though this title never followed it.
 void InstallsMonitor::follow_deletes() {
 	for (auto it = pending_.begin(); it != pending_.end();) {
 		const DeleteEntry *entry = nullptr;
@@ -206,7 +208,15 @@ void InstallsMonitor::follow_deletes() {
 			if (d.id == it->first)
 				entry = &d;
 		if (!entry) {
-			it = ++it->second >= 6 ? pending_.erase(it) : std::next(it);
+			if (++it->second >= 6) {
+				DeleteNote n;
+				n.ok = false;
+				n.text = "The deletion did not finish. Some of the downloaded files may be left: look at the list and delete them again.";
+				notes_.push_back(n);
+				it = pending_.erase(it);
+			} else {
+				++it;
+			}
 			continue;
 		}
 		it->second = 0;
@@ -224,6 +234,14 @@ void InstallsMonitor::follow_deletes() {
 		} else {
 			++it;
 		}
+	}
+	for (const DeleteEntry &d : value_.deletes) {
+		if (d.state != "failed" || d.code != "interrupted" || !told_.insert(d.id).second)
+			continue;
+		DeleteNote n;
+		n.ok = false;
+		n.text = d.error.empty() ? std::string("A deletion did not finish before the service stopped. Some of the downloaded files may be left.") : d.error;
+		notes_.push_back(n);
 	}
 }
 
@@ -699,6 +717,12 @@ std::string failure_text(const Reply &reply) {
 	return reply.error.empty() ? "That did not work." : reply.error;
 }
 
+std::string delete_failure_text(const Reply &reply) {
+	if (reply.unreachable)
+		return "The deletion may not have started. Look at the list before you ask again.";
+	return failure_text(reply);
+}
+
 // ---------- refusals and the flow ----------
 
 Refusal refusal_of(const Reply &reply) {
@@ -737,6 +761,7 @@ void InstallFlow::send(const std::string &path, const std::string &destination, 
 			prompt_.no = "Cancel";
 			prompt_.no_first = true;
 			pending_ = Ask::Confirm;
+			focus_.opened(prompt_.no_first);
 			break;
 		case Refusal::Kind::BaseFirst:
 			prompt_.open = true;
@@ -746,6 +771,7 @@ void InstallFlow::send(const std::string &path, const std::string &destination, 
 			prompt_.no = "Cancel";
 			pending_ = Ask::BaseFirst;
 			base_path_ = refusal.base_path;
+			focus_.opened(prompt_.no_first);
 			break;
 		default:
 			pending_ = Ask::None;
@@ -755,7 +781,27 @@ void InstallFlow::send(const std::string &path, const std::string &destination, 
 	});
 }
 
+bool InstallFlow::may_ask() {
+	if (gate_.may_open())
+		return true;
+	toasts_.push("Wait a moment: the service is still checking what would be deleted.", ToastKind::Info, 4.0f);
+	return false;
+}
+
+void InstallFlow::tick(float dt) {
+	if (gate_.slow(dt))
+		toasts_.push("Checking what would be deleted. A big folder takes a moment...", ToastKind::Info, 6.0f);
+}
+
+bool InstallFlow::press() {
+	const bool yes = focus_.on_yes();
+	answer(yes);
+	return yes;
+}
+
 void InstallFlow::add(const Item &item, const std::string &destination) {
+	if (!may_ask())
+		return;
 	path_ = item.path;
 	destination_ = item.folder_or_image() ? destination : std::string();
 	confirmed_ = false;
@@ -802,7 +848,7 @@ void InstallFlow::answer(bool yes) {
 				accepted_ = true;   // the item shows "Deleting...": the list is read again, and the result comes with it
 				deletes_.push_back(static_cast<int>(r.reply.json.integer("id")));
 			} else {
-				toasts.push(failure_text(r.reply), ToastKind::Error, 7.0f);
+				toasts.push(delete_failure_text(r.reply), ToastKind::Error, 7.0f);
 			}
 		});
 		delete_token_.clear();
@@ -850,19 +896,29 @@ bool InstallFlow::ask_delete_files(const Item &item) {
 			toasts_.push(t.reason, ToastKind::Info, 5.0f);
 			return false;
 		}
-	if (previewing_)
+	if (prompt_.open) {
+		toasts_.push("Answer the question first.", ToastKind::Info, 4.0f);
+		return false;
+	}
+	if (!gate_.begin_preview()) {
+		toasts_.push("Wait a moment: the service is still checking what would be deleted.", ToastKind::Info, 4.0f);
 		return false;   // the service is still measuring the last one
-	// First what it would take, measured now; then the question says it
-	previewing_ = true;
+	}
+	// First what it would take, measured now (a large folder on a USB drive takes a while: tick() says so after a moment); then the question says it
 	const std::string path = item.path;
 	const std::string name = title_of(item);
 	const bool installed = installed_on_console(item);
 	ToastQueue &toasts = toasts_;
 	router_.submit(api::installs_delete_preview(path), [this, &toasts, path, name, installed](const ActionResult &r) {
-		previewing_ = false;
+		gate_.end_preview();
 		const DeletePreview scope = parse_delete_preview(r.reply.json);
 		if (!r.reply.ok || !scope.valid) {
 			toasts.push(failure_text(r.reply), ToastKind::Error, 7.0f);
+			return;
+		}
+		if (!QuestionGate::may_show(prompt_.open)) {
+			// another question came while it measured: this one does not take its place (it could be answered by a press meant for the other)
+			toasts.push("Ask again to delete these files.", ToastKind::Info, 5.0f);
 			return;
 		}
 		delete_token_ = scope.token;
@@ -877,6 +933,7 @@ bool InstallFlow::ask_delete_files(const Item &item) {
 		prompt_.about_all = true;   // the body names it
 		prompt_.danger = true;
 		pending_ = Ask::DeleteFiles;
+		focus_.opened(prompt_.no_first);
 	});
 	return true;
 }
@@ -888,6 +945,8 @@ std::vector<int> InstallFlow::take_deletes() {
 }
 
 bool InstallFlow::ask_clear_installed(const std::vector<std::string> &paths) {
+	if (!may_ask())
+		return false;
 	if (paths.empty()) {
 		toasts_.push("Nothing on the list is installed.", ToastKind::Info, 4.0f);
 		return false;
@@ -903,10 +962,13 @@ bool InstallFlow::ask_clear_installed(const std::vector<std::string> &paths) {
 	prompt_.no_first = true;
 	prompt_.about_all = true;
 	pending_ = Ask::ClearInstalled;
+	focus_.opened(prompt_.no_first);
 	return true;
 }
 
-void InstallFlow::ask_cancel_all(int count) {
+bool InstallFlow::ask_cancel_all(int count) {
+	if (!may_ask())
+		return false;
 	prompt_ = Prompt();
 	prompt_.open = true;
 	prompt_.heading = "Cancel all installs?";
@@ -917,9 +979,13 @@ void InstallFlow::ask_cancel_all(int count) {
 	prompt_.no_first = true;
 	prompt_.about_all = true;
 	pending_ = Ask::CancelAll;
+	focus_.opened(prompt_.no_first);
+	return true;
 }
 
 bool InstallFlow::ask_dismiss(const Item &item) {
+	if (!may_ask())
+		return false;
 	for (const Tidy &t : tidy_for(item))
 		if (t.kind == TidyKind::RemoveFromList && !t.enabled) {
 			toasts_.push(t.reason, ToastKind::Info, 5.0f);
@@ -934,6 +1000,7 @@ bool InstallFlow::ask_dismiss(const Item &item) {
 	prompt_.no = "Keep it";
 	prompt_.no_first = true;
 	pending_ = Ask::Dismiss;
+	focus_.opened(prompt_.no_first);
 	return true;
 }
 

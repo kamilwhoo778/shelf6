@@ -363,8 +363,6 @@ private:
 
 	// the question
 	Presence prompt_amount_;
-	int prompt_focus_ = 1;
-	bool prompt_open_last_ = false;
 };
 
 // ---------- data ----------
@@ -539,6 +537,7 @@ void InstallSection::update(const SectionFrame &f) {
 	// what the flow decided: an install went in (the panels close and the list follows), or a question is up
 	for (int id : flow_.take_deletes())
 		context_.navigation.delete_accepted(id);   // the shell follows the deletion and toasts how it went
+	flow_.tick(f.dt);
 	if (flow_.take_accepted()) {
 		pick_open_ = false;
 		details_open_ = false;
@@ -549,9 +548,6 @@ void InstallSection::update(const SectionFrame &f) {
 		details_open_ = false;
 	if (pick_open_ && !find(pick_key_))
 		pick_open_ = false;
-	if (flow_.prompt().open && !prompt_open_last_)
-		prompt_focus_ = flow_.prompt().no_first ? 1 : 0;   // an older version, a second copy, Cancel all, taking it off the list: the safe choice first
-	prompt_open_last_ = flow_.prompt().open;
 
 	if (f.focused) {
 		if (flow_.prompt().open)
@@ -828,17 +824,17 @@ void InstallSection::input_prompt(const SectionFrame &f) {
 	const hui::InputFrame &pad = f.pad;
 	using hui::Action;
 	using hui::Direction;
-	if (pad.nav == Direction::left && prompt_focus_ > 0) {
-		prompt_focus_ = 0;
+	// The focus is the flow's: a question that opens, or another that takes its place, starts on the safe choice (an older version, a
+	// second copy, Cancel all, taking it off the list, deleting files)
+	if (pad.nav == Direction::left && flow_.focus() > 0) {
+		flow_.focus_to(0);
 		f.feedback.play(Cue::focus);
-	} else if (pad.nav == Direction::right && prompt_focus_ < 1) {
-		prompt_focus_ = 1;
+	} else if (pad.nav == Direction::right && flow_.focus() < 1) {
+		flow_.focus_to(1);
 		f.feedback.play(Cue::focus);
 	}
-	if (pad.is_pressed(Action::confirm)) {
-		flow_.answer(prompt_focus_ == 0);
-		f.feedback.play(prompt_focus_ == 0 ? Cue::select : Cue::back);
-	}
+	if (pad.is_pressed(Action::confirm))
+		f.feedback.play(flow_.press() ? Cue::select : Cue::back);
 }
 
 // ---------- drawing ----------
@@ -1314,14 +1310,14 @@ void InstallSection::draw_prompt(const SectionDraw &d) const {
 	if (p.danger) {
 		// what cannot be undone: the destructive choice is outlined in danger and fills when chosen, the safe one is the ordinary button
 		const Rect yes{x, by, yw, 64.0f};
-		const bool yes_on = prompt_focus_ == 0;
+		const bool yes_on = flow_.focus() == 0;
 		list.bordered_rect(yes, context_.glass_theme.radius, yes_on ? k.danger : k.danger.with_alpha(0.10f), 1.5f, k.danger.with_alpha(yes_on ? 1.0f : 0.6f));
 		hui::ui::text(list, context_.fonts.semibold, p.yes, yes.cx(), baseline(yes.cy(), 26.0f), 26.0f, yes_on ? k.accent_text : k.danger, Align::center);
 		paint.focus_ring(yes, context_.glass_theme.radius, yes_on ? 1.0f : 0.0f);
-		lit_button(list, paint, {x + yw + 20.0f, by, nw, 64.0f}, p.no, ButtonKind::primary, Look{prompt_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
+		lit_button(list, paint, {x + yw + 20.0f, by, nw, 64.0f}, p.no, ButtonKind::primary, Look{flow_.focus() == 1 ? 1.0f : 0.0f, 0.0f, false});
 	} else {
-		lit_button(list, paint, {x, by, yw, 64.0f}, p.yes, ButtonKind::primary, Look{prompt_focus_ == 0 ? 1.0f : 0.0f, 0.0f, false});
-		lit_button(list, paint, {x + yw + 20.0f, by, nw, 64.0f}, p.no, ButtonKind::secondary, Look{prompt_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
+		lit_button(list, paint, {x, by, yw, 64.0f}, p.yes, ButtonKind::primary, Look{flow_.focus() == 0 ? 1.0f : 0.0f, 0.0f, false});
+		lit_button(list, paint, {x + yw + 20.0f, by, nw, 64.0f}, p.no, ButtonKind::secondary, Look{flow_.focus() == 1 ? 1.0f : 0.0f, 0.0f, false});
 	}
 	list.pop_transform();
 	list.pop_opacity();

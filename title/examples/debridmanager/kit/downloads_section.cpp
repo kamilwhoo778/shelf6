@@ -14,6 +14,7 @@
 #include "filament.hpp"
 #include "folder_picker.hpp"
 #include "../core/download_settings.hpp"
+#include "../core/question.hpp"
 #include "icons.hpp"
 #include "sounds.hpp"
 #include "space_dialog.hpp"
@@ -223,6 +224,8 @@ public:
 		return menu_open_ || confirm_open_ || pass_open_ || menu_amount_ > 0.02f || confirm_amount_ > 0.02f || pass_amount_ > 0.02f || picker_.visible() ||
 		       space_.visible() || space_asking_;
 	}
+	// A question, the menu, the password keyboard, the folder picker or the drive offer is open (as the pad sees it, not as it fades)
+	bool another_question_open() const { return menu_open_ || confirm_open_ || pass_open_ || picker_.is_open() || space_.is_open() || space_asking_; }
 	bool wants_rail() const override { return want_rail_; }
 	std::span<const Hint> hints(bool) const override { return hints_; }
 	Rect focus_rect() const override { return focus_rect_; }
@@ -396,7 +399,7 @@ private:
 	hui::ui::SpringRect menu_pill_;
 
 	// Delete downloaded files: the service is asked what it would take (and gives the token of that), then the question names it
-	bool delete_asking_ = false;       // the service has been asked, the answer is not in yet
+	QuestionGate gate_;                // the service has been asked what a deletion would take, the answer is not in yet: nothing else opens meanwhile
 	std::string delete_token_;         // what the open question is about: the delete carries it, and is refused if the files changed
 	bool delete_cue_ = false;          // the question just opened: the sound plays on the next frame
 	uint64_t installs_revision_ = ~0ull;   // the Install list's answer the "Deleting..." chips come from
@@ -407,7 +410,7 @@ private:
 	Presence confirm_amount_;
 	std::string confirm_key_;
 	dl::Action confirm_action_;
-	int confirm_focus_ = 1;            // starts on the safe choice
+	QuestionFocus confirm_focus_;      // whenever a question opens or another takes its place it is on the safe choice
 
 	// the password
 	bool pass_open_ = false;
@@ -495,16 +498,17 @@ void DownloadsSection::send(Request request) {
 // Delete downloaded files: first the service says what that would take (the files, the bytes, the downloads that share the folder),
 // and the question names exactly that
 void DownloadsSection::ask_delete(const dl::Item &item, hui::ui::Feedback &fb) {
-	if (delete_asking_)
+	if (!gate_.begin_preview()) {
+		context_.toasts.push("Wait a moment: the service is still checking what would be deleted.", ToastKind::Info, 4.0f);
 		return;   // the last one is still being measured
-	delete_asking_ = true;
+	}
 	fb.play(Cue::select);
 	const std::string key = item.key, name = item.name;
 	const uint32_t epoch = context_.downloads.service_epoch();
 	const std::vector<const inst::Item *> listed = context_.installs.items_of_job(item.id);
 	const inst::GameState listed_state = inst::game_state_of(listed);
 	context_.results.submit(dl::delete_preview_request(item), [this, key, name, epoch, listed_state](const ActionResult &r) {
-		delete_asking_ = false;
+		gate_.end_preview();
 		const inst::DeletePreview scope = inst::parse_delete_preview(r.reply.json);
 		if (!r.reply.ok || !scope.valid) {
 			context_.toasts.push(inst::failure_text(r.reply), ToastKind::Error, 7.0f);
@@ -512,6 +516,11 @@ void DownloadsSection::ask_delete(const dl::Item &item, hui::ui::Feedback &fb) {
 		}
 		if (epoch != context_.downloads.service_epoch() || !find(key))
 			return;   // the service restarted, or the job is gone: the question would be about something else
+		if (!QuestionGate::may_show(another_question_open())) {
+			// the password keyboard, the folder picker or another question opened meanwhile: this one does not open over it
+			context_.toasts.push("Ask again to delete these files.", ToastKind::Info, 5.0f);
+			return;
+		}
 		dl::Action ask;
 		ask.kind = dl::ActionKind::DeleteFiles;
 		ask.danger = true;
@@ -524,7 +533,7 @@ void DownloadsSection::ask_delete(const dl::Item &item, hui::ui::Feedback &fb) {
 		confirm_open_ = true;
 		confirm_key_ = key;
 		confirm_action_ = ask;
-		confirm_focus_ = 1;
+		confirm_focus_.opened();
 		delete_cue_ = true;
 	});
 }
@@ -540,13 +549,18 @@ void DownloadsSection::send_delete(const dl::Item &item) {
 			navigation.delete_accepted(static_cast<int>(r.reply.json.integer("id")));
 			source.refresh();   // the list is read again at once
 		} else {
-			toasts.push(inst::failure_text(r.reply), ToastKind::Error, 7.0f);
+			toasts.push(inst::delete_failure_text(r.reply), ToastKind::Error, 7.0f);
 		}
 	});
 	delete_token_.clear();
 }
 
 void DownloadsSection::open_menu(const dl::Item &item, hui::ui::Feedback &fb) {
+	if (!gate_.may_open()) {
+		context_.toasts.push("Wait a moment: the service is still checking what would be deleted.", ToastKind::Info, 4.0f);
+		fb.play(Cue::error);
+		return;   // nothing else is asked while the service measures what a deletion would take
+	}
 	menu_actions_ = dl::actions_for(item, kFolderPicker, installable(item));
 	if (menu_actions_.empty())
 		return;
@@ -574,6 +588,11 @@ void DownloadsSection::open_password(const dl::Item &item) {
 }
 
 void DownloadsSection::run(const dl::Action &action, const dl::Item &item, hui::ui::Feedback &fb) {
+	if (!gate_.may_open() && action.kind != dl::ActionKind::DeleteFiles) {
+		context_.toasts.push("Wait a moment: the service is still checking what would be deleted.", ToastKind::Info, 4.0f);
+		fb.play(Cue::error);
+		return;   // a question, the password keyboard or the folder picker would be open when its answer comes
+	}
 	switch (action.kind) {
 	case dl::ActionKind::Install:
 		context_.navigation.open_install(item.id);
@@ -594,7 +613,7 @@ void DownloadsSection::run(const dl::Action &action, const dl::Item &item, hui::
 		confirm_open_ = true;
 		confirm_key_ = item.key;
 		confirm_action_ = action;
-		confirm_focus_ = 1;
+		confirm_focus_.opened();
 		fb.play(Cue::modal_open);
 		return;
 	case dl::ActionKind::DeleteFiles:
@@ -613,7 +632,7 @@ void DownloadsSection::run(const dl::Action &action, const dl::Item &item, hui::
 			confirm_open_ = true;
 			confirm_key_ = item.key;
 			confirm_action_ = ask;
-			confirm_focus_ = 1;
+			confirm_focus_.opened();
 			fb.play(Cue::modal_open);
 			return;
 		}
@@ -677,6 +696,8 @@ void DownloadsSection::update(const SectionFrame &f) {
 		delete_cue_ = false;
 		f.feedback.play(Cue::modal_open);
 	}
+	if (gate_.slow(dt))   // the service is still measuring what a deletion would take (a big folder on a USB drive takes a while)
+		context_.toasts.push("Checking what would be deleted. A big folder takes a moment...", ToastKind::Info, 6.0f);
 
 	// the focused card keeps its place when the list changes under it
 	const int n = static_cast<int>(rows_.size());
@@ -1030,6 +1051,11 @@ void DownloadsSection::input_list(const SectionFrame &f) {
 
 // Clear finished: from △ in the list and from the rail. True when it asked first (a confirmation is open and takes the pad).
 bool DownloadsSection::clear_finished(hui::ui::Feedback &fb) {
+	if (!gate_.may_open()) {
+		context_.toasts.push("Wait a moment: the service is still checking what would be deleted.", ToastKind::Info, 4.0f);
+		fb.play(Cue::error);
+		return false;
+	}
 	if (kConfirmClear) {
 		dl::Action ask;
 		ask.kind = dl::ActionKind::Remove;
@@ -1041,7 +1067,7 @@ bool DownloadsSection::clear_finished(hui::ui::Feedback &fb) {
 		confirm_open_ = true;
 		confirm_key_.clear();
 		confirm_action_ = ask;
-		confirm_focus_ = 1;
+		confirm_focus_.opened();
 		fb.play(Cue::modal_open);
 		return true;
 	}
@@ -1075,15 +1101,15 @@ void DownloadsSection::input_confirm(const SectionFrame &f) {
 	const hui::InputFrame &pad = f.pad;
 	using hui::Action;
 	using hui::Direction;
-	if (pad.nav == Direction::left && confirm_focus_ > 0) {
-		confirm_focus_ = 0;
+	if (pad.nav == Direction::left && confirm_focus_.index() > 0) {
+		confirm_focus_.move_to(0);
 		f.feedback.play(Cue::focus);
-	} else if (pad.nav == Direction::right && confirm_focus_ < 1) {
-		confirm_focus_ = 1;
+	} else if (pad.nav == Direction::right && confirm_focus_.index() < 1) {
+		confirm_focus_.move_to(1);
 		f.feedback.play(Cue::focus);
 	}
 	if (pad.is_pressed(Action::confirm)) {
-		if (confirm_focus_ == 0) {
+		if (confirm_focus_.on_yes()) {
 			if (confirm_key_.empty()) {
 				send(dl::clear_request());
 			} else if (const dl::Item *it = find(confirm_key_)) {
@@ -1521,11 +1547,11 @@ void DownloadsSection::draw_confirm(const SectionDraw &d) const {
 	const float nw = std::max(220.0f, context_.fonts.semibold.measure(confirm_action_.no, 26.0f) + 64.0f);
 	// the destructive choice is outlined in danger and fills when chosen; the safe one is an ordinary button
 	const Rect yes{x, by, yw, 64.0f};
-	const bool yes_on = confirm_focus_ == 0;
+	const bool yes_on = confirm_focus_.on_yes();
 	list.bordered_rect(yes, context_.glass_theme.radius, yes_on ? k.danger : k.danger.with_alpha(0.10f), 1.5f, k.danger.with_alpha(yes_on ? 1.0f : 0.6f));
 	hui::ui::text(list, context_.fonts.semibold, confirm_action_.yes, yes.cx(), baseline(yes.cy(), 26.0f), 26.0f, yes_on ? k.accent_text : k.danger, Align::center);
 	paint.focus_ring(yes, context_.glass_theme.radius, yes_on ? 1.0f : 0.0f);
-	lit_button(list, paint, {x + yw + 20.0f, by, nw, 64.0f}, confirm_action_.no, ButtonKind::primary, Look{confirm_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
+	lit_button(list, paint, {x + yw + 20.0f, by, nw, 64.0f}, confirm_action_.no, ButtonKind::primary, Look{confirm_focus_.index() == 1 ? 1.0f : 0.0f, 0.0f, false});
 	list.pop_transform();
 	list.pop_opacity();
 }

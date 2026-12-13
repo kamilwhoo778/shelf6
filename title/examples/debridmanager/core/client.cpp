@@ -233,11 +233,12 @@ Request installs_cancel(const std::string &path) {
 
 Request installs_dismiss(const std::string &path) { return post_request("installs/dismiss", {{"path", path}}, kLongTotalMs); }
 
-// Deleting is asked in two steps and the service does the deleting in the background: both requests are answered at once (the first
-// measures the files, which takes a moment on a big game), so they get the time a list gets
-Request installs_delete_preview(const std::string &path) { return post_request("installs/delete", {{"path", path}, {"preview", "1"}}, kLongTotalMs); }
+// Deleting is asked in two steps and the service does the deleting in the background. The first answer measures the files (and asks
+// ShadowMountPlus what it runs), which takes a while on a big game on a USB drive, so it has a time of its own; the second only
+// queues the deletion and answers at once.
+Request installs_delete_preview(const std::string &path) { return post_request("installs/delete", {{"path", path}, {"preview", "1"}}, kPreviewTotalMs); }
 Request installs_delete(const std::string &path, const std::string &token) { return post_request("installs/delete", {{"path", path}, {"token", token}}, kLongTotalMs); }
-Request installs_delete_job_preview(int job_id) { return post_request("installs/delete", {{"job", number(job_id)}, {"preview", "1"}}, kLongTotalMs); }
+Request installs_delete_job_preview(int job_id) { return post_request("installs/delete", {{"job", number(job_id)}, {"preview", "1"}}, kPreviewTotalMs); }
 Request installs_delete_job(int job_id, const std::string &token) { return post_request("installs/delete", {{"job", number(job_id)}, {"token", token}}, kLongTotalMs); }
 
 Request installs_icon(const std::string &path) {

@@ -3,6 +3,7 @@
 #include "check.hpp"
 #include "downloads_monitor.hpp"
 #include "installs.hpp"
+#include "question.hpp"
 
 #include <cmath>
 #include <cstdlib>
@@ -750,6 +751,42 @@ TEST(a_job_stopped_for_space_carries_its_folder_and_what_moving_it_takes) {
 		folder |= f.first == "folder" && f.second == "/mnt/usb0/dl";
 	}
 	CHECK(id && folder);
+}
+
+TEST(the_screens_question_focus_and_gate_keep_the_safe_button_first_and_one_question_at_a_time) {
+	// the Downloads screen's confirmation: whenever a question opens, or another takes its place, the safe button has the pad
+	QuestionFocus focus;
+	CHECK(!focus.on_yes());
+	focus.move_to(0);
+	CHECK(focus.on_yes());
+	focus.opened();                     // another question takes its place while the pad was on Delete
+	CHECK(!focus.on_yes());
+	CHECK_EQ(focus.index(), 1);
+	focus.move_to(7);                   // nothing beyond the two buttons
+	CHECK_EQ(focus.index(), 1);
+	focus.move_to(-3);
+	CHECK_EQ(focus.index(), 0);
+	focus.opened(false);                // a question whose safe button is the first
+	CHECK(focus.on_yes());
+	// the question that asks what a deletion would take: one at a time, and nothing else opens meanwhile
+	QuestionGate gate;
+	CHECK(gate.may_open());
+	CHECK(gate.begin_preview());
+	CHECK(!gate.begin_preview());       // the last one is still being measured
+	CHECK(!gate.may_open());            // no menu, no confirmation, no password keyboard, no folder picker
+	CHECK(gate.previewing());
+	CHECK(!gate.slow(1.0f));            // a quick answer says nothing
+	CHECK(gate.slow(0.6f));             // a slow one says so, once
+	CHECK(!gate.slow(5.0f));
+	gate.end_preview();
+	CHECK(gate.may_open());
+	CHECK(!gate.slow(10.0f));           // nothing is out any more
+	CHECK(gate.begin_preview());        // the next one starts the count again
+	CHECK(!gate.slow(1.0f));
+	gate.end_preview();
+	// its answer opens its question only when no other one is open
+	CHECK(QuestionGate::may_show(false));
+	CHECK(!QuestionGate::may_show(true));
 }
 
 TEST_MAIN()

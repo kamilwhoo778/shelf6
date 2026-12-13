@@ -7,6 +7,7 @@
 #pragma once
 
 #include "client.hpp"
+#include "question.hpp"
 #include "results.hpp"
 #include "shell_model.hpp"
 #include "worker.hpp"
@@ -220,6 +221,7 @@ private:
 	uint32_t answers_ = 0;
 	uint64_t revision_ = 0;
 	std::map<int, int> pending_;       // deletion id -> how many answers did not list it (a restarted service forgets them)
+	std::set<int> told_;               // the interrupted deletions the user was told about
 	std::vector<DeleteNote> notes_;
 };
 
@@ -332,6 +334,9 @@ GameState merged(GameState a, GameState b);
 std::string freed_text(int64_t bytes);
 // What a failed request says as a toast: the service's own sentence
 std::string failure_text(const Reply &reply);
+// The same for the request that asks for the deletion itself (it is answered at once, and only queues it): when it got no answer the
+// deletion may or may not have started, which the list shows
+std::string delete_failure_text(const Reply &reply);
 
 // ---------- what a button sends, and how the service's refusals are met ----------
 
@@ -365,7 +370,7 @@ public:
 	void cancel(const Item &item);
 	void cancel_all();
 	// Cancel all asks first: "yes" cancels every install that runs or waits (`count` of them), "no" keeps them
-	void ask_cancel_all(int count);
+	bool ask_cancel_all(int count);   // false: another question is being prepared (a toast says wait)
 	// Takes an item off the Install list. Asks first, in words that say the files stay; "yes" sends installs/dismiss. The
 	// service never touches the files (it answers 409 while the item is being installed, which comes back as a toast).
 	bool ask_dismiss(const Item &item);   // false: it is being installed, so it cannot be taken off (the reason is a toast)
@@ -384,19 +389,31 @@ public:
 	const Prompt &prompt() const { return prompt_; }
 	// The user's answer to the prompt: yes sends the request again with the guard's flag, no drops it
 	void answer(bool yes);
+	// Which button of the open question has the pad (0 yes, 1 no). Whenever a question opens, or another takes its place, it is the safe
+	// one, so a press meant for the question that was there cannot answer the one that came.
+	int focus() const { return focus_.index(); }
+	void focus_to(int index) { focus_.move_to(index); }
+	// The press of the confirm button: it answers with the button that has the pad. True when that was yes.
+	bool press();
+	// The service is working out what a deletion would take: nothing else is asked until it has answered
+	bool preparing() const { return gate_.previewing(); }
+	// Time passes (the screen calls it every frame): when the service takes a while to say what a deletion would take, a toast says it is checking
+	void tick(float dt);
 	bool asking() const { return asking_ > 0; }
 	// A request that was accepted since the last call (the screen refreshes its list)
 	bool take_accepted();
 
 private:
 	void send(const std::string &path, const std::string &destination, bool confirm, bool base_first);
+	bool may_ask();   // false: the service is still working out what a deletion would take (a toast says so)
 	ResultRouter &router_;
 	ToastQueue &toasts_;
 	Prompt prompt_;
 	std::string path_, destination_;
 	std::string base_path_;
 	std::string delete_token_, delete_path_;   // what the open question is about: the token and the item (never another action's path_)
-	bool previewing_ = false;
+	QuestionGate gate_;
+	QuestionFocus focus_;
 	std::vector<int> deletes_;
 	bool confirmed_ = false;
 	enum class Ask { None, Confirm, BaseFirst, CancelAll, Dismiss, DeleteFiles, ClearInstalled };

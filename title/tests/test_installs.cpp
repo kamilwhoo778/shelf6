@@ -940,6 +940,165 @@ TEST(a_second_question_waits_for_the_first_to_be_measured) {
 	CHECK(rig.flow->prompt().open);
 }
 
+TEST(while_the_service_measures_a_deletion_no_other_question_opens) {
+	Rig rig;
+	serve_delete(rig, preview_body(kEmberScope), kAccepted, 202);
+	const Installs in = ready();
+	CHECK(rig.flow->ask_delete_files(*find(in, "Ember.Frontier.pkg")));
+	CHECK(rig.flow->preparing());
+	// the user goes on pressing: taking an item off the list, clearing the installed ones, Cancel all, installing: none of them asks now
+	CHECK(!rig.flow->ask_dismiss(*find(in, "Nightfall.Loop.pkg")));
+	CHECK(!rig.flow->ask_clear_installed({kEmberPkg}));
+	CHECK(!rig.flow->ask_cancel_all(2));
+	rig.flow->add(*find(in, "Lantern.Keeper.pkg"), "");
+	CHECK(!rig.flow->prompt().open);
+	CHECK_EQ(rig.count("installs/add"), 0u);
+	CHECK(!rig.toasts.empty());   // each says why in plain words
+	CHECK_EQ(rig.toasts.items().back().text, std::string("Wait a moment: the service is still checking what would be deleted."));
+	// the answer comes: its question opens, on the safe choice
+	rig.settle();
+	CHECK(!rig.flow->preparing());
+	CHECK(rig.flow->prompt().open);
+	CHECK_EQ(rig.flow->prompt().heading, std::string("Delete downloaded files?"));
+	CHECK_EQ(rig.flow->focus(), 1);
+	// afterwards they ask again, as before
+	rig.flow->answer(false);
+	CHECK(rig.flow->ask_dismiss(*find(in, "Nightfall.Loop.pkg")));
+}
+
+TEST(a_question_that_takes_the_place_of_another_starts_on_the_safe_choice) {
+	Rig rig;
+	const Installs in = ready();
+	CHECK(rig.flow->ask_dismiss(*find(in, "Nightfall.Loop.pkg")));
+	CHECK_EQ(rig.flow->focus(), 1);
+	rig.flow->focus_to(0);   // the pad is on the yes button
+	CHECK_EQ(rig.flow->focus(), 0);
+	CHECK(rig.flow->ask_cancel_all(2));   // another question comes in its place
+	CHECK_EQ(rig.flow->focus(), 1);
+	rig.flow->focus_to(0);
+	CHECK(rig.flow->ask_clear_installed({kEmberPkg}));
+	CHECK_EQ(rig.flow->focus(), 1);
+	// the same for a question the service's refusal asks while another is open
+	rig.flow->focus_to(0);
+	rig.service->body("installs/add", kConfirmBody, 409);
+	rig.flow->add(*find(in, "Ember.Frontier.pkg"), "");
+	rig.settle();
+	CHECK_EQ(rig.flow->prompt().heading, std::string("Install an older version?"));
+	CHECK_EQ(rig.flow->focus(), 1);
+	// and the delete question, whatever the pad was on when its answer came
+	Rig del;
+	serve_delete(del, preview_body(kEmberScope), kAccepted, 202);
+	CHECK(del.flow->ask_delete_files(*find(in, "Ember.Frontier.pkg")));
+	del.flow->focus_to(0);   // (a stale press of the pad)
+	del.settle();
+	CHECK(del.flow->prompt().open);
+	CHECK_EQ(del.flow->focus(), 1);
+	// the pad moves it, and only the pad
+	del.flow->focus_to(0);
+	CHECK_EQ(del.flow->focus(), 0);
+}
+
+TEST(a_press_just_after_the_delete_question_appears_keeps_the_files) {
+	Rig rig;
+	serve_delete(rig, preview_body(kEmberScope), kAccepted, 202);
+	const Installs in = ready();
+	CHECK(rig.flow->ask_delete_files(*find(in, "Ember.Frontier.pkg")));
+	rig.settle();
+	CHECK(rig.flow->prompt().open);
+	// Cross at that moment answers with the button that has the pad: Keep. Nothing is sent, and the question is gone
+	CHECK(!rig.flow->press());
+	rig.settle();
+	CHECK(!rig.flow->prompt().open);
+	CHECK_EQ(rig.count("installs/delete"), 1u);   // only the question
+	CHECK(rig.flow->take_deletes().empty());
+	// a second press, on nothing, sends nothing either
+	CHECK(!rig.flow->press());
+	rig.settle();
+	CHECK_EQ(rig.count("installs/delete"), 1u);
+	// only a pad that moved to Delete deletes
+	CHECK(rig.flow->ask_delete_files(*find(in, "Ember.Frontier.pkg")));
+	rig.settle();
+	rig.flow->focus_to(0);
+	CHECK(rig.flow->press());
+	rig.settle();
+	CHECK_EQ(rig.count("installs/delete"), 3u);
+}
+
+TEST(a_question_that_was_open_before_the_answer_came_is_not_replaced_by_it) {
+	// an install whose answer needs a confirmation, and the question of a deletion that was asked just after it: the first answer comes
+	// first and opens its question; the deletion's does not open over it (a press meant for the one could answer the other)
+	Rig rig;
+	rig.service->body("installs/add", kConfirmBody, 409);
+	serve_delete(rig, preview_body(kEmberScope), kAccepted, 202);
+	const Installs in = ready();
+	rig.flow->add(*find(in, "Ember.Frontier.pkg"), "");
+	CHECK(rig.flow->ask_delete_files(*find(in, "Lantern.Keeper.pkg")));
+	rig.settle();
+	CHECK(rig.flow->prompt().open);
+	CHECK_EQ(rig.flow->prompt().heading, std::string("Install an older version?"));   // the first stays
+	CHECK_EQ(rig.flow->focus(), 1);
+	CHECK_EQ(rig.toasts.items().back().text, std::string("Ask again to delete these files."));
+	CHECK(!rig.flow->preparing());
+	// its answer is the install's, never a delete
+	rig.flow->focus_to(0);
+	rig.flow->press();
+	rig.settle();
+	CHECK_EQ(rig.count("installs/delete"), 1u);
+}
+
+TEST(a_deletion_that_takes_a_while_to_measure_says_so_after_a_moment) {
+	Rig rig;
+	serve_delete(rig, preview_body(kEmberScope), kAccepted, 202);
+	const Installs in = ready();
+	CHECK(rig.flow->ask_delete_files(*find(in, "Ember.Frontier.pkg")));
+	rig.flow->tick(0.5f);
+	CHECK(rig.toasts.empty());   // an answer that comes at once needs no word
+	rig.flow->tick(1.2f);
+	CHECK_EQ(rig.toasts.items().size(), (size_t)1);
+	CHECK(rig.toasts.items()[0].kind == ToastKind::Info);
+	CHECK_EQ(rig.toasts.items()[0].text, std::string("Checking what would be deleted. A big folder takes a moment..."));
+	rig.flow->tick(5.0f);
+	CHECK_EQ(rig.toasts.items().size(), (size_t)1);   // once
+	rig.settle();
+	rig.flow->answer(false);
+	// and a quick one never does
+	Rig quick;
+	serve_delete(quick, preview_body(kEmberScope), kAccepted, 202);
+	CHECK(quick.flow->ask_delete_files(*find(in, "Ember.Frontier.pkg")));
+	quick.settle();
+	quick.flow->tick(10.0f);
+	CHECK(quick.toasts.empty());
+}
+
+TEST(a_deletion_request_that_got_no_answer_does_not_say_the_service_did_not_answer) {
+	// the question is asked and answered; the deletion itself is the request that gets no answer: it may or may not have started
+	Rig rig;
+	std::shared_ptr<FixtureService> svc = rig.service;
+	std::string preview = preview_body(kEmberScope);
+	rig.source->respond([svc, preview](const Request &r) {
+		if (r.path != "installs/delete")
+			return (*svc)(r);
+		svc->requests.push_back(r);
+		bool asking = false;
+		for (const auto &field : r.form)
+			if (field.first == "preview")
+				asking = true;
+		if (asking)
+			return std::optional<FixedSource::Answer>(FixedSource::Answer{refusal_reply(200, preview), 0.0});
+		Reply nothing;
+		nothing.unreachable = true;
+		return std::optional<FixedSource::Answer>(FixedSource::Answer{nothing, 0.0});
+	});
+	const Installs in = ready();
+	CHECK(rig.flow->ask_delete_files(*find(in, "Ember.Frontier.pkg")));
+	rig.settle();
+	rig.flow->answer(true);
+	rig.settle();
+	CHECK_EQ(rig.toasts.items().size(), (size_t)1);
+	CHECK_EQ(rig.toasts.items()[0].text, std::string("The deletion may not have started. Look at the list before you ask again."));
+	CHECK(rig.flow->take_deletes().empty());
+}
+
 TEST(an_item_being_installed_or_already_cleaned_up_is_not_asked_about_deleting) {
 	Rig rig;
 	const Installs run = parse_installs(parse(fixture("installs-progress.json")));
@@ -1073,14 +1232,33 @@ TEST(a_deletion_is_followed_in_the_list_until_it_says_how_it_went) {
 	CHECK_EQ(notes.size(), (size_t)1);
 	CHECK_EQ(notes[0].text, std::string("Freed 2.0 MB"));
 	CHECK(!m.deletes_waiting());
-	// a service that restarted forgets its deletions: the title gives up after a few answers without it, saying nothing it does not know
+	// a service that restarted forgets its deletions: the title stops following it after a few answers without it (the list may be older
+	// than the request) and says that it did not finish, with what to do
 	m.expect_delete(12);
 	for (uint32_t i = 0; i < 6; i++) {
 		CHECK(m.deletes_waiting());
+		CHECK(m.take_delete_notes().empty());   // not before the last
 		CHECK(m.observe(installs_answer("[]", 8 + i, 8000 + i * 1000)));
 	}
 	CHECK(!m.deletes_waiting());
+	notes = m.take_delete_notes();
+	CHECK_EQ(notes.size(), (size_t)1);
+	CHECK(!notes[0].ok);
+	CHECK_EQ(notes[0].text, std::string("The deletion did not finish. Some of the downloaded files may be left: look at the list and delete them again."));
 	CHECK(m.take_delete_notes().empty());
+	// a deletion the service says did not finish before it stopped (its list has it from its start) is told once, though this title never
+	// asked for it: the title may have been closed with it
+	const std::string cut = "{\"id\":3,\"state\":\"failed\",\"kind\":\"item\",\"name\":\"Ember.Frontier.pkg\",\"path\":\"\",\"jobs\":[],\"freed\":0,\"removed_jobs\":0,"
+	                        "\"error\":\"The deletion of Ember.Frontier.pkg did not finish, so part of its files may be left. Delete the downloaded files again to remove the rest.\",\"code\":\"interrupted\"}";
+	InstallsMonitor fresh;
+	CHECK(fresh.observe(installs_answer("[" + cut + "]", 1, 1000)));
+	notes = fresh.take_delete_notes();
+	CHECK_EQ(notes.size(), (size_t)1);
+	CHECK(!notes[0].ok);
+	CHECK_EQ(notes[0].text, std::string("The deletion of Ember.Frontier.pkg did not finish, so part of its files may be left. Delete the downloaded files again to remove the rest."));
+	CHECK(fresh.observe(installs_answer("[" + cut + "]", 2, 2000)));
+	CHECK(fresh.take_delete_notes().empty());   // once
+	CHECK(!fresh.deletes_waiting());           // nothing to keep polling for
 }
 
 TEST(clear_installed_takes_every_installed_item_off_the_list_and_deletes_nothing) {
@@ -1289,7 +1467,8 @@ TEST(install_requests_are_what_the_service_takes) {
 	CHECK(r.post);
 	CHECK_EQ(r.path, "installs/delete");
 	CHECK_EQ(encode_form(r.form), "path=%2Fdata%2Fa+b%2Fx.pkg&preview=1");
-	CHECK_EQ(r.total_ms, kLongTotalMs);
+	CHECK_EQ(r.total_ms, kPreviewTotalMs);   // it walks the whole folder: a time of its own
+	CHECK(kPreviewTotalMs > kLongTotalMs);
 	r = api::installs_delete("/data/a b/x.pkg", "9f3a51c0d2b7e481");
 	CHECK(r.post);
 	CHECK_EQ(r.path, "installs/delete");
