@@ -181,6 +181,7 @@ private:
 	Zone zone_ = Zone::Rail;
 	Menu menu_;
 	bool close_requested_ = false;
+	bool resumed_ = false;   // a frame took seconds: the title was away and is back in front (note_frame)
 	FrameStats frame_stats_;
 	HoldToggle frame_hold_;
 	bool frame_readout_ = false;

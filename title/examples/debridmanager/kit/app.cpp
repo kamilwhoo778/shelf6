@@ -468,7 +468,10 @@ void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb)
 	InputFrame seen = zone_ == Zone::Content ? forward : InputFrame{};
 	seen.connected = input.connected;
 	SectionFrame frame{seen, zone_ == Zone::Content, dt, *snapshot_, fb};
+	navigation_.resumed = resumed_;
+	resumed_ = false;
 	now.update(frame);
+	navigation_.resumed = false;
 	if (zone_ == Zone::Content && now.wants_rail())
 		zone_ = Zone::Rail;
 	// debrid-manager: smart space: a section opened a question of its own accord (a queue that did not fit): the pad is its
@@ -518,6 +521,11 @@ void App::show_frame_readout(bool on) {
 }
 
 void App::note_frame(float ms) {
+	// debrid-manager: a frame that took this long means the title was suspended (or stalled) and is back: the libraries on screen look at
+	// themselves again if they are old. The framework has no event for coming back to the front, so the gap between frames is the sign.
+	constexpr float kAwayMs = 5000.0f;
+	if (ms >= kAwayMs)
+		resumed_ = true;
 	if (!frame_readout_)
 		return;
 	frame_stats_.push(ms);

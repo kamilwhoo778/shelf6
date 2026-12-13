@@ -245,6 +245,44 @@ SceneSetup library_paging(const SceneEnv &env) {
 	});
 }
 
+// debrid-manager: automatic refresh. A TorBox library of 12 torrents, newest first as the provider lists them. After the first load, a page
+// asked with the cache bypassed (a refresh, not the load) also holds a download that arrived since: "Fresh.Arrival.PS5.v1.000".
+std::string torbox_newest_first(const Request &r, bool arrival) {
+	std::string out = "{\"success\":true,\"data\":[";
+	const int count = arrival ? 13 : 12;
+	for (int i = 0; i < count; i++) {
+		const bool fresh_one = arrival && i == 0;
+		const int n = arrival ? i - 1 : i;   // 11 .. 0 below the new one
+		const std::string name = fresh_one ? "Fresh.Arrival.PS5.v1.000" : "Library.Release." + std::to_string(12 - n) + ".PS" + (n % 2 ? "4" : "5");
+		const int day = fresh_one ? 12 : 11 - n;
+		if (i)
+			out += ",";
+		out += "{\"id\":" + std::to_string(fresh_one ? 900 : 100 + n) + ",\"name\":\"" + name + "\",\"size\":" +
+		       std::to_string(1073741824LL * (3 + (fresh_one ? 5 : n))) + ",\"created_at\":\"2026-12-" + (day < 10 ? "0" : "") + std::to_string(day) +
+		       "T09:00:00Z\",\"download_present\":true,\"download_state\":\"cached\",\"files\":[{\"id\":1,\"name\":\"" + name + ".pkg\",\"size\":1}]}";
+	}
+	(void)r;
+	return out + "]}";
+}
+// The service answers the load with the 12, and every request that bypasses the cache with the 13 (unless `fail`: then with an error)
+SceneSetup library_refreshing(const SceneEnv &env, bool fail, double after_s, double skip_s) {
+	SceneSetup setup = library(env, SectionId::TorBox, true, [fail](FixtureService &s) {
+		if (fail)
+			s.fail("list?kind=torrents&limit=250&offset=0&fresh=1", "TorBox is busy");
+		s.generate("list?kind=webdl", [](const Request &) { return std::string("{\"success\":true,\"data\":[]}"); });
+		s.generate("list?kind=usenet", [](const Request &) { return std::string("{\"success\":true,\"data\":[]}"); });
+		s.generate("list?kind=torrents", [](const Request &r) { return torbox_newest_first(r, r.path.find("fresh=1") != std::string::npos); });
+	});
+	// the minutes between the load and the refresh pass in a moment
+	if (auto fixed = std::dynamic_pointer_cast<FixedSource>(setup.source))
+		fixed->skip_clock(after_s, skip_s);
+	return setup;
+}
+// A refresh found a download that arrived in the cloud: it is on top, a short note says so, and the header says the library is current
+SceneSetup library_refreshed(const SceneEnv &env) { return library_refreshing(env, false, 2.0, 125.0); }
+// A refresh that failed says nothing: the library stays as it was and its age shows quietly under the status line
+SceneSetup library_stale(const SceneEnv &env) { return library_refreshing(env, true, 2.0, 185.0); }
+
 SceneSetup library_partial(const SceneEnv &env) {
 	return library(env, SectionId::TorBox, true, [](FixtureService &s) { s.fail("list?kind=usenet", "usenet is unavailable right now"); });
 }
@@ -494,6 +532,8 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("shell-downloads-active", "Connected, two active transfers: ring, badge and status summary", "", shell_downloads_active) \
 	DM_SCENE("shell-update-failed", "No payload loader to replace an older service: the service stays, the warning in the strip and a toast in full", "", shell_update_failed) \
 	DM_SCENE("library-torbox", "TorBox library: two columns of cards, the card with a very long name focused", "cross,down,down,right", library_torbox) \
+	DM_SCENE_AT("library-refreshed", "The library refreshed itself and found a download that arrived in the cloud: it is first, the note '1 new in TorBox' slides in, the header reads Updated just now", "", 150, library_refreshed) \
+	DM_SCENE_AT("library-stale", "A refresh that failed says nothing on screen: no banner, no toast, and the header quietly reads Updated 3 min ago", "", 150, library_stale) \
 	DM_SCENE("atmosphere-focus-left", "The atmosphere with the focus on a card in the left column: the amber light gathers there", "cross,down", library_torbox) \
 	DM_SCENE("atmosphere-focus-right", "The same screen with the focus moved to the right column: the light has followed", "cross,down,right", library_torbox) \
 	DM_SCENE_AT("atmosphere-focus-travel", "The focus has just moved from the left card to the right one (4 frames in): the bloom is on its way, the card lifts on the same spring", "cross,down,right", 166, library_torbox) \

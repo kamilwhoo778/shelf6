@@ -16,6 +16,9 @@
 //   △              search: the kit's on-screen keyboard, scope This provider / All providers
 //   □              sort (name, size, date, both directions)
 //   OPTIONS        Go to top, Refresh library (the shell's menu lists the section's own entries first)
+//   refreshing     a loaded library keeps itself current while it is on screen (core/library_hub.hpp keep_fresh): new entries come in on
+//                  top, a short toast says how many, "Updated 3 min ago" sits under the status line, and the card the pad is on, the
+//                  scroll position, the details panel, the search and the sort are not disturbed
 //   signed out     a sign-in card; ✕ opens Settings > Accounts for the provider (Navigation::open_accounts)
 #pragma once
 

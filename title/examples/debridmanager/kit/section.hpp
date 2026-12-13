@@ -64,6 +64,9 @@ struct Navigation {
 	// debrid-manager: smart space. A question opened by itself (a queue that did not fit asks where the rest goes, a minute after the
 	// button was pressed): the content takes the pad, so the answer can be given even if the rail had it
 	bool want_focus = false;
+	// debrid-manager: the title was away (suspended, or stalled for seconds) and is back in front: the shell sets it for a frame and the
+	// library screens ask whether what they show is old (core/library_hub.hpp came_back)
+	bool resumed = false;
 	// debrid-manager: Task 10b. A finished download's Install button: the Install section opens on that download's items
 	bool install = false;
 	int install_job = 0;

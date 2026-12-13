@@ -277,8 +277,12 @@ public:
 		// debrid-manager: Task 8. This is the provider the title opens on next time; Settings may have changed the date format
 		shared_->prefs.provider = id_;
 		hub().reload_settings();
+		was_focused_ = false;
 	}
-	void leave() override { close_layers(); }
+	void leave() override {
+		close_layers();
+		hub().left();   // the next library shown counts as selected: its list is looked at again if it is old
+	}
 
 	bool focusable() const override { return connected_ && status_known_ && (signed_in_ || shared_->hub.sign_in_available(provider_)); }
 	bool dialog_open() const override {
@@ -646,6 +650,8 @@ private:
 	// the grid
 	int cell_ = 0;
 	std::string focus_key_, last_focus_;
+	bool was_focused_ = false;   // the pad had the content last frame: moving in from the rail counts as entering the library
+	std::string updated_;        // "Updated 3 min ago" under the status line, empty while the library has not loaded
 	FocusDepth depth_;
 	hui::ui::Scroller scroll_;
 	hui::HeldStep pages_;     // L2 / R2: a screenful at a time, faster while held
@@ -717,21 +723,39 @@ void LibrarySection::update(const SectionFrame &f) {
 			if (hub().signed_in(static_cast<lib::Provider>(i)))
 				hub().ensure(static_cast<lib::Provider>(i));
 	}
+	// The libraries keep themselves current while they are on screen (core/library_hub.hpp): the provider shown, or every signed-in one in an
+	// All providers search. Nothing on screen is disturbed by it: the listing is keyed, so the focused card, the details panel, the search
+	// and the sort stay where they are.
+	if (connected_ && status_known_) {
+		LibraryHub::Screen screen;
+		if (shared_->all) {
+			for (int i = 0; i < lib::kProviderCount; i++)
+				screen.on[static_cast<size_t>(i)] = hub().signed_in(static_cast<lib::Provider>(i));
+		} else {
+			screen.on[static_cast<size_t>(provider_)] = signed_in_;
+		}
+		screen.entered = f.focused && !was_focused_;
+		if (context_.navigation.resumed)
+			hub().came_back();
+		hub().keep_fresh(screen);
+	}
+	was_focused_ = f.focused;
 	const Listing &l = listing();
 	mode_ = mode(l);
 	primary_ = primary_of(mode_, l);
 	cells_ = mode_ == Mode::Grid ? cell_count(l) : 0;
+	updated_ = mode_ == Mode::Grid || mode_ == Mode::Empty ? hub().updated_text(provider_, shared_->all) : std::string();
 
-	// the focused card keeps its place when the list changes under it (pages arrive, a search narrows it). Thousands of rows: look for it
-	// only when it is no longer where it was
+	// the focused card keeps its place when the list changes under it (pages arrive, a refresh puts entries above it, a search narrows it)
 	if (cells_ > 0) {
-		if (!focus_key_.empty() && !(static_cast<size_t>(cell_) < l.rows.size() && l.rows[static_cast<size_t>(cell_)]->key == focus_key_)) {
-			for (size_t i = 0; i < l.rows.size(); i++)
-				if (l.rows[i]->key == focus_key_) {
-					cell_ = static_cast<int>(i);
-					break;
-				}
+		const Followed card = follow_card(cells_, cell_, focus_key_, [&](int i) -> const std::string & { return l.rows[static_cast<size_t>(i)]->key; }, kGridMetrics);
+		// A grid that is scrolled goes with its card: entries that came in above it move the rows the user is looking at down, and they are
+		// not to jump. At the very top there is nothing to hold still: the new entries are the first thing seen.
+		if (card.shift != 0.0f && scroll_.position.target > 0.0f) {
+			scroll_.position.target = std::max(0.0f, scroll_.position.target + card.shift);
+			scroll_.position.value = std::max(0.0f, scroll_.position.value + card.shift);
 		}
+		cell_ = card.cell;
 		cell_ = std::clamp(cell_, 0, cells_ - 1);
 		focus_key_ = static_cast<size_t>(cell_) < l.rows.size() ? l.rows[static_cast<size_t>(cell_)]->key : std::string();
 	} else {
@@ -1319,6 +1343,9 @@ void LibrarySection::draw_header(const SectionDraw &d, const Listing &l, Mode m)
 	}
 	if (m != Mode::Error)  // the error card says it
 		hui::ui::text(d.list, context_.fonts.regular, fitted(context_.fonts.regular, l.status, 28.0f, width - (x - kArea.x)), x, kArea.y + 41.0f, 28.0f, k.muted);
+	// how fresh the list is, quietly under it: the library keeps itself current (core/library_hub.hpp)
+	if (!updated_.empty())
+		hui::ui::text(d.list, context_.fonts.regular, fitted(context_.fonts.regular, updated_, 24.0f, width), kArea.x, kArea.y + 73.0f, 24.0f, k.muted.with_alpha(0.72f));
 }
 
 // The PS4 / PS5 / FPKG / PKG / PPSA toggles, right-aligned to `right`; returns the left edge. Amber when on, graphite when off.
