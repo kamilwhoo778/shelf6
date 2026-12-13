@@ -464,22 +464,30 @@ question is made of these numbers ("Delete the downloaded files of Lantern Keepe
 
 **Step 2, `token=<that token>`: delete exactly that.** The request is quick: it checks that the token is the shape of one
 (sixteen hexadecimal digits, else `409 changed`) and that nothing in memory is busy with the files, writes the deletion
-down (below), marks the files and queues it, and answers `202` `{"ok":true,"deleting":true,"id":<n>,"name":"..."}` at
-once. It neither walks the files nor asks SMP anything: that is the deletion's own work, on a delete thread, one at a
+down (below), marks the files and queues it, and answers `202` `{"ok":true,"deleting":true,"epoch":<n>,"id":<n>,"name":"..."}`
+at once. (The deletion is queued first and a thread takes it only when all of that has gone well, so a request that is
+refused after it was queued is never run.) It neither walks the files nor asks SMP anything: that is the deletion's own work, on a delete thread, one at a
 time (up to 16 are remembered). **Its measure is the one that counts**: it asks SMP what it queued and runs, measures the
 files, asks SMP what it lists, **measures the files again** (so what it removes is measured after every question it asked,
 milliseconds before the removal) and compares the token with the one the user was shown. Any difference (a file that
 came, went or was swapped for a link meanwhile, or a game that appeared) is a failed deletion with `changed` (or the
 refusal of the proof), and nothing is touched. The result is in `GET /api/installs`:
 
-- `"deletes":[{"id","state","kind","name","path","jobs":[ids],"freed","removed_jobs","error","code"}]`, `state` being
+- `"deletes":[{"epoch","id","state","kind","name","path","jobs":[ids],"freed","removed_jobs","error","code"}]`, `state` being
   `deleting` (waiting or running), `done` (`freed` bytes, `removed_jobs`) or `failed` (the refusal's `error` and `code`).
-  A finished one stays 10 minutes, so a title that polls every few seconds sees it once at least.
-- `"deleting":true` on every Install item inside the scope while it waits or runs, and on one that turns up in it
-  meanwhile. `POST /api/installs/add` refuses these `409 deleting` ("The downloaded files are being deleted."),
-  auto-install skips them, a second deletion of the same files is `409 busy`.
-- `"partial":true` on an Install item a failed deletion only partly took: it is `failed` with the reason, `can_install`
-  is false, and `installs/add` refuses it `409 partial`; deleting the rest is still possible.
+  A finished one stays 10 minutes, so a title that polls every few seconds sees it once at least. The ids start at 1 with
+  each run of the service, so `epoch` (a number that is different for each run) says which run an id belongs to: a client
+  knows a deletion by the two together.
+- `"deleting":true` on every Install item at, below or around the files of a deletion while it waits or runs (an item that
+  turns up there meanwhile too), and not any longer once it ended, whatever way: the mark follows the deletions that are
+  queued or running, and nothing else. `POST /api/installs/add` refuses these `409 deleting` ("The downloaded files are being
+  deleted."), auto-install skips them, a second deletion of the same files is `409 busy`. (An item around the files of one
+  deletion does not stop another deletion elsewhere inside it.)
+- `"partial":true` on an Install item whose files an earlier deletion only partly took (or that the service stopped in the
+  middle of, below): it is `failed` with the reason, `can_install` is false, and `installs/add` refuses it `409 partial`;
+  deleting the rest is still possible. A deletion that is queued or running does not make anything partial: its files are
+  whole until it removes them, and listing them again meanwhile (the Install screen opening) leaves them as they are, and
+  after a refusal they are what they were.
 
 **Nothing starts into files that are being deleted.** While a deletion is queued or running, a new download whose path
 is at or around its files is refused (`POST /api/download`: `400` "The downloaded files in that place are being deleted.
@@ -491,11 +499,17 @@ was made in the instant before is found: one of the two always sees the other.
 
 **A restart in the middle.** The deletion is written to `installs.txt` (`X<TAB><path>`) before anything is removed, and the
 note is cleared when the files are gone. A deletion that ended with some of its files left stays there (`P<TAB><path>`).
-On start a note whose path no longer exists is dropped; one that does means the deletion did not end: every Install item at
-or below it is `partial` (`failed`, not installable, still deletable) when it is listed, and for an `X` the list says so once:
-a `failed` entry of `deletes` with `code` `interrupted` and the plain sentence "The deletion of <name> did not finish, so
-part of its files may be left. Delete the downloaded files again to remove the rest.", which the title tells the user. A
-deletion whose note could not be written is not started (`500 record`).
+On start a note whose path no longer exists is dropped; one that does means the deletion did not end: every Install item at,
+below or around it is `partial` (`failed`, not installable, still deletable) when it is listed, and for an `X` the list says so:
+a `failed` entry of `deletes` (of the run that started, with its own `epoch`) with `code` `interrupted` and the plain sentence
+"The deletion of <name> did not finish, so part of its files may be left. Delete the downloaded files again to remove the
+rest.", which the title tells the user, once. That entry stays in the list for as long as its note does. A deletion whose note
+could not be written is not started (`500 record`).
+
+A note is only about what is left after it, so: deleting those files again turns a `P` into an `X` while it runs (and the
+items stay partial meanwhile); when that deletion takes nothing the note is the `P` it was; when it takes everything the note
+is gone. A download that is accepted at, below or around the place of a note writes over what was left, so the note goes
+(and the items are listed again); the new files are not marked as partly deleted.
 
 Each deletion is logged with its path and bytes (`installs: deleted ... at the user's request (N bytes, M downloads)`),
 and a refusal or a partial deletion says so in the log.
@@ -558,6 +572,11 @@ the console registered runs from it, or from anything inside it:
    replace the built-in `/data/homebrew`, `/data/etaHEN/games`, `/mnt/usb0-7` and `/mnt/ext0-1` with their `homebrew` and
    `etaHEN/games`, and `depth=`, 1 or 2, or the old `recursive_scan=1`, which is 2): a game folder or image that lies within the reach of a scan folder will be run
    by SMP, so it stays (`in_place`). A settings file that cannot be understood is `unchecked`.
+5. The folder SMP lays over every backported game, its global fakelib (`[fakelib]` `global_path=`, or the old
+   `global_fakelib_path=`; `/data/shadowmount/fakelib` without either), is also read from `config.ini`, whether or not
+   the feature is on: files that hold it or lie inside it stay (`in_place`: "ShadowMountPlus uses a folder in these files for
+   its fakelib files, so they stay."). No list of SMP names it, so this is checked even when no game is in the files
+   (an unreadable settings file is only a doubt when there is a game to be sure about).
 
 The decision to delete a package or an archive without SMP is deliberate: nothing a game runs from is in them. The
 console's own records (`app.db`) carry no path and are not used.
