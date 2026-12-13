@@ -11,14 +11,23 @@ using lib::Entry;
 using lib::Provider;
 using lib::Source;
 
-LibraryHub::LibraryHub(ResultRouter &router, ToastQueue &toasts) : router_(router), toasts_(toasts) {
-	for (int i = 0; i < 7; i++)
+LibraryHub::LibraryHub(ResultRouter &router, ToastQueue &toasts) : router_(router), toasts_(toasts), clock_([this] { return router_.source().now_ms(); }) {
+	for (int i = 0; i < 7; i++) {
 		lists_.emplace_back(static_cast<Source>(i));
+		shadows_.emplace_back();
+	}
 }
 
 // ---------- the service's status ----------
 
 void LibraryHub::update(const Snapshot &snapshot) {
+	// the service answers again after being gone (or restarted): what is on screen is looked at again, if it is old
+	const bool connected = snapshot.connected();
+	if (updated_ && connected && (!connected_ || snapshot.service_epoch != service_epoch_))
+		back_ = true;
+	updated_ = true;
+	connected_ = connected;
+	service_epoch_ = snapshot.service_epoch;
 	status_known_ = snapshot.status.has();
 	if (status_known_)
 		folder_ = snapshot.status.value.str("default_folder");
@@ -34,6 +43,13 @@ void LibraryHub::update(const Snapshot &snapshot) {
 }
 
 void LibraryHub::clear(Provider p) {
+	forget_refresh(p);
+	{
+		Fresh &f = fresh_[static_cast<int>(p)];
+		const uint32_t attempt = f.attempt;
+		f = Fresh();
+		f.attempt = attempt + 1;
+	}
 	for (Source s : lib::sources_of(p)) {
 		lib::SourceList &l = list(s);
 		const uint32_t version = l.version;
@@ -66,6 +82,9 @@ void LibraryHub::load(Source s, bool fresh, bool more) {
 	std::optional<Request> request = list(s).begin(fresh, more);
 	if (!request)
 		return;
+	// a load of this provider has begun: a refresh in flight is of no use, and the library is current again only when the load has ended
+	forget_refresh(lib::source_provider(s));
+	fresh_[static_cast<int>(lib::source_provider(s))].known = false;
 	changed();
 	submit(s, std::move(*request));
 }
@@ -87,6 +106,7 @@ void LibraryHub::submit(Source s, Request request) {
 		changed();
 		finished(s);
 		next_page(s);
+		settle(lib::source_provider(s));   // that was the last page of the last source: the library is current as of now
 	});
 }
 
@@ -150,6 +170,289 @@ void LibraryHub::reload_files() {
 	group_order_.clear();
 	changed();
 	start_groups();
+}
+
+// ---------- staying current ----------
+
+bool LibraryHub::settled(Provider p) const {
+	for (Source s : lib::sources_of(p)) {
+		const lib::SourceList &l = list(s);
+		if (!l.started || !l.loaded || l.loading || !l.error.empty() || !(l.complete || l.capped))
+			return false;
+	}
+	return true;
+}
+
+bool LibraryHub::busy(Provider p) const {
+	if (fresh_[static_cast<int>(p)].pending > 0)
+		return true;
+	for (Source s : lib::sources_of(p))
+		if (list(s).loading)
+			return true;
+	return false;
+}
+
+void LibraryHub::settle(Provider p) {
+	Fresh &f = fresh_[static_cast<int>(p)];
+	if (f.known || !settled(p))
+		return;
+	f.known = true;
+	f.at = f.tried = f.full = clock_();   // a first load or a refresh by the user: nothing to say about what came in
+}
+
+void LibraryHub::forget_refresh(Provider p) {
+	Fresh &f = fresh_[static_cast<int>(p)];
+	f.attempt++;   // an answer of the refresh in flight finds another attempt and is dropped
+	f.pending = 0;
+	f.failed = false;
+	f.whole = false;
+	f.want_whole = false;
+	f.news = 0;
+	for (Source s : lib::sources_of(p)) {
+		shadows_[static_cast<size_t>(s)].reset();
+		shadow_generation_[static_cast<size_t>(s)]++;
+	}
+}
+
+void LibraryHub::keep_fresh(const Screen &screen) {
+	const int64_t now = clock_();
+	const bool back = back_;
+	back_ = false;
+	for (int i = 0; i < lib::kProviderCount; i++) {
+		const Provider p = static_cast<Provider>(i);
+		Fresh &f = fresh_[i];
+		const bool on = signed_in_[i] && screen.on[i];
+		const bool selected = on && !f.shown;
+		f.shown = on;
+		if (!signed_in_[i])
+			continue;
+		settle(p);
+		if (!f.known || !on || !connected_ || busy(p))
+			continue;
+		bool due = now - f.tried >= kTickMs;
+		if ((selected || screen.entered || back) && now - f.at >= kStaleMs)
+			due = true;
+		if (due)
+			start_refresh(p);
+	}
+}
+
+void LibraryHub::left() {
+	for (Fresh &f : fresh_)
+		f.shown = false;
+}
+
+std::string LibraryHub::updated_text(Provider current, bool all) const {
+	int64_t at = -1;
+	for (int i = 0; i < lib::kProviderCount; i++) {
+		if (all ? !signed_in_[i] : i != static_cast<int>(current))
+			continue;
+		const Fresh &f = fresh_[i];
+		if (!f.known)
+			continue;
+		at = at < 0 ? f.at : std::min(at, f.at);
+	}
+	return at < 0 ? std::string() : lib::updated_text(std::max<int64_t>(0, clock_() - at));
+}
+
+void LibraryHub::start_refresh(Provider p) {
+	Fresh &f = fresh_[static_cast<int>(p)];
+	const int64_t now = clock_();
+	f.tried = now;
+	f.failed = false;
+	f.want_whole = false;
+	f.whole = false;
+	f.news = 0;
+	const uint32_t attempt = ++f.attempt;
+	// the first page tells what is new only for a list that is newest first; a whole reload every 15 minutes finds what was deleted
+	bool whole = now - f.full >= kFullMs;
+	const std::vector<Source> sources = lib::sources_of(p);
+	for (Source s : sources)
+		if (!list(s).ordered_newest_first())
+			whole = true;
+	if (whole) {
+		start_whole(p);
+		return;
+	}
+	f.pending = static_cast<int>(sources.size());
+	for (Source s : sources)
+		start_light(p, s, attempt);
+}
+
+void LibraryHub::start_light(Provider p, Source s, uint32_t attempt) {
+	std::optional<Request> request = list(s).light_begin(false);
+	if (!request) {
+		refresh_failed(p, s, "the list cannot be refreshed in part");
+		source_done(p, attempt);
+		return;
+	}
+	submit_light(p, s, attempt, false, std::move(*request));
+}
+
+void LibraryHub::submit_light(Provider p, Source s, uint32_t attempt, bool second, Request request) {
+	const uint32_t version = list(s).version;
+	router_.submit(std::move(request), [this, p, s, attempt, version, second](const ActionResult &r) {
+		if (fresh_[static_cast<int>(p)].attempt != attempt)
+			return;   // a load, a sign-out or a newer refresh took its place
+		lib::SourceList &l = list(s);
+		if (l.version != version) {
+			source_done(p, attempt);   // the list was replaced under it: nothing to merge into
+			return;
+		}
+		lib::Refreshed done;
+		switch (l.light_finish(r.reply, second, done)) {
+		case lib::LightStep::Again:
+			if (std::optional<Request> again = l.light_retry(second)) {
+				submit_light(p, s, attempt, second, std::move(*again));
+				return;
+			}
+			refresh_failed(p, s, r.reply.error);
+			break;
+		case lib::LightStep::Failed: refresh_failed(p, s, r.reply.error); break;
+		case lib::LightStep::Merged: {
+			Fresh &f = fresh_[static_cast<int>(p)];
+			f.news += done.news;
+			if (done.different()) {
+				drop_stale_details(s, done);
+				changed();
+			}
+			if (done.all_new && done.full_page) {
+				// every row of the page was new: more may be behind it
+				if (!second) {
+					if (std::optional<Request> next = l.light_begin(true)) {
+						submit_light(p, s, attempt, true, std::move(*next));
+						return;
+					}
+				} else
+					f.want_whole = true;   // no end to what is new within two pages: read the lists whole
+			}
+			break;
+		}
+		}
+		source_done(p, attempt);
+	});
+}
+
+void LibraryHub::start_whole(Provider p) {
+	Fresh &f = fresh_[static_cast<int>(p)];
+	const uint32_t attempt = f.attempt;
+	const std::vector<Source> sources = lib::sources_of(p);
+	f.whole = true;
+	f.pending = static_cast<int>(sources.size());
+	for (Source s : sources) {
+		const size_t at = static_cast<size_t>(s);
+		shadows_[at] = std::make_unique<lib::SourceList>(s);
+		shadows_[at]->bypass_cache = true;   // every page of it comes from the provider
+		const uint32_t generation = ++shadow_generation_[at];
+		std::optional<Request> request = shadows_[at]->begin(true, false);
+		submit_whole(p, s, attempt, generation, std::move(*request));
+	}
+}
+
+void LibraryHub::submit_whole(Provider p, Source s, uint32_t attempt, uint32_t generation, Request request) {
+	const size_t at = static_cast<size_t>(s);
+	const uint32_t version = shadows_[at]->version;
+	router_.submit(std::move(request), [this, p, s, attempt, generation, version](const ActionResult &r) {
+		const size_t at = static_cast<size_t>(s);
+		if (fresh_[static_cast<int>(p)].attempt != attempt || !shadows_[at] || shadow_generation_[at] != generation)
+			return;
+		lib::SourceList &sh = *shadows_[at];
+		if (!sh.finish(version, r.reply)) {
+			shadows_[at].reset();
+			source_done(p, attempt);
+			return;
+		}
+		if (sh.retrying()) {
+			if (std::optional<Request> again = sh.retry())
+				submit_whole(p, s, attempt, generation, std::move(*again));
+			return;
+		}
+		if (!sh.error.empty()) {
+			const std::string why = sh.error;
+			shadows_[at].reset();
+			refresh_failed(p, s, why);
+			source_done(p, attempt);
+			return;
+		}
+		if (!sh.complete) {
+			if (sh.items.size() >= lib::kMaxItems)
+				sh.capped = true;   // the same bound as the first load: what is held is what a load of it would hold
+			else if (std::optional<Request> next = sh.begin(false, true)) {
+				submit_whole(p, s, attempt, generation, std::move(*next));
+				return;
+			}
+		}
+		adopt_whole(p, s);
+		source_done(p, attempt);
+	});
+}
+
+void LibraryHub::adopt_whole(Provider p, Source s) {
+	const size_t at = static_cast<size_t>(s);
+	const lib::Refreshed r = list(s).adopt(std::move(*shadows_[at]));
+	shadows_[at].reset();
+	fresh_[static_cast<int>(p)].news += r.news;
+	if (!r.different())
+		return;
+	if (r.added != 0 || r.removed != 0)   // a transfer's progress is not worth a line every two minutes
+		log_line(std::string("library: ") + lib::source_key(s) + " read again in the background: " + std::to_string(r.added) + " new, " +
+		         std::to_string(r.changed) + " changed, " + std::to_string(r.removed) + " gone");
+	drop_stale_details(s, r);
+	if (s == Source::PmCloud || s == Source::PmTransfers) {
+		// what the groups were read for belongs on the entries that replaced the old ones; groups not read yet start now
+		for (const std::string &id : group_order_)
+			apply_group(id);
+		finished(s);
+	}
+	changed();
+}
+
+void LibraryHub::drop_stale_details(Source s, const lib::Refreshed &r) {
+	if (s != Source::RdTorrents)
+		return;
+	// a torrent that changed (its links appeared) has its file list read again when its details open
+	for (const std::string &id : r.changed_ids) {
+		auto it = rd_info_.find(id);
+		if (it != rd_info_.end() && !it->second.loading)
+			rd_info_.erase(it);
+	}
+}
+
+void LibraryHub::source_done(Provider p, uint32_t attempt) {
+	Fresh &f = fresh_[static_cast<int>(p)];
+	if (f.attempt != attempt || f.pending <= 0)
+		return;
+	if (--f.pending > 0)
+		return;
+	finish_refresh(p);
+}
+
+void LibraryHub::finish_refresh(Provider p) {
+	Fresh &f = fresh_[static_cast<int>(p)];
+	if (f.want_whole && !f.failed) {
+		f.want_whole = false;
+		start_whole(p);   // the same attempt goes on: the new ones are counted once
+		return;
+	}
+	if (!f.failed) {
+		f.at = clock_();
+		if (f.whole)
+			f.full = f.at;
+	}
+	if (f.news > 0)
+		toasts_.push(std::to_string(f.news) + " new in " + lib::provider_title(p), ToastKind::Info, 4.0f);
+	f.news = 0;
+	f.whole = false;
+}
+
+void LibraryHub::refresh_failed(Provider p, Source s, const std::string &why) {
+	Fresh &f = fresh_[static_cast<int>(p)];
+	f.failed = true;
+	const int64_t now = clock_();
+	if (f.logged >= 0 && now - f.logged < kLogEveryMs)
+		return;
+	f.logged = now;
+	log_line(std::string("library: ") + lib::source_key(s) + " refresh failed: " + (why.empty() ? "no reason given" : why) + " (tried again at the next tick)");
 }
 
 // ---------- Premiumize groups ----------

@@ -1,0 +1,45 @@
+{
+ "ok": true,
+ "id": "",
+ "name": "",
+ "parent_id": "",
+ "breadcrumbs": [],
+ "folders": [
+  {
+   "id": "fFresh",
+   "name": "Fresh.Drop.PS5.v1.000",
+   "created_at": 1765300000
+  },
+  {
+   "id": "fAurora",
+   "name": "Aurora.Chronicles.PS4.Collection",
+   "created_at": 1764720000
+  },
+  {
+   "id": "fHeist",
+   "name": "Midnight.Heist.PS5.v1.002",
+   "created_at": 1763500000
+  },
+  {
+   "id": "fEmpty",
+   "name": "Empty.Folder.Placeholder",
+   "created_at": 1762000000
+  }
+ ],
+ "files": [
+  {
+   "id": "pmA",
+   "name": "Tiny.Tools.Utility.pkg",
+   "size": 125829120,
+   "mime_type": "application/octet-stream",
+   "created_at": 1765000000
+  },
+  {
+   "id": "pmB",
+   "name": "Setup.Guide.pdf",
+   "size": 3145728,
+   "mime_type": "application/pdf",
+   "created_at": null
+  }
+ ]
+}

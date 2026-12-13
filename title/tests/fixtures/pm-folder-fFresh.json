@@ -1,0 +1,17 @@
+{
+ "ok": true,
+ "id": "fFresh",
+ "name": "Fresh.Drop.PS5.v1.000",
+ "parent_id": "",
+ "breadcrumbs": [],
+ "folders": [],
+ "files": [
+  {
+   "id": "pm9",
+   "name": "Fresh.Drop.pkg",
+   "size": 2147483648,
+   "mime_type": "application/octet-stream",
+   "created_at": 1765300000
+  }
+ ]
+}

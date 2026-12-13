@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -834,7 +835,7 @@ Request SourceList::make_request() const {
 	// ones before it starts a little before it; the entries it repeats are the same entries)
 	case Source::RdTorrents: return api::rd_torrents(static_cast<int>(at_ / size_) + 1, size_);
 	case Source::RdHistory: return api::rd_downloads(static_cast<int>(at_ / size_) + 1, size_);
-	default: return api::list(source_key(source), size_, static_cast<int>(at_), fresh_);
+	default: return api::list(source_key(source), size_, static_cast<int>(at_), fresh_ || bypass_cache);
 	}
 }
 
@@ -908,6 +909,189 @@ bool SourceList::finish(uint32_t v, const Reply &reply) {
 		error = "The service repeated a page; coverage is incomplete. Refresh to retry.";
 	}
 	return true;
+}
+
+// ---------- keeping a loaded list current ----------
+
+bool newest_first(Source s) {
+	switch (s) {
+	case Source::Torrents:
+	case Source::WebDownloads:
+	case Source::Usenet:
+	case Source::RdTorrents:
+	case Source::RdHistory: return true;
+	case Source::PmCloud:
+	case Source::PmTransfers: return false;
+	}
+	return false;
+}
+
+std::string updated_text(int64_t age_ms) {
+	if (age_ms < 0)
+		return std::string();
+	const int64_t minutes = age_ms / 60000;
+	if (minutes < 1)
+		return "Updated just now";
+	if (minutes < 60)
+		return "Updated " + std::to_string(minutes) + " min ago";
+	const int64_t hours = minutes / 60;
+	return "Updated " + std::to_string(hours) + (hours == 1 ? " hour ago" : " hours ago");
+}
+
+namespace {
+
+// Does a refreshed row differ from the one held? Every field the screens show or act on (the key is the same by construction).
+bool same_files(const std::vector<FileEntry> &a, const std::vector<FileEntry> &b) {
+	if (a.size() != b.size())
+		return false;
+	for (size_t i = 0; i < a.size(); i++)
+		if (a[i].id != b[i].id || a[i].path != b[i].path || a[i].label != b[i].label || a[i].job_name != b[i].job_name || a[i].size != b[i].size ||
+		    a[i].link != b[i].link)
+			return false;
+	return true;
+}
+
+bool same_entry(const Entry &a, const Entry &b) {
+	if (a.name != b.name || a.added != b.added || a.state != b.state || a.state_text != b.state_text || a.ready != b.ready || a.message != b.message ||
+	    a.host != b.host || a.links != b.links || a.link != b.link || a.group != b.group || a.target != b.target)
+		return false;
+	// A Premiumize group's size and files are not in the list: the hub reads them from the group's folders and puts them on the entry
+	if (a.group)
+		return true;
+	return a.size == b.size && a.has_files == b.has_files && same_files(a.files, b.files);
+}
+
+// What "N new" counts: an entry the library lists. A Premiumize transfer is the same thing as the cloud entry it ends in, so it is not counted twice.
+bool counts_as_new(const Entry &e) { return e.source != Source::PmTransfers && library_ready(e); }
+
+} // namespace
+
+bool SourceList::ordered_newest_first() const {
+	size_t pairs = 0, bad = 0;
+	int64_t previous = kUnknown;
+	for (const Entry &e : items) {
+		if (e.added == kUnknown)
+			continue;
+		if (previous != kUnknown) {
+			pairs++;
+			if (e.added > previous)
+				bad++;
+		}
+		previous = e.added;
+	}
+	if (pairs < 2)
+		return newest_first(source);
+	return newest_first(source) && bad * 50 <= pairs;   // a few rows out of place do not matter (at most one pair in fifty)
+}
+
+Request SourceList::light_request(bool second) const {
+	const size_t at = second ? light_next_ : 0;
+	const int size = light_size_;
+	switch (source) {
+	case Source::RdTorrents: return api::rd_torrents(static_cast<int>(at / static_cast<size_t>(size)) + 1, size);
+	case Source::RdHistory: return api::rd_downloads(static_cast<int>(at / static_cast<size_t>(size)) + 1, size);
+	default: return api::list(source_key(source), size, static_cast<int>(at), true);   // the service's cache is bypassed: a light refresh asks the provider
+	}
+}
+
+std::optional<Request> SourceList::light_begin(bool second) {
+	if (!loaded || loading || !newest_first(source) || (second && light_size_ <= 0))
+		return std::nullopt;
+	if (!second)
+		light_size_ = size_;   // the size the first load settled on: a page of big packs may have been too large at the full size
+	return light_request(second);
+}
+
+LightStep SourceList::light_finish(const Reply &reply, bool second, Refreshed &out) {
+	if (!reply.ok) {
+		if (reply.too_large && light_size_ > kMinPage) {
+			light_size_ = std::max(kMinPage, light_size_ / 2);   // the same page again, smaller
+			return LightStep::Again;
+		}
+		return LightStep::Failed;
+	}
+	std::vector<Entry> rows = parse_rows(source, reply.json);
+	out.rows = rows.size();
+	out.full_page = rows.size() >= static_cast<size_t>(light_size_);
+	if (!second)
+		light_next_ = static_cast<size_t>(light_size_);
+	std::vector<Entry> fresh;
+	std::unordered_map<std::string, size_t> fresh_at;
+	size_t held = 0;
+	for (Entry &e : rows) {
+		auto it = index_.find(e.key);
+		if (it != index_.end()) {
+			held++;
+			Entry &was = items[it->second];
+			if (!same_entry(was, e)) {
+				out.changed++;
+				out.changed_ids.push_back(e.id);
+				if (!library_ready(was) && counts_as_new(e))
+					out.news++;
+				was = std::move(e);
+			}
+			continue;
+		}
+		auto again = fresh_at.find(e.key);
+		if (again != fresh_at.end()) {
+			fresh[again->second] = std::move(e);   // a key twice in one page: the last value, in the first place
+			continue;
+		}
+		fresh_at.emplace(e.key, fresh.size());
+		fresh.push_back(std::move(e));
+	}
+	out.added = fresh.size();
+	out.all_new = held == 0 && !fresh.empty();
+	for (const Entry &e : fresh)
+		if (counts_as_new(e))
+			out.news++;
+	if (!fresh.empty()) {
+		// the new ones lead, in the order the provider gave them; every place after them moves up by as many
+		const size_t n = fresh.size();
+		for (auto &place : index_)
+			place.second += n;
+		items.insert(items.begin(), std::make_move_iterator(fresh.begin()), std::make_move_iterator(fresh.end()));
+		for (size_t i = 0; i < n; i++)
+			index_[items[i].key] = i;
+	}
+	const int64_t reported = reply_total(reply.json);
+	if (reported != kUnknown)
+		total = reported;
+	return LightStep::Merged;
+}
+
+Refreshed SourceList::adopt(SourceList &&fresh) {
+	Refreshed out;
+	for (const Entry &e : fresh.items) {
+		auto it = index_.find(e.key);
+		if (it == index_.end()) {
+			out.added++;
+			if (counts_as_new(e))
+				out.news++;
+			continue;
+		}
+		const Entry &was = items[it->second];
+		if (!same_entry(was, e)) {
+			out.changed++;
+			out.changed_ids.push_back(e.id);
+			if (!library_ready(was) && counts_as_new(e))
+				out.news++;
+		}
+	}
+	out.removed = items.size() - (fresh.items.size() - out.added);   // what is held and was not seen again (neither list repeats a key)
+	if (!out.different())
+		return out;
+	items = std::move(fresh.items);
+	index_ = std::move(fresh.index_);
+	total = fresh.total;
+	complete = fresh.complete;
+	capped = fresh.capped;
+	page = fresh.page;
+	pages = fresh.pages;
+	offset_ = fresh.offset_;
+	error.clear();
+	version++;   // an answer that was on its way for the old list is of no use
+	return out;
 }
 
 // ---------- Premiumize groups ----------

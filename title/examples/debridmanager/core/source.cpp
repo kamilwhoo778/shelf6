@@ -36,6 +36,13 @@ FixedSource &FixedSource::at(double seconds, Snapshot next) {
 
 void FixedSource::tick(double dt) {
 	time_ += dt;
+	for (auto it = skips_.begin(); it != skips_.end();) {
+		if (it->at <= time_) {
+			skew_ += it->by;
+			it = skips_.erase(it);
+		} else
+			++it;
+	}
 	for (const Step &step : steps_)
 		if (step.at <= time_)
 			current_ = step.snapshot;

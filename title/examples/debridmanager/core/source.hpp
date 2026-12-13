@@ -19,6 +19,9 @@ public:
 	virtual std::shared_ptr<const Snapshot> snapshot() = 0;
 	// Once a frame, with the frame's seconds. Only the scripted source uses it.
 	virtual void tick(double dt) {}
+	// The clock of the timers that keep the libraries current (core/library_hub.hpp), in milliseconds. The console's is the steady clock; a
+	// scripted source's is its ticked time, so a test or a preview scene lets minutes pass in a moment.
+	virtual int64_t now_ms() { return steady_ms(); }
 	virtual uint64_t submit(Request request) = 0;
 	virtual std::vector<ActionResult> take_results() = 0;
 	virtual void set_downloads_open(bool open) {}
@@ -76,6 +79,13 @@ public:
 
 	// From `seconds` of ticked time on, `next` is the snapshot
 	FixedSource &at(double seconds, Snapshot next);
+	// From `at` seconds of ticked time on, the clock the library's timers read (now_ms) is `by` seconds ahead of the ticked time; the
+	// answers still come by ticked time. Minutes pass in a frame: a refresh comes due.
+	FixedSource &skip_clock(double at, double by) {
+		skips_.push_back({at, by});
+		return *this;
+	}
+	int64_t now_ms() override { return static_cast<int64_t>((time_ + skew_) * 1000.0 + 0.5); }
 
 	std::shared_ptr<const Snapshot> snapshot() override { return current_; }
 	void tick(double dt) override;
@@ -108,6 +118,12 @@ private:
 	};
 	std::vector<Due> due_;
 	double time_ = 0.0;
+	double skew_ = 0.0;
+	struct Skip {
+		double at;
+		double by;
+	};
+	std::vector<Skip> skips_;
 	uint64_t next_id_ = 1;
 };
 

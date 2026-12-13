@@ -4,6 +4,9 @@
 #include "focus_depth.hpp"
 #include "grid_nav.hpp"
 
+#include <string>
+#include <vector>
+
 using namespace dm;
 
 namespace {
@@ -193,6 +196,35 @@ TEST(holding_a_direction_or_l2_r2_crosses_thousands_of_items_in_seconds) {
 		CHECK(t < 6.0f);
 		CHECK(cell >= count - 2);
 	}
+}
+
+TEST(the_pad_stays_on_the_same_entry_when_entries_come_in_above_it_or_go) {
+	auto keys = [](const std::vector<std::string> &rows) {
+		return [&rows](int i) -> const std::string & { return rows[static_cast<size_t>(i)]; };
+	};
+	std::vector<std::string> rows = {"a", "b", "c", "d", "e", "f", "g", "h"};
+	// where it was: nothing to look for, and nothing moved
+	Followed f = follow_card(8, 4, "e", keys(rows), kGrid);
+	CHECK(f.found && f.cell == 4 && f.shift == 0.0f);
+	// three entries came in above: the card is three places later, one row lower (2 -> 3), and a scrolled grid goes down with it
+	rows.insert(rows.begin(), {"x", "y", "z"});
+	f = follow_card(11, 4, "e", keys(rows), kGrid);
+	CHECK(f.found && f.cell == 7 && f.shift == kGrid.pitch());
+	// one came in: a new place in the same row of two, no row moved
+	rows = {"n", "a", "b", "c", "d", "e"};
+	f = follow_card(6, 4, "e", keys(rows), kGrid);
+	CHECK(f.found && f.cell == 5 && f.shift == 0.0f);
+	// entries above it went (a whole reload): it moves up
+	rows = {"e", "f"};
+	f = follow_card(2, 4, "e", keys(rows), kGrid);
+	CHECK(f.found && f.cell == 0 && f.shift == -2.0f * kGrid.pitch());
+	// the entry itself is gone, or there was no key: the pad stays where it is
+	f = follow_card(2, 1, "zz", keys(rows), kGrid);
+	CHECK(!f.found && f.cell == 1 && f.shift == 0.0f);
+	f = follow_card(2, 1, "", keys(rows), kGrid);
+	CHECK(!f.found && f.cell == 1 && f.shift == 0.0f);
+	f = follow_card(0, 3, "e", keys(rows), kGrid);
+	CHECK(!f.found && f.cell == 3);
 }
 
 TEST_MAIN()

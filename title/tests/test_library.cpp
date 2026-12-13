@@ -428,6 +428,134 @@ TEST(torbox_pages_by_offset_and_stops_on_a_short_page) {
 	CHECK(l.complete);
 }
 
+// ---------- keeping a loaded list current ----------
+
+namespace {
+Reply too_large_reply();
+
+// The rows of these ids, in this order, each created `id` hours after the start of June: a list newest first when the ids go down. `sizes` says the size of an id (1 for the others).
+std::string page_of(const std::vector<int> &ids, const std::vector<std::pair<int, int>> &sizes = {}) {
+	std::string s = "{\"success\":true,\"data\":[";
+	for (size_t i = 0; i < ids.size(); i++) {
+		int size = 1;
+		for (const auto &p : sizes)
+			if (p.first == ids[i])
+				size = p.second;
+		char date[40];
+		std::snprintf(date, sizeof date, "2026-06-%02dT%02d:00:00Z", 1 + ids[i] / 24, ids[i] % 24);
+		if (i)
+			s += ",";
+		s += "{\"id\":" + std::to_string(ids[i]) + ",\"name\":\"n" + std::to_string(ids[i]) + "\",\"size\":" + std::to_string(size) +
+		     ",\"created_at\":\"" + date + "\",\"download_present\":true,\"files\":[{\"id\":1,\"name\":\"f\",\"size\":1}]}";
+	}
+	return s + "]}";
+}
+std::vector<int> range(int from, int to) {   // from, from - 1, ... to (up or down)
+	std::vector<int> out;
+	for (int i = from; from >= to ? i >= to : i <= to; i += from >= to ? -1 : 1)
+		out.push_back(i);
+	return out;
+}
+SourceList loaded(Source source, const std::string &page) {
+	SourceList l(source);
+	l.begin(false, false);
+	l.finish(l.version, ok(page));
+	return l;
+}
+} // namespace
+
+TEST(a_list_is_newest_first_when_its_dates_say_so_and_the_source_can_be) {
+	CHECK(newest_first(Source::Torrents) && newest_first(Source::WebDownloads) && newest_first(Source::Usenet));
+	CHECK(newest_first(Source::RdTorrents) && newest_first(Source::RdHistory));
+	CHECK(!newest_first(Source::PmCloud) && !newest_first(Source::PmTransfers));
+	CHECK(loaded(Source::Torrents, page_of(range(50, 11))).ordered_newest_first());
+	CHECK(!loaded(Source::Torrents, page_of(range(11, 50))).ordered_newest_first());   // oldest first: a first page says nothing about what is new
+	// one pair in fifty may be out of place (a row that moved), a list where more are is not trusted
+	std::vector<int> mostly = range(100, 1);
+	std::swap(mostly[20], mostly[21]);   // 99 pairs, one of them reversed
+	CHECK(loaded(Source::Torrents, page_of(mostly)).ordered_newest_first());
+	std::swap(mostly[30], mostly[31]);
+	std::swap(mostly[10], mostly[11]);   // three pairs out of 99: more than one in fifty
+	CHECK(!loaded(Source::Torrents, page_of(mostly)).ordered_newest_first());
+	// no dates to look at: the source's own order is trusted
+	CHECK(loaded(Source::Torrents, torbox_page(1, 10)).ordered_newest_first());
+	CHECK(!loaded(Source::PmCloud, "{\"ok\":true,\"folders\":[],\"files\":[]}").ordered_newest_first());
+}
+
+TEST(a_light_page_puts_new_entries_first_updates_changed_ones_and_keeps_the_rest) {
+	SourceList l = loaded(Source::Torrents, page_of(range(30, 21)));
+	CHECK(!l.light_begin(true).has_value());   // the page after the first needs a first
+	std::optional<Request> r = l.light_begin(false);
+	CHECK(r.has_value());
+	CHECK_EQ(r->path, std::string("list?kind=torrents&limit=250&offset=0&fresh=1"));   // the service's cache is bypassed
+	CHECK(!l.loading && l.error.empty());                                              // a light refresh is invisible
+	// two new (33 and 32, as the provider lists them), 31 never was, 30 .. 21 held, 25 changed its size
+	std::vector<int> ids = {33, 32};
+	for (int id : range(30, 21))
+		ids.push_back(id);
+	Refreshed done;
+	CHECK(l.light_finish(ok(page_of(ids, {{25, 9}})), false, done) == LightStep::Merged);
+	CHECK_EQ(done.added, size_t(2));
+	CHECK_EQ(done.changed, size_t(1));
+	CHECK_EQ(done.news, size_t(2));
+	CHECK(!done.all_new && !done.full_page);
+	CHECK_EQ(done.changed_ids.size(), size_t(1));
+	CHECK_EQ(l.items.size(), size_t(12));
+	CHECK_EQ(l.items[0].id, std::string("33"));
+	CHECK_EQ(l.items[1].id, std::string("32"));
+	CHECK_EQ(l.items[2].id, std::string("30"));
+	for (const Entry &e : l.items)
+		if (e.id == "25")
+			CHECK_EQ(e.size, int64_t(9));
+	// the places are right: another merge finds the same entries where they are, and a new one is still first
+	Refreshed again;
+	CHECK(l.light_finish(ok(page_of({34})), false, again) == LightStep::Merged);
+	CHECK(again.added == 1 && again.changed == 0 && again.all_new);
+	CHECK_EQ(l.items[0].id, std::string("34"));
+	CHECK_EQ(l.items.size(), size_t(13));
+	Refreshed same;
+	CHECK(l.light_finish(ok(page_of({34, 33, 32})), false, same) == LightStep::Merged);
+	CHECK(!same.different());
+	// a page that failed changes nothing; one that was too large comes again smaller
+	Refreshed none;
+	CHECK(l.light_finish(failed("down"), false, none) == LightStep::Failed);
+	CHECK_EQ(l.items.size(), size_t(13));
+	CHECK(l.light_finish(too_large_reply(), false, none) == LightStep::Again);
+	CHECK_EQ(l.light_retry(false)->path, std::string("list?kind=torrents&limit=125&offset=0&fresh=1"));
+	// the page after the first starts where the first one ended
+	Refreshed full;
+	CHECK(l.light_finish(ok(page_of(range(300, 176))), false, full) == LightStep::Merged);   // 125 rows, all new, as many as asked
+	CHECK(full.all_new && full.full_page);
+	CHECK_EQ(l.light_begin(true)->path, std::string("list?kind=torrents&limit=125&offset=125&fresh=1"));
+	// a source that is read whole has no light refresh
+	SourceList pm = loaded(Source::PmCloud, "{\"ok\":true,\"folders\":[],\"files\":[]}");
+	CHECK(!pm.light_begin(false).has_value());
+	// Real-Debrid asks by page number, at the size its list settled on
+	SourceList rd = loaded(Source::RdTorrents, "{\"ok\":true,\"total\":0,\"data\":[]}");
+	CHECK_EQ(rd.light_begin(false)->path, std::string("rd/torrents?limit=1000&page=1"));
+}
+
+TEST(a_list_read_whole_in_the_background_replaces_the_held_one_and_counts_what_changed) {
+	SourceList live = loaded(Source::Torrents, page_of(range(30, 21)));
+	const uint32_t version = live.version;
+	Refreshed r = live.adopt(loaded(Source::Torrents, page_of(range(30, 21))));
+	CHECK(!r.different());
+	CHECK_EQ(live.version, version);   // nothing was touched
+	// 40 and 39 are new, 30 and 29 are gone, 25 changed
+	std::vector<int> ids = {40, 39};
+	for (int id : range(28, 21))
+		ids.push_back(id);
+	r = live.adopt(loaded(Source::Torrents, page_of(ids, {{25, 7}})));
+	CHECK_EQ(r.added, size_t(2));
+	CHECK_EQ(r.removed, size_t(2));
+	CHECK_EQ(r.changed, size_t(1));
+	CHECK_EQ(r.news, size_t(2));
+	CHECK_EQ(live.items.size(), size_t(10));
+	CHECK_EQ(live.items[0].id, std::string("40"));
+	CHECK_EQ(live.items.back().id, std::string("21"));
+	CHECK(live.version != version);
+}
+
 TEST(a_repeated_page_is_called_out_and_a_failure_keeps_what_was_loaded) {
 	SourceList l(Source::Torrents);
 	l.begin(false, false);

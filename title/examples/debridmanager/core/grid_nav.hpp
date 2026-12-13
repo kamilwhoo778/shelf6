@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 namespace dm {
 
@@ -59,6 +60,36 @@ inline int move_rows(int cell, int count, const GridMetrics &g, int rows, int di
 	const int last_row = (count - 1) / g.columns;
 	const int row = std::clamp(cell / g.columns + direction * std::max(rows, 0), 0, last_row);
 	return std::min(row * g.columns + cell % g.columns, count - 1);
+}
+
+// The card the pad is on, found again after the list changed under it (pages arrived, a refresh put entries above it, a search narrowed
+// it): by its key, not by its place, so the pad stays on the same entry. `cell` is where it was; key_at(i) gives the key of cell i, and is
+// only asked for when the card is no longer where it was (thousands of cells: no walk through them every frame). `shift` is how far the
+// content moved with it, in pixels (rows moved times the pitch, negative when it moved up): a grid that is scrolled follows it, so what the
+// user is looking at stays where it is. A card that is gone (or no key) stays at `cell`, found = false.
+struct Followed {
+	int cell = 0;
+	float shift = 0.0f;
+	bool found = false;
+};
+template <class KeyAt>
+inline Followed follow_card(int count, int cell, const std::string &key, KeyAt key_at, const GridMetrics &g) {
+	Followed out;
+	out.cell = cell;
+	if (key.empty() || count <= 0 || g.columns < 1)
+		return out;
+	if (cell >= 0 && cell < count && key_at(cell) == key) {
+		out.found = true;
+		return out;
+	}
+	for (int i = 0; i < count; i++)
+		if (key_at(i) == key) {
+			out.cell = i;
+			out.found = true;
+			out.shift = static_cast<float>(i / g.columns - std::max(cell, 0) / g.columns) * g.pitch();
+			return out;
+		}
+	return out;
 }
 
 // A direction held on the pad: the first steps move one row, and the longer it is held the more rows a step moves (the pad's own

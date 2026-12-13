@@ -186,6 +186,31 @@ inline int page_size(Source s) {
 	}
 }
 
+// ---------- keeping a loaded list current ----------
+
+// Is the provider's list newest first, so that what was added since the list was read comes before everything the title holds? Then a
+// refresh needs only its first page. TorBox lists by creation date and Real-Debrid by date added, newest first (neither documents it, so
+// SourceList::ordered_newest_first() checks the loaded dates before a refresh relies on it); Premiumize's cloud and transfers are one
+// list each, with no order to lean on. A source that is not newest first is read again whole.
+bool newest_first(Source s);
+
+// What a refresh changed in a list
+struct Refreshed {
+	size_t added = 0;       // entries the list did not hold
+	size_t news = 0;        // of the entries added, and of the held ones that became listable, those the library lists (what a "N new" note counts)
+	size_t changed = 0;     // entries the list held whose row is different now (progress, state, size, name)
+	size_t removed = 0;     // entries the list held that the provider no longer lists (a whole reload only)
+	size_t rows = 0;        // light: the rows the page held
+	bool all_new = false;   // light: every row of the page was new
+	bool full_page = false; // light: the page held as many rows as it asked for, so more may follow
+	std::vector<std::string> changed_ids;   // the ids of the changed entries: what is kept about them elsewhere (Real-Debrid's file lists) is old
+	bool different() const { return added != 0 || changed != 0 || removed != 0; }
+};
+enum class LightStep { Merged, Again, Failed };
+
+// "Updated just now", "Updated 3 min ago", "Updated 2 hours ago"; empty for an age that is not known (negative)
+std::string updated_text(int64_t age_ms);
+
 struct SourceList {
 	Source source = Source::Torrents;
 	std::vector<Entry> items;   // every entry loaded, in the provider's order, without repeats
@@ -217,7 +242,27 @@ struct SourceList {
 	bool retrying() const { return retrying_; }
 	std::optional<Request> retry();
 
+	// ---- staying current (the hub's refresh, library_hub.hpp) ----
+	// Every page of this list's loads bypasses the service's cache (a whole reload in the background, whose pages must all be new)
+	bool bypass_cache = false;
+	// Is the list loaded in newest first order? Its first and last dates say so for the source (newest_first()), and the entries
+	// themselves are checked: a list whose dates are mostly in order passes, one that is not (or whose order cannot be seen, with fewer
+	// than two dates) is trusted only as far as newest_first() says
+	bool ordered_newest_first() const;
+	// A light refresh of a loaded list (nothing loading): the request for its first page (second false) or, when the whole first page was
+	// new, the page after it. Always bypasses the service's cache. The list is not marked as loading and `error` is not touched: a light
+	// refresh is invisible, and a failed one leaves everything as it was. nullopt: not loaded, loading, or a source that is read whole.
+	std::optional<Request> light_begin(bool second);
+	// The answer to it. Merged: new entries come first in the page's order, held ones are updated in place (whatever else is in the list
+	// stays), `out` says what changed. Again: the page was too large, light_retry() asks for it smaller. Failed: nothing changed.
+	LightStep light_finish(const Reply &reply, bool second, Refreshed &out);
+	std::optional<Request> light_retry(bool second) const { return light_request(second); }
+	// A list read whole in the background (a list of its own, never shown) takes the place of this one: what is new, changed or gone is
+	// counted in `out`, and nothing is touched when the two are the same.
+	Refreshed adopt(SourceList &&fresh);
+
 private:
+	Request light_request(bool second) const;
 	Request make_request() const;
 	int size_ = 0;           // items a page asks for
 	size_t offset_ = 0;      // rows the provider's pages have covered, in its own numbering (where the next page starts)
@@ -227,6 +272,8 @@ private:
 	std::unordered_map<std::string, size_t> index_;   // key -> place in `items`, kept across pages so a page costs its own rows, not the whole list
 	bool more_ = false;
 	bool restart_ = false;   // the last fresh load failed: what is held is from before it, so the next load starts again
+	int light_size_ = 0;     // items a light refresh's page asks for: size_ when it began, halved when a page came back too large
+	size_t light_next_ = 0;  // where the page after the first one starts: the size the first page was asked at
 };
 
 // ---------- Premiumize download groups (web: Library.collectGroup, mergePremiumize) ----------

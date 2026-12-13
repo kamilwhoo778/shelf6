@@ -8,12 +8,17 @@
 // Nothing here blocks: every call is a request on the worker's queue. An answer that arrives for a load that
 // was replaced since (a refresh, a sign-out, a newer page) is dropped by its version. The screens only read:
 // update() once a frame, then listing(), inventory(), and so on.
+//
+// A library that has loaded keeps itself current (keep_fresh, below): a light refresh of the first page now and then, and
+// a whole reload in the background every 15 minutes, so a download added in the cloud shows up without a button.
 #pragma once
 
 #include "library.hpp"
 #include "results.hpp"
 
+#include <array>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -50,6 +55,41 @@ public:
 	void retry(lib::Provider p, lib::Source s);
 	// Premiumize: read every group's files again after a failure (web: Retry files)
 	void reload_files();
+
+	// ---- staying current ----
+	// A library that has loaded (every source complete) refreshes itself while it is on screen, so new cloud downloads show up without a
+	// button. Time comes from the source's now_ms() (the steady clock on the console, the ticked time of a scripted source), or from set_clock().
+	//   When: a provider that is selected on the rail or entered, and whose list is older than 60 s; every 2 minutes while it is on
+	//   screen; when the title is back in front or the service answers again, if older than 60 s. Never while a load or a refresh of that
+	//   provider is running: one at a time. An All providers view puts every signed-in provider on screen.
+	//   How: a light refresh asks only the first page of each source whose list is newest first (a second page only when the whole first
+	//   page was new, and a whole reload when the second was too) and merges it: new entries lead, changed ones are updated in place,
+	//   the rest stays. A source that is not newest first (Premiumize) is read whole in the background, and so is every source every 15
+	//   minutes, which is what lets a deleted cloud item disappear: the held list is replaced when the new one is complete, with no
+	//   loading state in between. A failed refresh says nothing on screen: it is logged (once in 10 minutes) and the next tick tries again.
+	//   The screens keep what the user is on: the listing is keyed, so the focused entry, an open details panel, the search and the sort stay.
+	static constexpr int64_t kStaleMs = 60 * 1000;      // a list older than this is refreshed when its provider is selected or entered
+	static constexpr int64_t kTickMs = 2 * 60 * 1000;   // while on screen, a refresh every this long
+	static constexpr int64_t kFullMs = 15 * 60 * 1000;  // a whole reload in the background at most every this long
+	static constexpr int64_t kLogEveryMs = 10 * 60 * 1000;   // a failed refresh is logged at most this often per provider
+	using Visible = std::array<bool, lib::kProviderCount>;
+	struct Screen {
+		Visible on = {};        // the providers whose library is on screen: the one selected on the rail, or every signed-in one in an All providers view
+		bool entered = false;   // this frame the pad moved from the rail into the content
+	};
+	// Once a frame while a library screen is up, after update()
+	void keep_fresh(const Screen &screen);
+	// No library screen is up any more: the next one shown counts as selected
+	void left();
+	// The title is back in front after being away: what is on screen is refreshed (when older than 60 s) at the next keep_fresh. A service
+	// that answers again after being gone (update() sees it) counts the same.
+	void came_back() { back_ = true; }
+	// The text under the library header ("Updated just now", "Updated 3 min ago"): the oldest of the providers in scope that have loaded.
+	// Empty while none has.
+	std::string updated_text(lib::Provider current, bool all) const;
+	// The clock of the timers, when not the source's
+	void set_clock(std::function<int64_t()> clock) { clock_ = std::move(clock); }
+	int64_t now_ms() const { return clock_(); }
 
 	// ---- the library ----
 	struct Failure {
@@ -138,6 +178,36 @@ private:
 	};
 	void queue_rest(const std::string &folder);
 
+	// ---- staying current (private) ----
+	struct Fresh {
+		bool known = false;     // the list has loaded and was stamped: the library is current as of `at`
+		int64_t at = 0;         // when the library was last known current (a load or a refresh that finished without a failure)
+		int64_t tried = 0;      // when the last refresh began (the 2 minute ticks count from here)
+		int64_t full = 0;       // when the whole list was last read (the 15 minutes count from here)
+		int64_t logged = -1;    // when a failure was last logged (negative: never)
+		bool shown = false;     // was on screen at the last keep_fresh
+		uint32_t attempt = 0;   // grows with every refresh begun and with every load: an answer of an older attempt is dropped
+		int pending = 0;        // sources of the running refresh that have not answered
+		bool whole = false;     // the running refresh reads the lists whole
+		bool failed = false;
+		bool want_whole = false;   // the light refresh found no end to what was new: a whole reload follows it
+		size_t news = 0;        // entries that came in during the running refresh
+	};
+	bool settled(lib::Provider p) const;
+	bool busy(lib::Provider p) const;
+	void settle(lib::Provider p);   // the first load or a user's refresh ended: stamp the library as current
+	void forget_refresh(lib::Provider p);   // a load starts, or the provider signed out: the refresh in flight is of no use
+	void start_refresh(lib::Provider p);
+	void start_light(lib::Provider p, lib::Source s, uint32_t attempt);
+	void submit_light(lib::Provider p, lib::Source s, uint32_t attempt, bool second, Request request);
+	void start_whole(lib::Provider p);
+	void submit_whole(lib::Provider p, lib::Source s, uint32_t attempt, uint32_t generation, Request request);
+	void adopt_whole(lib::Provider p, lib::Source s);
+	void source_done(lib::Provider p, uint32_t attempt);
+	void finish_refresh(lib::Provider p);
+	void refresh_failed(lib::Provider p, lib::Source s, const std::string &why);
+	void drop_stale_details(lib::Source s, const lib::Refreshed &r);
+
 	lib::SourceList &list(lib::Source s) { return lists_[static_cast<size_t>(s)]; }
 	const lib::SourceList &list(lib::Source s) const { return lists_[static_cast<size_t>(s)]; }
 	void load(lib::Source s, bool fresh, bool more);
@@ -187,6 +257,16 @@ private:
 	mutable Cache cache_;
 
 	static constexpr int kMaxReads = 2;
+
+	std::function<int64_t()> clock_;
+	Fresh fresh_[lib::kProviderCount];
+	// a whole reload in the background reads into a list of its own, which replaces the held one when it is complete
+	std::vector<std::unique_ptr<lib::SourceList>> shadows_;
+	uint32_t shadow_generation_[7] = {0, 0, 0, 0, 0, 0, 0};
+	bool back_ = false;
+	bool connected_ = false;
+	bool updated_ = false;     // update() has run: a first connection is not a reconnection
+	uint32_t service_epoch_ = 0;
 };
 
 } // namespace dm
