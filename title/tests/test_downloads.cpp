@@ -619,7 +619,8 @@ TEST(non_transferring_items_explain_themselves) {
 	CHECK_EQ(about(23).heading, std::string("Password needed"));
 	CHECK(!about(23).detail.empty() && !about(23).hint.empty());
 	CHECK_EQ(about(29).heading, std::string("Not enough space"));
-	CHECK(about(29).hint.find("Choose another drive") == 0);
+	// both ways out, in one sentence: room made on the PS5, or another drive (which is also the card's main action)
+	CHECK_EQ(about(29).hint, std::string("Free some space on the PS5, or choose another drive."));
 	const dl::Explanation paused = about(25);
 	CHECK_EQ(paused.heading, std::string("Paused"));
 	CHECK_EQ(paused.summary, std::string("Paused at 21.8 GB of 62.0 GB"));
