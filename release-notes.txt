@@ -1,5 +1,8 @@
 Debrid Manager 2.0.1
 
 - Debrid Manager has a new home: github.com/Debrid-Manager/debrid-manager-ps5. Updates and downloads now come from there.
-- Version 2.0.0 cannot see this update by itself. Install 2.0.1 by hand once, using the install steps on that page. After that, updates arrive in the app again.
+- The app has its own title ID now, PPSA83626, so it can be listed in the homebrew stores. Version 2.0.0 used one that another app already had.
+- Version 2.0.0 cannot see this update. Install 2.0.1 by hand once: it arrives as a new tile. Your accounts and downloads carry over. Then delete the old Debrid Manager tile.
+- After that, updates arrive in the app again.
 - If you install the service through Payload Manager, change its source to raw.githubusercontent.com/Debrid-Manager/debrid-manager-ps5/main/payloads.json.
+- Debrid Manager is now MIT licensed.

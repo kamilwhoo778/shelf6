@@ -6,7 +6,7 @@
 #define APP_NAME "Debrid Manager" // shown in the title, the page and the notifications
 #define APP_VERSION "2.0.1"
 #define DM_PROTOCOL 1 // the version of the loopback API the title and this service agree on
-#define APP_TITLE_ID "PPSA97630"
+#define APP_TITLE_ID "PPSA83626"
 #define APP_REPO "Debrid-Manager/debrid-manager-ps5" // GitHub repository whose releases the update check reads
 #define APP_PORT 8089
 #define APP_PORT_TRIES 10 // a busy port: the next one is taken, up to this many (the title looks in the same range)
@@ -172,22 +172,22 @@ int update_install(char *version, size_t version_len, char *err, size_t errlen);
 void update_json(sbuf *out, int fresh);
 int update_version_cmp(const char *a, const char *b); // "v1.2.3" style versions: <0, 0, >0
 int sha256_text(const char *text, char hex[65]);      // "sha256:<hex>" or bare hex, to lower-case hex: 0 ok
-// What the latest release offers as the title package (PPSA97630.zip), from the same answer as the update check.
+// What the latest release offers as the title package (PPSA83626.zip), from the same answer as the update check.
 typedef struct {
     char tag[64];       // the release's tag ("" when nothing is known)
     char error[200];    // why the last check failed, "" if it worked
     int checked;        // a check has been made
-    int has_zip;        // the release has PPSA97630.zip
+    int has_zip;        // the release has PPSA83626.zip
     char zip_url[512];
     long long zip_size; // bytes, 0 = not said
     int has_digest;     // GitHub gave a SHA-256 for the asset
     char digest[65];
-    char sha_url[512];  // the PPSA97630.zip.sha256 asset, "" if none
+    char sha_url[512];  // the PPSA83626.zip.sha256 asset, "" if none
 } title_release;
 // fresh 1 asks GitHub again, 0 uses the 6-hour cache, -1 never touches the network.
 void update_title_release(title_release *out, int fresh);
 
-// ---- title updates (titleupdate.c): the daemon installs a new PPSA97630 while the title is closed ----
+// ---- title updates (titleupdate.c): the daemon installs a new PPSA83626 while the title is closed ----
 void titleupdate_init(void); // at start-up: removes leftovers, and puts the previous title back after an interrupted swap
 // out gets the installed and latest title versions, whether an update can be installed, and the running job's phase.
 // fresh 1 asks GitHub again, 0 uses the cache, -1 never touches the network.

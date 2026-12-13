@@ -1,6 +1,6 @@
 # Interface and design system
 
-Debrid Manager's interface is the full-screen title `PPSA97630`, drawn with Vulkan through the PS5_VKHomebrewUI kit and driven with the controller. This page describes the design, the controls and the library model. How the title and the service fit together is in the [technical reference](TECHNICAL.md#process-split-and-ipc); the code is in `title/examples/debridmanager/` (`core/` holds everything that needs no GPU, `kit/` the screens).
+Debrid Manager's interface is the full-screen title `PPSA83626`, drawn with Vulkan through the PS5_VKHomebrewUI kit and driven with the controller. This page describes the design, the controls and the library model. How the title and the service fit together is in the [technical reference](TECHNICAL.md#process-split-and-ipc); the code is in `title/examples/debridmanager/` (`core/` holds everything that needs no GPU, `kit/` the screens).
 
 ## Graphite + Amber
 

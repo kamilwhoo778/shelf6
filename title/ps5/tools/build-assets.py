@@ -52,10 +52,12 @@ def ui_linked():
     return (BUILD / "ui.txt").is_file()
 
 
-def licence_path(asset):
-    """A licence text kept in ps5/, or one the kit carries ("kit:<path>")."""
-    name = asset["licence_file"]
-    return KIT / name[4:] if name.startswith("kit:") else PS5 / name
+def licence_paths(asset):
+    """The licence texts kept in ps5/, or ones the kit carries ("kit:<path>"). licence_file is one path or a list
+    (debrid-manager: the service ships the repository's LICENSE and NOTICE)."""
+    names = asset["licence_file"]
+    names = names if isinstance(names, list) else [names]
+    return [KIT / name[4:] if name.startswith("kit:") else PS5 / name for name in names]
 
 
 def download(url, sha256):
@@ -137,9 +139,9 @@ def install(folder):
             continue
         copy_asset(source_path(asset, manifest), staging / asset["path"])
         if asset.get("licence_file"):
-            licence = licence_path(asset)
             (staging / "LICENSES").mkdir(exist_ok=True)
-            shutil.copy2(licence, staging / "LICENSES" / licence.name)
+            for licence in licence_paths(asset):
+                shutil.copy2(licence, staging / "LICENSES" / licence.name)
         installed.append(asset)
     (staging / "NOTICES.txt").write_text(notices_text(installed))
     if destination.exists():
@@ -157,7 +159,8 @@ def notices_text(assets):
         if asset.get("changes"):
             lines.append(f"    Changes: {asset['changes']}")
         if asset.get("licence_file"):
-            lines.append(f"    Licence text: LICENSES/{Path(asset['licence_file']).name}")
+            texts = ", ".join(f"LICENSES/{p.name}" for p in licence_paths(asset))
+            lines.append(f"    Licence text: {texts}")
     lines += ["", "CC0-1.0: https://creativecommons.org/publicdomain/zero/1.0/",
               "CC-BY-3.0: https://creativecommons.org/licenses/by/3.0/",
               "MIT: made by ps5/tools/generate_assets.py (from PS5 Vulkan Template, github.com/mihawk-99/PS5_VulkanTemplate), under LICENSE.md"]

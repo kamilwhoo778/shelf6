@@ -15,15 +15,15 @@ You also need a network connection and at least one TorBox, Real-Debrid or Premi
 
 ## Install the app
 
-1. Download `PPSA97630.zip` from the [latest release](https://github.com/Debrid-Manager/debrid-manager-ps5/releases/latest).
-2. Unpack it on your PC. The result is one folder named `PPSA97630`.
-3. Copy that folder to `/data/homebrew/PPSA97630` on the console (for example with an FTP client; the console's FTP server is usually on port 2120).
+1. Download `PPSA83626.zip` from the [latest release](https://github.com/Debrid-Manager/debrid-manager-ps5/releases/latest).
+2. Unpack it on your PC. The result is one folder named `PPSA83626`.
+3. Copy that folder to `/data/homebrew/PPSA83626` on the console (for example with an FTP client; the console's FTP server is usually on port 2120).
 4. **Check the file permissions.** FTP uploads often lose them, and the app will not start without them. If your FTP client does not keep permissions, set `eboot.bin` and every `.prx` and `.elf` file to 755 with `SITE CHMOD 755 <path>`:
 
    ```
-   SITE CHMOD 755 /data/homebrew/PPSA97630/eboot.bin
-   SITE CHMOD 755 /data/homebrew/PPSA97630/sce_module/libc.prx
-   SITE CHMOD 755 /data/homebrew/PPSA97630/assets/debrid-manager.elf
+   SITE CHMOD 755 /data/homebrew/PPSA83626/eboot.bin
+   SITE CHMOD 755 /data/homebrew/PPSA83626/sce_module/libc.prx
+   SITE CHMOD 755 /data/homebrew/PPSA83626/assets/debrid-manager.elf
    ```
 
    Many clients have a command line or a "raw command" box for this; in a plain `ftp` client the command is `quote SITE CHMOD 755 <path>`.
@@ -51,6 +51,15 @@ The code expires after a short time; choose **Try again** for a new one. Signing
 ## Updating
 
 After the first install, updates come from inside the app. **Settings → Service and updates** shows when a new version is out. **Update now** downloads it, checks it and prepares it; the app then asks you to close it, and the new version is put in place while the app is closed. The service then starts the app again; if it does not, open it from the home screen. The first launch after an update shows **What's new**.
+
+## Upgrading from 2.0.0
+
+Version 2.0.1 gives Debrid Manager its own title ID, `PPSA83626`. Version 2.0.0 used `PPSA97630`, which another app (TorBox Downloader) already had, so the homebrew stores could not list both. Version 2.0.0 also cannot find updates any more, because its release address is gone.
+
+- Install 2.0.1 by hand once, as described above. It arrives as a new **Debrid Manager** tile, next to the old one.
+- Open the new tile and check that your accounts and downloads are there. They live in `/data/debrid-manager`, not in the app folder, so nothing needs to be moved.
+- Then delete the old tile (the one in `/data/homebrew/PPSA97630`). Debrid Manager never removes it itself, because on some consoles that folder holds TorBox Downloader instead.
+- From 2.0.1 on, updates arrive in the app again.
 
 ## Upgrading from 1.x
 

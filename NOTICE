@@ -1,0 +1,43 @@
+Debrid Manager - notices
+
+Debrid Manager is MIT licensed (LICENSE), except for the parts listed below.
+
+1. Code from TorBox for PS5
+
+Debrid Manager started as a fork of TorBox for PS5 (TorBox Downloader,
+https://github.com/roieeedouek/torbox-ps5) by Roee Douek, with work by
+temp-latif07 (Latif Muhammad). That project was published without a licence.
+The lines that still come from it are not covered by the MIT licence of this
+repository: they remain with their authors. They are in the background service
+and its tests, mainly:
+
+  src/stream.c, src/dl.c, src/api.c, src/realdebrid.c, src/httpd.c,
+  src/util.c, src/platform.c, src/json.c, src/net.c, src/app.h,
+  src/update.c, src/main.c, tests/test_host.sh, tests/mock_torbox.py,
+  tests/fake_shsrv.py
+
+`git blame` shows exactly which lines. Everything else, including the whole
+native app under title/examples/debridmanager, is covered by LICENSE.
+
+2. Third-party code
+
+Third-party code keeps its own licence. The main parts:
+
+- third_party/unrar/: UnRAR by Alexander Roshal, under the UnRAR licence
+  (third_party/unrar/license.txt). The service (debrid-manager.elf) includes it
+  to unpack RAR archives. That licence requires the following paragraph:
+
+  UnRAR source code may be used in any software to handle RAR archives without
+  limitations free of charge, but cannot be used to develop RAR (WinRAR)
+  compatible archiver and to re-create RAR compression algorithm, which is
+  proprietary. Distribution of modified UnRAR source code in separate form or
+  as a part of other software is permitted, provided that full text of this
+  paragraph, starting from "UnRAR source code" words, is included in license,
+  or in documentation if license is not available, and in source code comments
+  of resulting package.
+
+- title/: the native app. Its own code and its foundation are MIT
+  (title/LICENSE.md). The program it builds (eboot.bin) also links GPL-3.0-or-later
+  parts (the UI kit, the PS5 platform layer, PS5_Vulkan and RADV), so that
+  program as a whole is distributed under GPL-3.0-or-later. The release's
+  licenses/ folder lists every part with its licence and source.

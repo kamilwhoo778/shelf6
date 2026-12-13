@@ -1,6 +1,6 @@
 """A built title folder and its package, for the host tests (make_title_zip.py, test_package_title.py).
 
-make_dist writes what title/tools/build-mac.sh leaves in title/dist/PPSA97630, in small files with the same layout and
+make_dist writes what title/tools/build-mac.sh leaves in title/dist/PPSA83626, in small files with the same layout and
 the modes the build leaves (eboot.bin and the modules without an execute bit); package packs it with tools/package_title.py, the tool ./build.sh title uses.
 """
 import json
@@ -14,9 +14,9 @@ ELF = b"\x7fELF" + b"service " * 600
 
 
 def make_dist(folder, content_version="09.009.009"):
-    """The title folder at folder/PPSA97630; returns its path."""
-    root = os.path.join(folder, "PPSA97630")
-    param = {"titleId": "PPSA97630", "contentVersion": content_version,
+    """The title folder at folder/PPSA83626; returns its path."""
+    root = os.path.join(folder, "PPSA83626")
+    param = {"titleId": "PPSA83626", "contentVersion": content_version,
              "localizedParameters": {"en-US": {"titleName": "Debrid Manager"}}}
     files = {
         "eboot.bin": (b"\x7fELF" + b"title " * 300, 0o644),

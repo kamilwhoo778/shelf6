@@ -6,12 +6,12 @@ Status: **implemented for 2.0.0 and tested on a Mac; not yet accepted on a conso
 
 Built and covered by host tests (`tests/test_host.sh`, `tests/test_unpack.sh`, `title/tests/run.sh`) and by Mac-rendered previews of every screen (`title/tools/preview.sh --list`):
 
-- **The title.** `PPSA97630` "Debrid Manager" is a full-screen Vulkan title (RADV through the PS5_VKHomebrewUI kit) built natively on Apple Silicon by `title/tools/build-mac.sh`: a left rail with TorBox, Real-Debrid, Premiumize, Downloads, Install and Settings, controller navigation, QR sign-in, sounds, and Reduce motion. The phone/browser UI is removed; the service has no page and is reachable only by the app on the console (`/` answers 404 like any other path that is not the API).
+- **The title.** `PPSA83626` "Debrid Manager" is a full-screen Vulkan title (RADV through the PS5_VKHomebrewUI kit) built natively on Apple Silicon by `title/tools/build-mac.sh`: a left rail with TorBox, Real-Debrid, Premiumize, Downloads, Install and Settings, controller navigation, QR sign-in, sounds, and Reduce motion. The phone/browser UI is removed; the service has no page and is reachable only by the app on the console (`/` answers 404 like any other path that is not the API).
 - **The split.** The title only draws and takes input. The service (`debrid-manager.elf`) keeps the queue, transfers, extraction, Stream Install, installs, provider requests, link refresh and credentials, and answers the title over loopback HTTP (`DM_PROTOCOL` 1, see `docs/TECHNICAL.md`). **Provider code stays in the service**: this is the compromise this document names (compile the resolution subset into the ELF and keep UI, discovery and presentation in the title), so unattended link refresh works with the title closed. A separate resolver ELF was not built.
 - **Starting the service.** The title carries the service as `assets/debrid-manager.elf`, finds it through `GET /api/health`, sends it to the loader on port 9021 when it is absent or older, and treats a send without a health answer as a failure with a plain-language reason. Closing the title never stops the service.
-- **Title updates by the service.** `src/titleupdate.c` downloads `PPSA97630.zip`, checks its SHA-256 and every entry, stages it (files the console executes, such as `eboot.bin` and the modules, are always installed 0755), waits for the title to close and swaps the folders by renaming (live to previous, staged to live), with rollback, a repair after a crash, a ShadowMountPlus rescan and a relaunch. The packaging (`tools/package_title.py`) and the service's checks are tested against each other.
+- **Title updates by the service.** `src/titleupdate.c` downloads `PPSA83626.zip`, checks its SHA-256 and every entry, stages it (files the console executes, such as `eboot.bin` and the modules, are always installed 0755), waits for the title to close and swaps the folders by renaming (live to previous, staged to live), with rollback, a repair after a crash, a ShadowMountPlus rescan and a relaunch. The packaging (`tools/package_title.py`) and the service's checks are tested against each other.
 - **Installing.** Finished downloads are classified and installed through ShadowMountPlus (packages, game folders and images, drive choice), with a shsrv fallback for `.pkg` files, guards (room, already installed, older version, missing base, busy download), "Install automatically after download" and "Delete after successful installation" (only after a positive check, never on doubt).
-- **Release.** `./build.sh title` builds the payload (with this app's Premiumize client ID, which only the payload carries), the title that carries it, and `build/PPSA97630.zip` with its `.sha256`.
+- **Release.** `./build.sh title` builds the payload (with this app's Premiumize client ID, which only the payload carries), the title that carries it, and `build/PPSA83626.zip` with its `.sha256`.
 
 Still to do on a console (nothing below has been run on hardware):
 
@@ -26,7 +26,7 @@ Still to do on a console (nothing below has been run on hardware):
 
 - `build.sh` builds `debrid-manager.elf`, a payload loaded through port 9021. `src/main.c` owns the HTTP service, download queue, stream installs, and process replacement. Its data is under `/data/debrid-manager` (`src/platform.c`).
 - `src/tile.c` creates the existing `DBMG00001` Media tile under `/user/app`. Its `deeplinkUri` opens the web UI. The tile does not start the ELF, and this is not a native full-screen title.
-- `src/app.h` already reserves `PPSA97630`, but the build produces no `PPSA97630/eboot.bin`, `sce_sys/param.json`, or title ZIP. A directory containing only the current ELF is not an installable native app.
+- `src/app.h` already reserves `PPSA83626`, but the build produces no `PPSA83626/eboot.bin`, `sce_sys/param.json`, or title ZIP. A directory containing only the current ELF is not an installable native app.
 - The ELF currently contains the provider clients, sign-in, credentials, and link resolution as well as downloads. `src/dl.c` and `src/stream.c` ask providers for fresh direct links on retries and after a service restart. That behavior is needed while the UI is closed.
 
 ## Evidence from neighboring projects
@@ -40,7 +40,7 @@ Still to do on a console (nothing below has been run on hardware):
 
 ```text
 PS5 home screen
-  PPSA97630 native title (eboot.bin, assets, provider UI/code)
+  PPSA83626 native title (eboot.bin, assets, provider UI/code)
     on launch: check local daemon health/version
     if absent: send bundled debrid-manager.elf to loader :9021
     talk to daemon over loopback IPC; display full-screen native UI
@@ -52,7 +52,7 @@ debrid-manager.elf (independent resident process)
   title-package update coordinator
 
 /data/debrid-manager       durable state and credentials
-/data/homebrew/PPSA97630   versioned native title, installed via title ZIP
+/data/homebrew/PPSA83626   versioned native title, installed via title ZIP
 ```
 
 The title can use RecompStore's native rendering approach as a reference. Directly copying its GPL-3.0-or-later code requires a deliberate license decision; the source is not assumed to be a drop-in UI framework. The current web UI can remain a companion interface for phones, but it does not supply the requested native PS5 screen.
@@ -84,8 +84,8 @@ Use the separately packaged resolver as the initial design. It builds on the ind
 
 | Component | Distributed in | Owns | Lifetime |
 | --- | --- | --- | --- |
-| `eboot.bin` and native assets | PPSA97630 ZIP | Full-screen UI, provider browsing and account presentation | Ends when the title closes |
-| Provider resolver ELF | PPSA97630 ZIP | Provider requests, token renewal, fresh download links | Remains available while background jobs need it |
+| `eboot.bin` and native assets | PPSA83626 ZIP | Full-screen UI, provider browsing and account presentation | Ends when the title closes |
+| Provider resolver ELF | PPSA83626 ZIP | Provider requests, token renewal, fresh download links | Remains available while background jobs need it |
 | `debrid-manager.elf` | Independent payload release; compatible bootstrap copy in title | Queue, transfer scheduling, writes, extraction, installs, title updates | Independent of the native title |
 
 Provider-specific code can be shared at build time between the UI and resolver, or all provider requests can pass through the resolver. The latter gives one process ownership of credential renewal and avoids concurrent token-file updates. Provider identifiers and job references remain durable in the downloader; resolved URLs are transient. A failed resolver must leave jobs recoverable and waiting for resolution, rather than cancelling them or silently reusing expired links. The downloader remains the only process writing transfer state and partial files.
@@ -96,13 +96,13 @@ Store the resolver's runtime generation in durable application storage before us
 
 ## ELF-driven PPSA updates
 
-The resident ELF can download a versioned `PPSA97630.zip`, validate its expected title ID, file list, sizes, checksum/signature, and minimum daemon protocol, then stage it outside the live title directory. It should defer replacement while PPSA97630 is running, install the staged title after the process has exited, verify installed bytes and executable modes, ask ShadowMountPlus to rescan, and check that the title is registered. On failure it should retain a usable previous title or a rollback package and report the failed step. Do not copy RecompStore's multi-file swap as though it were atomic.
+The resident ELF can download a versioned `PPSA83626.zip`, validate its expected title ID, file list, sizes, checksum/signature, and minimum daemon protocol, then stage it outside the live title directory. It should defer replacement while PPSA83626 is running, install the staged title after the process has exited, verify installed bytes and executable modes, ask ShadowMountPlus to rescan, and check that the title is registered. On failure it should retain a usable previous title or a rollback package and report the failed step. Do not copy RecompStore's multi-file swap as though it were atomic.
 
 Separate the two release tracks: the ELF remains the independently updateable downloader; the title ZIP carries native UI, provider adapters and a compatible fallback ELF for first launch. A protocol/version handshake decides whether the running ELF and installed title can work together. The current Payload Manager updater (`src/update.c`) updates and relaunches only the catalog ELF, so it cannot be assumed to update the title. Published release assets and the app's embedded `release-notes.txt` would need a coordinated release contract.
 
 ## Smallest useful console proof before UI migration
 
-1. Build a minimal `PPSA97630` native title with `eboot.bin`, `sce_sys/param.json`, icon and one screen. Install its ZIP to `/data/homebrew/PPSA97630`, request a ShadowMountPlus scan, and verify that the home-screen tile launches a full-screen native surface.
+1. Build a minimal `PPSA83626` native title with `eboot.bin`, `sce_sys/param.json`, icon and one screen. Install its ZIP to `/data/homebrew/PPSA83626`, request a ShadowMountPlus scan, and verify that the home-screen tile launches a full-screen native surface.
 2. From that title, send a bundled test ELF through loopback port 9021; verify its own heartbeat and process identity. Close the title through the PS5 UI and verify the ELF stays alive. Reopen the title and attach to the same ELF without restarting its work.
 3. Prove provider-link refresh while the title is closed, including a resumed download and Stream Install. This gates the provider boundary decision.
 4. Prove one title update with the title closed, checksum/readback and executable-mode checks, ShadowMountPlus registration, and rollback after a deliberately interrupted install. Test incompatible title/daemon protocol versions.

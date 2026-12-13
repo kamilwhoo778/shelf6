@@ -31,19 +31,19 @@ Debrid Manager is a full-screen app on the PS5 home screen. Sign in to your debr
 
 ## Install
 
-1. Download `PPSA97630.zip` from the [latest release](https://github.com/Debrid-Manager/debrid-manager-ps5/releases/latest) and unzip it. You get one folder, `PPSA97630`.
-2. Copy that folder to `/data/homebrew/PPSA97630` on the console over FTP (the console's FTP server is usually on port 2120).
+1. Download `PPSA83626.zip` from the [latest release](https://github.com/Debrid-Manager/debrid-manager-ps5/releases/latest) and unzip it. You get one folder, `PPSA83626`.
+2. Copy that folder to `/data/homebrew/PPSA83626` on the console over FTP (the console's FTP server is usually on port 2120).
 3. **Check the file permissions.** FTP uploads often lose them, and the app will not start without them. Unless your FTP client keeps permissions, set `eboot.bin` and every `.prx` and `.elf` file to 755:
 
    ```
-   SITE CHMOD 755 /data/homebrew/PPSA97630/eboot.bin
-   SITE CHMOD 755 /data/homebrew/PPSA97630/sce_module/libc.prx
-   SITE CHMOD 755 /data/homebrew/PPSA97630/assets/debrid-manager.elf
+   SITE CHMOD 755 /data/homebrew/PPSA83626/eboot.bin
+   SITE CHMOD 755 /data/homebrew/PPSA83626/sce_module/libc.prx
+   SITE CHMOD 755 /data/homebrew/PPSA83626/assets/debrid-manager.elf
    ```
 
 4. Let ShadowMountPlus scan. **Debrid Manager** appears on the home screen. Open it, with the ELF loader running.
 
-[Getting started](docs/GETTING-STARTED.md) has the details, the first sign-in and what to do when coming from an earlier version. [Using Debrid Manager](docs/USER-GUIDE.md) covers browsing, downloading, installing, storage and updates. After the first install, updates are made from inside the app.
+[Getting started](docs/GETTING-STARTED.md) has the details, the first sign-in and what to do when coming from an earlier version. Coming from 2.0.0? The app has a new title ID, so 2.0.1 is installed by hand once as a new tile; delete the old one afterwards. [Using Debrid Manager](docs/USER-GUIDE.md) covers browsing, downloading, installing, storage and updates. After the first install, updates are made from inside the app.
 
 ## Good to know
 
@@ -61,12 +61,12 @@ More in the [security notes](docs/TECHNICAL.md#security-notes).
 
 ## Building
 
-`./build.sh host`, `payload` and `package` build the service for a PC or for the console. On an Apple Silicon Mac, `./build.sh title` builds the release: the service, the title that carries it, and `build/PPSA97630.zip` with its `.sha256`. A release needs this app's Premiumize client ID as a build setting. See the [technical reference](docs/TECHNICAL.md#build) for the steps and requirements, the [interface notes](docs/UI.md) for the design, and the [architecture notes](docs/NATIVE-TITLE-ARCHITECTURE.md) for how the app and the service fit together. The title's own folder is described in [title/README.md](title/README.md).
+`./build.sh host`, `payload` and `package` build the service for a PC or for the console. On an Apple Silicon Mac, `./build.sh title` builds the release: the service, the title that carries it, and `build/PPSA83626.zip` with its `.sha256`. A release needs this app's Premiumize client ID as a build setting. See the [technical reference](docs/TECHNICAL.md#build) for the steps and requirements, the [interface notes](docs/UI.md) for the design, and the [architecture notes](docs/NATIVE-TITLE-ARCHITECTURE.md) for how the app and the service fit together. The title's own folder is described in [title/README.md](title/README.md).
 
 ## Origin, credits and licences
 
 Debrid Manager is a fork of [TorBox for PS5](https://github.com/roieeedouek/torbox-ps5). It builds on that project's resumable background download engine and Stream Install work. The upstream project and [temp-latif07](https://github.com/temp-latif07) are credited for that foundation. The full-screen app, the unified libraries, QR sign-in, archive preparation, installing through ShadowMountPlus and in-app updates are additions in this fork.
 
-The credits and the licences of the libraries and the interface kit it uses are in the [technical reference](docs/TECHNICAL.md#credits-and-license). The app lists them under Settings, About.
+Debrid Manager is MIT licensed ([LICENSE](LICENSE)). The lines that still come from TorBox for PS5, which was published without a licence, stay with their authors; [NOTICE](NOTICE) lists where they are, together with the UnRAR notice. The credits and the licences of the libraries and the interface kit it uses are in the [technical reference](docs/TECHNICAL.md#credits-and-license). The app lists them under Settings, About.
 
 Debrid Manager is not affiliated with or endorsed by Sony, TorBox, Real-Debrid or Premiumize.

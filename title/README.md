@@ -1,4 +1,4 @@
-# Debrid Manager title (`PPSA97630`)
+# Debrid Manager title (`PPSA83626`)
 
 The full-screen native front end of Debrid Manager: a PS5 homebrew title drawn with Vulkan
 (RADV linked into the title) through the PS5_VKHomebrewUI kit.
@@ -6,7 +6,7 @@ The full-screen native front end of Debrid Manager: a PS5 homebrew title drawn w
 This folder is a vendored copy of the PS5 Vulkan Template scaffold, made with
 
 ```bash
-python3 ../PS5_VulkanTemplate/ps5/tools/new-title.py title --title-id PPSA97630 \
+python3 ../PS5_VulkanTemplate/ps5/tools/new-title.py title --title-id PPSA83626 \
     --name "Debrid Manager" --ui settings --refresh 60
 ```
 
@@ -46,7 +46,7 @@ tests in `tests/`, `kit/` draws the sections, and `preview/scenes.cpp` registers
 ## Building
 
 On an Apple Silicon Mac, from the repository root, the release is built with `./build.sh title`: it builds the service
-payload first, then this title with it, and packs `build/PPSA97630.zip` with its `.sha256`. To build only the title
+payload first, then this title with it, and packs `build/PPSA83626.zip` with its `.sha256`. To build only the title
 (the service payload must exist: `./build.sh payload`, or set `DM_PAYLOAD_ELF`):
 
 ```bash
@@ -56,7 +56,7 @@ bash title/tools/build-mac.sh
 Host tests: `bash title/tests/run.sh`. A screen to a PNG on the Mac: `title/tools/preview.sh --list`, then
 `title/tools/preview.sh <scene>`.
 
-It writes `title/dist/PPSA97630/`: the signed `eboot.bin`, `sce_sys/` (`param.json`, `icon0.png`),
+It writes `title/dist/PPSA83626/`: the signed `eboot.bin`, `sce_sys/` (`param.json`, `icon0.png`),
 `sce_module/libc.prx`, the assets (among them `debrid-manager.elf` and `dm/release-notes.txt`), and `LEGAL.txt` with `licenses/`. Build files go to `title/build/`
 and the SDK fork install to `title/.deps/`; all three folders are git-ignored.
 

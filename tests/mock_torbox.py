@@ -25,7 +25,7 @@ not show it). /control?rd_expire=1 invalidates every Real-Debrid access token (t
 unrestrict calls fail with a 503.
 /control/stats gives counts of calls per link, of refreshes and the app name TorBox was shown.
 Update check: /repos/<owner>/<repo>/releases/latest answers tag RELEASE["tag"] (/control?release=vX.Y.Z sets it).
-Title package: /control?title_zip=<file in MOCK_DIR> adds the PPSA97630.zip asset to that release, and
+Title package: /control?title_zip=<file in MOCK_DIR> adds the PPSA83626.zip asset to that release, and
 title_digest=release (GitHub's digest field) | sidecar (a .sha256 asset) | none | bad | badsidecar says how its checksum is given.
 Files: /files/<size>[?norange=1][&drop=<bytes>][&rate=<bytes/s>] serve <size> bytes whose byte i is i % 251.
   norange: ignore Range headers;  drop: close each connection after that many bytes (tests resume);
@@ -537,7 +537,7 @@ class Handler(BaseHTTPRequestHandler):
                                     "data": "%s/files/%d?x=1%s" % (host, size, extra)})
 
     def release_assets(self):
-        """The release's assets: PPSA97630.zip with GitHub's digest, or with a .sha256 asset, or with neither."""
+        """The release's assets: PPSA83626.zip with GitHub's digest, or with a .sha256 asset, or with neither."""
         if not TITLE["zip"]:
             return []
         import hashlib
@@ -545,7 +545,7 @@ class Handler(BaseHTTPRequestHandler):
         with open(path, "rb") as f:
             data = f.read()
         host = "http://" + self.headers.get("Host", "127.0.0.1")
-        asset = {"name": "PPSA97630.zip", "size": len(data), "browser_download_url": host + "/local/" + TITLE["zip"],
+        asset = {"name": "PPSA83626.zip", "size": len(data), "browser_download_url": host + "/local/" + TITLE["zip"],
                  "digest": None}
         mode = TITLE["digest"]
         assets = [asset]
@@ -554,7 +554,7 @@ class Handler(BaseHTTPRequestHandler):
         elif mode == "bad":
             asset["digest"] = "sha256:" + "0" * 64
         elif mode in ("sidecar", "badsidecar"):
-            assets.append({"name": "PPSA97630.zip.sha256", "size": 90, "browser_download_url": host + "/titlesha/" + mode})
+            assets.append({"name": "PPSA83626.zip.sha256", "size": 90, "browser_download_url": host + "/titlesha/" + mode})
         return assets
 
     def send_title_sha(self, mode):
@@ -564,7 +564,7 @@ class Handler(BaseHTTPRequestHandler):
             digest = hashlib.sha256(f.read()).hexdigest()
         if mode == "badsidecar":
             digest = "f" * 64
-        body = (digest + "  PPSA97630.zip\n").encode()
+        body = (digest + "  PPSA83626.zip\n").encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

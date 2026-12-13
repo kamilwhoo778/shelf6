@@ -6,7 +6,7 @@ For installation and everyday use, see [Getting started](GETTING-STARTED.md) and
 
 Two programs make up Debrid Manager:
 
-- **The title** (`PPSA97630`, `title/`): the full-screen interface. It draws the screens, takes the controller and
+- **The title** (`PPSA83626`, `title/`): the full-screen interface. It draws the screens, takes the controller and
   nothing else. It never downloads, never holds a provider credential and never writes `/data/debrid-manager`.
   Its own state is a few preferences (sort order, filters, Reduce motion) in its save data.
 - **The service** (`debrid-manager.elf`, `src/`): a resident payload that owns the queue, transfers, extraction,
@@ -46,12 +46,12 @@ and every call it makes is in this table, with the tests, ShadowMountPlus's use 
 The phone and browser page is gone since 2.0: the service serves no page and no files (`GET /` and every other address
 outside `/api/` and the install streams is a 404), and it can only be reached by the app on the console.
 
-**Release layout.** A release publishes `PPSA97630.zip` (the title with the service inside it) and its
-`PPSA97630.zip.sha256`, and the standalone `debrid-manager.elf` with `payloads.json` for Payload Manager's catalog
+**Release layout.** A release publishes `PPSA83626.zip` (the title with the service inside it) and its
+`PPSA83626.zip.sha256`, and the standalone `debrid-manager.elf` with `payloads.json` for Payload Manager's catalog
 (source: `https://raw.githubusercontent.com/Debrid-Manager/debrid-manager-ps5/main/payloads.json`). Releases live at
 `github.com/Debrid-Manager/debrid-manager-ps5`.
-On the console the live title is `/data/homebrew/PPSA97630`; during an update the service also makes
-`.PPSA97630.staged` and keeps `.PPSA97630.previous`.
+On the console the live title is `/data/homebrew/PPSA83626`; during an update the service also makes
+`.PPSA83626.staged` and keeps `.PPSA83626.previous`.
 
 ## Services in detail
 
@@ -141,7 +141,7 @@ game takes space.
 /data/debrid-manager/streams.tsv             install streams; never direct links
 /data/debrid-manager/log.txt                 event log (never contains a key, a token, a device code or download links)
 /data/debrid-manager/title-update/           a title package while it is downloaded and checked (removed afterwards)
-/data/homebrew/PPSA97630                     the live title (and .PPSA97630.staged / .PPSA97630.previous during updates)
+/data/homebrew/PPSA83626                     the live title (and .PPSA83626.staged / .PPSA83626.previous during updates)
 <folder>/<name>.part(.state)             a download in progress and its segment table
 ```
 
@@ -164,14 +164,14 @@ start of the service: the title forgets what it knows about jobs when it changes
 
 ## Title updates
 
-The full-screen title (`PPSA97630`) cannot replace its own files while it runs, so the service installs a new one
-from the release asset `PPSA97630.zip` (`src/titleupdate.c`). Release data comes from the same GitHub call and
+The full-screen title (`PPSA83626`) cannot replace its own files while it runs, so the service installs a new one
+from the release asset `PPSA83626.zip` (`src/titleupdate.c`). Release data comes from the same GitHub call and
 6-hour cache as the update check (`src/update.c`).
 
 `GET /api/title/update` (`?fresh=1` asks GitHub again, `?cached=1` never does; the title uses it to poll progress):
 
 ```
-{"ok":true,"title_id":"PPSA97630","installed":"2.0.0","installed_content_version":"02.000.000",
+{"ok":true,"title_id":"PPSA83626","installed":"2.0.0","installed_content_version":"02.000.000",
  "latest":"2.1.0","tag":"v2.1.0","newer":true,"asset":true,"checksum":true,"available":true,"size":30245629,
  "check_error":"","running":false,"phase":"idle","done":0,"total":0,"error":"","warning":"","version":""}
 ```
@@ -185,16 +185,16 @@ ShadowMountPlus did not answer or the title could not be started (the title is t
 `{"ok":false,"error":...}` when an update runs, the title is up to date, the release has no package or no checksum.
 
 The job: download to `<app dir>/title-update/`; check the SHA-256 against the asset's `digest` (or the
-`PPSA97630.zip.sha256` asset; with neither the update is refused before downloading); check every entry before unpacking
-(a name starts with `PPSA97630/`, no `..`, no absolute name, no backslash, no links or devices, 2 GiB package, 4 GiB
-unpacked, `eboot.bin` and `sce_sys/param.json` present, `titleId` `PPSA97630`, `contentVersion` equal to the release's
-tag); unpack to `/data/homebrew/.PPSA97630.staged` with files the service creates itself (mode 755 or 644, never
+`PPSA83626.zip.sha256` asset; with neither the update is refused before downloading); check every entry before unpacking
+(a name starts with `PPSA83626/`, no `..`, no absolute name, no backslash, no links or devices, 2 GiB package, 4 GiB
+unpacked, `eboot.bin` and `sce_sys/param.json` present, `titleId` `PPSA83626`, `contentVersion` equal to the release's
+tag); unpack to `/data/homebrew/.PPSA83626.staged` with files the service creates itself (mode 755 or 644, never
 set-uid; `eboot.bin` and every `.prx`, `.sprx`, `.elf` and `.self` are 755 whatever the package says, since the
 console cannot execute them otherwise; a name that only starts like one, such as `x.prx.esbak`, is an ordinary file); wait while the title is running (a request with `X-Debrid-Manager-Title` being answered, or begun or ended in
-the last 5 seconds), at most 30 minutes; then remove `.PPSA97630.previous`, rename `PPSA97630` to it, rename `.staged` to `PPSA97630` and check the
+the last 5 seconds), at most 30 minutes; then remove `.PPSA83626.previous`, rename `PPSA83626` to it, rename `.staged` to `PPSA83626` and check the
 live folder. A failed rename or check renames the folders back and says so. The live folder is never deleted, and a
 crash during the swap is repaired at the next start (a missing live folder gets `.previous` back); when it removes
-`.previous` or `.staged` it does not cross into another drive. If ShadowMountPlus lists `PPSA97630` from another
+`.previous` or `.staged` it does not cross into another drive. If ShadowMountPlus lists `PPSA83626` from another
 folder (for instance a USB drive's `homebrew` folder), the update is refused with a plain message instead of
 installing a second copy. Afterwards the service asks ShadowMountPlus to scan again (`scan` with
 `{"reset_attempts":true}`, through the same client as the installs, best effort) and starts the title
@@ -468,7 +468,7 @@ The PS5 toolchains are used in place, not copied into this repository. By defaul
 ./build.sh host      # build for the PC, for testing        -> build/host/debrid-manager
 ./build.sh payload   # PS5 server payload                   -> build/debrid-manager.elf
 ./build.sh package   # zip with payload and README          -> build/debrid-manager-<version>.zip
-./build.sh title     # the release (macOS): payload + title    -> build/PPSA97630.zip and .sha256
+./build.sh title     # the release (macOS): payload + title    -> build/PPSA83626.zip and .sha256
 ./build.sh all       # host, payload, package, and the title where its inputs exist
 tests/test_host.sh   # end-to-end test of the PC build against tests/mock_torbox.py
 tests/test_unpack.sh # unpacking, on real zip and rar files
@@ -487,15 +487,15 @@ On an Apple Silicon Mac, with the inputs `title/tools/build-mac.sh` lists (see [
 2. It builds `build/debrid-manager.elf` with the ID, and checks by count that the ELF carries it (the value is never printed).
 3. `title/tools/build-mac.sh` builds the title with that ELF and `release-notes.txt` among its assets
    (`assets/debrid-manager.elf`, `assets/dm/release-notes.txt`), and `build.sh` checks the title's copies are the same files.
-4. `tools/package_title.py` packs `title/dist/PPSA97630` into `build/PPSA97630.zip` and writes `build/PPSA97630.zip.sha256`.
-   It makes exactly what the service's title update accepts (every entry under `PPSA97630/`, folders included, no links,
+4. `tools/package_title.py` packs `title/dist/PPSA83626` into `build/PPSA83626.zip` and writes `build/PPSA83626.zip.sha256`.
+   It makes exactly what the service's title update accepts (every entry under `PPSA83626/`, folders included, no links,
    executables (`eboot.bin`, `.prx`, `.sprx`, `.elf`, `.self`) and folders 0755 and every other file 0644 whatever the build
-   output's modes were, `eboot.bin`, `sce_sys/param.json` with `titleId` `PPSA97630` and a `contentVersion` equal to
+   output's modes were, `eboot.bin`, `sce_sys/param.json` with `titleId` `PPSA83626` and a `contentVersion` equal to
    `APP_VERSION`, 2 GiB package and 4 GiB unpacked at most) and refuses test output, screenshots, klog and `.env`.
 5. `tools/check_client_id.py` checks that the ID is in no file of the package except `assets/debrid-manager.elf`.
 
 At release time `payloads.json` is regenerated from the exact release ELF (`tools/payload_catalog.py`) and published beside
-`PPSA97630.zip` and its checksum; none of that is done by `build.sh`.
+`PPSA83626.zip` and its checksum; none of that is done by `build.sh`.
 
 ## Tests and code map
 
@@ -529,7 +529,7 @@ src/stream.c     Stream Install
 src/writer.c     disk writer thread
 src/platform.c   PS5 payload / PC differences (paths, notifications, the console's address)
 src/update.c     update check (and the title package's release data)
-src/titleupdate.c  installs a new title (PPSA97630.zip) by renaming folders while the title is closed
+src/titleupdate.c  installs a new title (PPSA83626.zip) by renaming folders while the title is closed
 src/smp.c        installing finished downloads through ShadowMountPlus: classification, queue, drives, guards, clean-up
 src/installed.c  what is installed (app.db, /user/app, /user/patch, /user/addcont) and what a .pkg is, read-only
 title/           the full-screen title (see title/README.md); core/ is its logic, kit/ its screens, tests/ its host tests
@@ -545,7 +545,7 @@ APIs used:
   `/rest/1.0/user`, `/torrents`, `/torrents/info/{id}`, `/downloads`, `/unrestrict/link`.
 - Premiumize: `POST /token` (sign-in); `/api/account/info`, `/api/folder/list`, `/api/item/details`,
   `/api/transfer/list`, `/api/transfer/directdl`.
-- GitHub: the latest release of this repository (update check) and its assets `PPSA97630.zip` (+ `.sha256`).
+- GitHub: the latest release of this repository (update check) and its assets `PPSA83626.zip` (+ `.sha256`).
 - ShadowMountPlus: `POST /api/v1/scan` with `{"reset_attempts":true}` after a title update (best effort); for installing:
   `version`, `packages`, `packages/icon`, `packages/queue`, `sources/install`, `games/info`,
   `games/storage/status`, `games/storage/cancel`, `storage`, `files/mkdir` (see the section above).

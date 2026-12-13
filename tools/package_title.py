@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Packs the built title folder into the release's PPSA97630.zip and its .sha256.
+"""Packs the built title folder into the release's PPSA83626.zip and its .sha256.
 
     package_title.py DIST_FOLDER OUT.zip --version X.Y.Z
 
-DIST_FOLDER is title/dist/PPSA97630 (what title/tools/build-mac.sh builds). The zip is exactly what the service's title
-update (src/titleupdate.c) accepts: every entry under PPSA97630/, folders included, no links, no odd names, a non-empty
-eboot.bin and an sce_sys/param.json that names PPSA97630 and the release's version. Modes do not depend on the build
+DIST_FOLDER is title/dist/PPSA83626 (what title/tools/build-mac.sh builds). The zip is exactly what the service's title
+update (src/titleupdate.c) accepts: every entry under PPSA83626/, folders included, no links, no odd names, a non-empty
+eboot.bin and an sce_sys/param.json that names PPSA83626 and the release's version. Modes do not depend on the build
 output: folders and the files the console executes (eboot.bin, *.prx, *.sprx, *.elf, *.self) are stored 0755, every other
 file 0644. The zip is read back to check that.
 It also refuses what a release must never carry (test output, screenshots, klog, .env, shader caches).
 
-OUT.zip.sha256 holds "<sha256>  PPSA97630.zip", the form the release publishes and the service reads.
+OUT.zip.sha256 holds "<sha256>  PPSA83626.zip", the form the release publishes and the service reads.
 The zip is read back and compared with the folder before it is kept.
 """
 import argparse
@@ -24,7 +24,7 @@ import time
 import zipfile
 from pathlib import Path
 
-TITLE_ID = "PPSA97630"
+TITLE_ID = "PPSA83626"
 # The limits src/titleupdate.c enforces, with room to spare
 MAX_ZIP_BYTES = 2 << 30
 MAX_UNPACKED_BYTES = 4 << 30
@@ -141,7 +141,7 @@ def main():
                     for block in iter(lambda: src.read(1 << 20), b""):
                         dst.write(block)
 
-    # Read it back: every entry safe and under PPSA97630/, nothing missing, nothing changed
+    # Read it back: every entry safe and under PPSA83626/, nothing missing, nothing changed
     with zipfile.ZipFile(tmp) as z:
         bad = z.testzip()
         if bad:

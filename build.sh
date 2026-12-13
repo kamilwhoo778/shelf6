@@ -5,7 +5,7 @@
 #   ./build.sh payload   PS5 payload for elfldr (port 9021)       -> build/debrid-manager.elf
 #   ./build.sh package   payload + README in a zip               -> build/debrid-manager-<version>.zip
 #   ./build.sh title     the release: the payload, then the title that carries it (macOS)
-#                                                                 -> build/PPSA97630.zip + .sha256
+#                                                                 -> build/PPSA83626.zip + .sha256
 #   ./build.sh all       host, payload and package, and the title where its inputs exist (macOS)
 #
 # Toolchains are used where they are (read-only, not copied into this repo):
@@ -200,7 +200,7 @@ build_title() {
     build_payload
     check_payload_id
     [[ -s $here/release-notes.txt ]] || { echo "build.sh: release-notes.txt is missing or empty" >&2; exit 2; }
-    local dist=$here/title/dist/PPSA97630 zip=$out/PPSA97630.zip
+    local dist=$here/title/dist/PPSA83626 zip=$out/PPSA83626.zip
     # A clean title folder: link-title.sh recreates it (signed eboot.bin, sce_sys, modules, shaders) once its output is gone
     rm -rf "$dist" "$zip" "$zip.sha256" "$here/title/build/ps5/eboot.elf"
     # build-mac.sh stages build/debrid-manager.elf (assets/debrid-manager.elf) and release-notes.txt (assets/dm/) into the title
@@ -212,7 +212,7 @@ build_title() {
     python3 -I "$here/tools/package_title.py" "$dist" "$zip" --version "$version"
     # The client ID is in the payload only: no other file of the title, and not the package outside that one file
     DM_CHECK_VALUE=$pm_id python3 -I "$here/tools/check_client_id.py" DM_CHECK_VALUE absent "$zip" \
-        --allow PPSA97630/assets/debrid-manager.elf \
+        --allow PPSA83626/assets/debrid-manager.elf \
         || { echo "build.sh: the Premiumize client ID is in more than the payload" >&2; return 1; }
     echo "title: $zip ($(wc -c < "$zip" | tr -d ' ') bytes), sha256 in $zip.sha256"
 }

@@ -1,16 +1,16 @@
-// Title updates. The full-screen title (PPSA97630) cannot replace its own files while it runs, so this service does it:
-// it downloads the release's PPSA97630.zip, checks it, unpacks it next to the live folder and, once the title is
+// Title updates. The full-screen title (PPSA83626) cannot replace its own files while it runs, so this service does it:
+// it downloads the release's PPSA83626.zip, checks it, unpacks it next to the live folder and, once the title is
 // closed, swaps the folders by renaming. A bad or interrupted update must never leave the console without a title.
 //
 // The folders (all in the homebrew directory, /data/homebrew on the console):
-//   PPSA97630                the live title
-//   .PPSA97630.staged        the new one, unpacked and checked, waiting for the title to close
-//   .PPSA97630.previous      the title that was live before the last update (kept until the next update)
+//   PPSA83626                the live title
+//   .PPSA83626.staged        the new one, unpacked and checked, waiting for the title to close
+//   .PPSA83626.previous      the title that was live before the last update (kept until the next update)
 // The steps, each with its way back:
 //   1 download     into <app dir>/title-update/: nothing of the title is touched; a failure removes the scratch files
 //   2 verify       SHA-256 against the release's digest (or its .sha256 file), then every entry name, link, size and
 //                  the title's own param.json are checked before one byte is unpacked
-//   3 stage        unpacked into .PPSA97630.staged with files this service creates itself (never a set-uid mode)
+//   3 stage        unpacked into .PPSA83626.staged with files this service creates itself (never a set-uid mode)
 //   4 wait         while title_running() (the title's requests carry its header; one still being answered counts),
 //                  at most 30 minutes
 //   5 swap         remove the old .previous, rename live -> previous, rename staged -> live, check the live folder.
@@ -190,7 +190,7 @@ static void display_version(const char *content, char *out, size_t len) {
     if (n >= 1) snprintf(out, len, "%u.%u.%u", a, b, c);
 }
 
-// Does dir hold a title: eboot.bin (a non-empty file) and sce_sys/param.json naming PPSA97630? The contentVersion is
+// Does dir hold a title: eboot.bin (a non-empty file) and sce_sys/param.json naming PPSA83626? The contentVersion is
 // copied to version when given. 0 when it does; otherwise err says what is wrong.
 static int check_title_dir(const char *dir, char *version, size_t vlen, char *err, size_t elen) {
     char path[700], text[MAX_PARAM_BYTES + 1], id[64] = "", ver[64] = "";
@@ -345,7 +345,7 @@ typedef struct {
     size_t param_len;
 } walk;
 
-// The entry's name below PPSA97630/ (rel, "" for the folder itself), or why it is refused. 0 ok.
+// The entry's name below PPSA83626/ (rel, "" for the folder itself), or why it is refused. 0 ok.
 static int entry_rel(const char *name, char *rel, size_t rlen, char *err, size_t elen) {
     if (!name || !*name) return say(err, elen, "The title package has an entry without a name.");
     if (name[0] == '/' || strchr(name, '\\') || strlen(name) > 600)

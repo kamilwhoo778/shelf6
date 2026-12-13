@@ -1,6 +1,6 @@
 // The title's own update (debrid-manager: Task 9), behind a named interface. Settings > Service and updates shows the title's
 // version, whether a newer one is out, and an "Update now" that has the service do the work: GET/POST title/update. The
-// service downloads PPSA97630.zip, checks and unpacks it, and swaps the folders once this title has closed (it sees that
+// service downloads PPSA83626.zip, checks and unpacks it, and swaps the folders once this title has closed (it sees that
 // because every request this title sends carries the title header, and the requests stop when it closes). This file holds
 // the state machine and the words; it never blocks and never touches the GPU.
 //

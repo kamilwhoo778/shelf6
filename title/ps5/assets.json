@@ -29,7 +29,7 @@
       ],
       "title": "Debrid Manager backdrop",
       "author": "The Debrid Manager project",
-      "licence": "GPL-3.0-or-later",
+      "licence": "MIT",
       "url": "https://github.com/Debrid-Manager/debrid-manager-ps5",
       "source": "art/app-backdrop.png",
       "changes": "title/art/home-backdrop.png (the home-screen landscape) scaled to 1920x1080; debrid-manager: the shell dims it to about 35%",
@@ -43,7 +43,7 @@
       ],
       "title": "Debrid Manager release notes",
       "author": "The Debrid Manager project",
-      "licence": "GPL-3.0-or-later",
+      "licence": "MIT",
       "url": "https://github.com/Debrid-Manager/debrid-manager-ps5",
       "source": "build/release-notes.txt",
       "changes": "a copy of the repository's release-notes.txt, made by title/tools/build-mac.sh before the build",
@@ -57,9 +57,12 @@
       ],
       "title": "Debrid Manager service",
       "author": "The Debrid Manager project",
-      "licence": "GPL-3.0-or-later",
+      "licence": "MIT, except parts from TorBox for PS5 and UnRAR (see NOTICE)",
       "url": "https://github.com/Debrid-Manager/debrid-manager-ps5",
-      "licence_file": "licenses/GPL-3.0.txt",
+      "licence_file": [
+        "../../LICENSE",
+        "../../NOTICE"
+      ],
       "source": "build/debrid-manager.elf",
       "changes": "the payload ./build.sh builds from this repository's src/ (build/debrid-manager.elf), copied by title/tools/build-mac.sh before the build",
       "note": "debrid-manager: the title sends it to the payload loader when the service is not running (core/daemon.cpp); it carries this build's Premiumize client ID, the title's own code does not"
