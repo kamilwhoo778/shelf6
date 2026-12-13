@@ -1,5 +1,5 @@
-// Update check: asks GitHub for the newest release of APP_REPO (no key, no account data sent) and compares its tag
-// with APP_VERSION. The answer is kept for 6 hours (GitHub allows 60 unauthenticated calls an hour per address).
+// Update check: asks GitLab for the newest release of APP_REPO (no key, no account data sent) and compares its tag
+// with APP_VERSION. The answer is kept for 6 hours, so the check is one small call a few times a day.
 #include "app.h"
 
 #include <pthread.h>
@@ -19,7 +19,7 @@ static int g_checking;
 
 void update_init(void) {
     const char *u = getenv("TORBOX_UPDATE_URL"); // host tests point this at tests/mock_torbox.py
-    snprintf(g_api, sizeof g_api, "%s", u ? u : "https://api.github.com/repos/" APP_REPO "/releases/latest");
+    snprintf(g_api, sizeof g_api, "%s", u ? u : APP_RELEASES_API);
 }
 
 // Compares "v1.2.3" style versions: <0, 0, >0. Missing parts count as 0; anything after the numbers is ignored.
@@ -40,7 +40,8 @@ static int version_cmp(const char *a, const char *b) {
 
 int update_version_cmp(const char *a, const char *b) { return version_cmp(a, b); }
 
-// "sha256:<64 hex>" (GitHub's digest field) or a bare 64-hex checksum, as lower-case hex. 0 on success.
+// The checksum in a .sha256 file ("<64 hex>  PPSA83626.zip"), or a bare or "sha256:<64 hex>" one, as lower-case hex.
+// 0 on success.
 int sha256_text(const char *text, char hex[65]) {
     if (!text) return -1;
     while (*text == ' ' || *text == '\t' || *text == '\r' || *text == '\n') text++;
@@ -55,21 +56,56 @@ int sha256_text(const char *text, char hex[65]) {
     return text[64] == 0 || text[64] == ' ' || text[64] == '\t' || text[64] == '\r' || text[64] == '\n' ? 0 : -1;
 }
 
-// Reads the title package's assets out of the release's "assets" array.
+// The checksum of the file called name in a SHA256SUMS file ("<64 hex>  <name>" per line, "*" before the name for
+// binary mode), as lower-case hex. 0 on success, -1 when no line is for that name or its checksum is malformed.
+int sha256_for(const char *sums, const char *name, char hex[65]) {
+    if (!sums || !name || !*name) return -1;
+    size_t n = strlen(name);
+    for (const char *line = sums; *line;) {
+        const char *end = strchr(line, '\n');
+        size_t len = end ? (size_t)(end - line) : strlen(line);
+        if (len > 65) { // 64 hex, a space, a name
+            const char *f = line + 64;
+            if (*f == ' ' || *f == '\t') {
+                while (f < line + len && (*f == ' ' || *f == '\t')) f++;
+                if (f < line + len && *f == '*') f++;
+                size_t flen = (size_t)(line + len - f);
+                while (flen && f[flen - 1] == '\r') flen--;
+                char first[66];
+                memcpy(first, line, 64);
+                first[64] = ' ';
+                first[65] = 0;
+                if (flen == n && !memcmp(f, name, n)) return sha256_text(first, hex);
+            }
+        }
+        if (!end) break;
+        line = end + 1;
+    }
+    return -1;
+}
+
+// Reads the title package's assets out of the release's "assets": {"links": [...]}. GitLab gives a name and an address
+// for each (direct_asset_url answers with a redirect to the file, which the download follows) and no size or digest, so
+// the package's checksum is the content of its .sha256 asset (or its line in SHA256SUMS, when there is none).
 static void read_title_assets(const char *release, title_release *t) {
     memset(t, 0, sizeof *t);
-    for (const char *a = json_array_first(json_find(release, "assets")); a; a = json_array_next(a)) {
-        char name[128] = "", url[512] = "", digest[128] = "";
+    const char *links = json_find(json_find(release, "assets"), "links");
+    for (const char *a = json_array_first(links); a; a = json_array_next(a)) {
+        char name[128] = "", url[512] = "";
         json_string(json_find(a, "name"), name, sizeof name);
-        json_string(json_find(a, "browser_download_url"), url, sizeof url);
+        if (json_string(json_find(a, "direct_asset_url"), url, sizeof url) || !url[0])
+            json_string(json_find(a, "url"), url, sizeof url);
         if (!strcmp(name, APP_TITLE_ID ".zip")) {
             t->has_zip = 1;
             snprintf(t->zip_url, sizeof t->zip_url, "%s", url);
-            t->zip_size = json_int(json_find(a, "size"), 0);
-            json_string(json_find(a, "digest"), digest, sizeof digest); // null when GitHub gives none
-            if (!sha256_text(digest, t->digest)) t->has_digest = 1;
         } else if (!strcmp(name, APP_TITLE_ID ".zip.sha256")) snprintf(t->sha_url, sizeof t->sha_url, "%s", url);
+        else if (!strcmp(name, "SHA256SUMS")) snprintf(t->sums_url, sizeof t->sums_url, "%s", url);
     }
+}
+
+static int is_array(const char *s) {
+    while (s && (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')) s++;
+    return s && *s == '[';
 }
 
 static void check_now(void) {
@@ -79,16 +115,22 @@ static void check_now(void) {
     title_release title;
     memset(&title, 0, sizeof title);
     int status = net_request("GET", g_api, NULL, NULL, &b, NULL, err, sizeof err);
-    if (status == 200 && b.data && !json_string(json_find(b.data, "tag_name"), tag, sizeof tag) && tag[0]) {
-        json_string(json_find(b.data, "html_url"), url, sizeof url);
-        json_string(json_find(b.data, "name"), name, sizeof name);
-        json_string(json_find(b.data, "published_at"), published, sizeof published);
-        read_title_assets(b.data, &title);
+    const char *rel = NULL;
+    if (status == 200 && b.data) // newest first; a release dated in the future ("upcoming") is not out yet
+        for (const char *r = json_array_first(b.data); r; r = json_array_next(r))
+            if (json_bool(json_find(r, "upcoming_release")) != 1) { rel = r; break; }
+    if (status == 200 && rel && !json_string(json_find(rel, "tag_name"), tag, sizeof tag) && tag[0]) {
+        json_string(json_find(rel, "name"), name, sizeof name);
+        json_string(json_find(rel, "released_at"), published, sizeof published);
+        snprintf(url, sizeof url, "%s/%s/-/releases/%s", APP_GITLAB, APP_REPO, tag);
+        read_title_assets(rel, &title);
         err[0] = 0;
-    } else if (status == 404) snprintf(err, sizeof err, "no release published yet");
-    else if (status == 403 || status == 429) snprintf(err, sizeof err, "GitHub refused for now (rate limit), try later");
-    else if (status) snprintf(err, sizeof err, "GitHub answered HTTP %d", status);
-    else if (!err[0]) snprintf(err, sizeof err, "could not reach GitHub");
+    } else if (status == 200 && !rel && is_array(b.data)) snprintf(err, sizeof err, "no release published yet");
+    else if (status == 200) snprintf(err, sizeof err, "GitLab's answer could not be read");
+    else if (status == 404) snprintf(err, sizeof err, "GitLab does not have this project's releases");
+    else if (status == 403 || status == 429) snprintf(err, sizeof err, "GitLab refused for now (rate limit), try later");
+    else if (status) snprintf(err, sizeof err, "GitLab answered HTTP %d", status);
+    else if (!err[0]) snprintf(err, sizeof err, "could not reach GitLab");
     sb_free(&b);
     pthread_mutex_lock(&g_lock);
     if (tag[0]) {
@@ -105,7 +147,7 @@ static void check_now(void) {
     else plat_log("update check: latest release %s (running %s)", tag, APP_VERSION);
 }
 
-// Asks GitHub when the answer is stale (or fresh is set); one check at a time.
+// Asks GitLab when the answer is stale (or fresh is set); one check at a time.
 static void refresh(int fresh) {
     pthread_mutex_lock(&g_lock);
     int stale = !g_checked_ms || fresh || plat_now_ms() - g_checked_ms >= UPDATE_CACHE_MS;

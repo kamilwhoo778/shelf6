@@ -24,9 +24,18 @@ not show it). /control?rd_expire=1 invalidates every Real-Debrid access token (t
 /control?rd_deny_refresh=1 makes that refresh refused; /control?rd_unrestrict_down=N makes the next N
 unrestrict calls fail with a 503.
 /control/stats gives counts of calls per link, of refreshes and the app name TorBox was shown.
-Update check: /repos/<owner>/<repo>/releases/latest answers tag RELEASE["tag"] (/control?release=vX.Y.Z sets it).
+GitLab (what the update check and the title update read), under /gitlab so that /api stays Premiumize's:
+  GET /gitlab/api/v4/projects/<id>/releases[?per_page=N]  a JSON array, newest first, like GitLab's: [] without a release,
+      else the release RELEASE["tag"] (/control?release=vX.Y.Z sets it, =none clears it), after an upcoming one
+      (/control?upcoming=vX.Y.Z, =none clears it) and with assets.links[] (name, url, direct_asset_url, link_type)
+  /control?gl_status=429 makes that answer an error with that status (0 = back to normal)
+  /control?gl_host=https://example.org says the release's files are there instead (none = here again)
+  GET /gitlab/johninnld/debrid-manager-ps5/-/releases/<tag>/downloads/<name>   302 to the upload of that name, which is
+  GET /gitlab/-/project/<id>/uploads/<hash>/<name>   the file (Range and HEAD like GitLab's)
 Title package: /control?title_zip=<file in MOCK_DIR> adds the PPSA83626.zip asset to that release, and
-title_digest=release (GitHub's digest field) | sidecar (a .sha256 asset) | none | bad | badsidecar says how its checksum is given.
+title_digest=sidecar (a PPSA83626.zip.sha256 asset, the default; SHA256SUMS is there too) | none (no checksum asset at all) |
+badsidecar (a .sha256 that is not the zip's, with a right SHA256SUMS next to it) | sums (SHA256SUMS only) | badsums
+(SHA256SUMS only, with a wrong line for the zip) | sumsother (SHA256SUMS only, with no line for the zip) says how its checksum is given. GitLab gives no digest and no size in its release data.
 Files: /files/<size>[?norange=1][&drop=<bytes>][&rate=<bytes/s>] serve <size> bytes whose byte i is i % 251.
   norange: ignore Range headers;  drop: close each connection after that many bytes (tests resume);
   rate: throttle each connection;  maxconn: answer 429 beyond that many parallel connections.
@@ -179,9 +188,11 @@ PM_TRANSFERS = [
     {"id": "t4", "name": "Broken", "status": "error", "progress": 0.0, "message": "Host error", "folder_id": None,
      "file_id": None, "created_at": 1764300000},
 ]
-RELEASE = {"tag": "v9.9.9"}
-# The release's title package: /control?title_zip=<file in MOCK_DIR>&title_digest=release|sidecar|none|bad|badsidecar
-TITLE = {"zip": "", "digest": "release"}
+RELEASE = {"tag": "v9.9.9", "upcoming": "", "status": 0, "host": ""}
+GITLAB_PROJECT = "90242554"
+GITLAB_HITS = {"redirect": 0, "upload": 0, "head": 0}  # the redirects followed and the files served, for the tests
+# The release's title package: /control?title_zip=<file in MOCK_DIR>&title_digest=sidecar|none|badsidecar|sums|badsums|sumsother
+TITLE = {"zip": "", "digest": "sidecar"}
 
 
 
@@ -434,19 +445,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.rd_api("GET", u.path[len("/rest/1.0/"):], q, {})
         if u.path.startswith("/oauth/v2/"):
             return self.rd_signin("GET", u.path[len("/oauth/v2/"):], q)
+        if u.path.startswith("/gitlab/"):
+            return self.gitlab(u.path[len("/gitlab"):], q)
         if u.path.startswith("/api/"):
             return self.pm_api("GET", u.path, q, {})
         if u.path == "/v1/api/user/auth/device/start":
             return self.tb_signin_get(u.path[len("/v1/api/"):], q)
-        if re.match(r"^/repos/[^/]+/[^/]+/releases/latest$", u.path):
-            if not RELEASE["tag"]:
-                return self.send_json(404, {"message": "Not Found"})
-            return self.send_json(200, {"tag_name": RELEASE["tag"], "name": "Debrid Manager for PS5 " + RELEASE["tag"],
-                                        "html_url": "https://github.com/example/torbox-ps5/releases/tag/" + RELEASE["tag"],
-                                        "published_at": "2026-12-01T00:00:00Z", "assets": self.release_assets()})
-        m = re.match(r"^/titlesha/(.+)$", u.path)
-        if m:
-            return self.send_title_sha(m.group(1))
         m = re.match(r"^/pmfile/(\d+)/", u.path)
         if m:
             return self.serve_file("/files/" + m.group(1), q)
@@ -457,6 +461,12 @@ class Handler(BaseHTTPRequestHandler):
                 TITLE["digest"] = q["title_digest"]
             if "release" in q:
                 RELEASE["tag"] = q["release"] if q["release"] != "none" else ""
+            if "upcoming" in q:
+                RELEASE["upcoming"] = q["upcoming"] if q["upcoming"] != "none" else ""
+            if "gl_host" in q:
+                RELEASE["host"] = q["gl_host"] if q["gl_host"] != "none" else ""
+            if "gl_status" in q:
+                RELEASE["status"] = int(q["gl_status"])
             if "rd_ttl" in q:
                 RD["ttl"] = int(q["rd_ttl"])
             if "rd_429" in q:
@@ -481,7 +491,8 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/control/stats":
             return self.send_json(200, {"unrestrict": RD["unrestrict"], "tb_requestdl": TB_REQUESTDL,
                                         "pm_directdl": PM["directdl"], "rd_refresh": RD["refresh"],
-                                         "rd_access": sorted(RD["access"]), "tb_app": SIGN_EXTRA["app"]})
+                                         "rd_access": sorted(RD["access"]), "tb_app": SIGN_EXTRA["app"],
+                                        "gitlab": GITLAB_HITS})
         m = re.match(r"^/rdfile/(\d+)/(\d+)/", u.path)
         if m:
             if time.time() - int(m.group(1)) > RD["ttl"]:
@@ -536,28 +547,101 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json(200, {"success": True, "error": None, "detail": "ok",
                                     "data": "%s/files/%d?x=1%s" % (host, size, extra)})
 
-    def release_assets(self):
-        """The release's assets: PPSA83626.zip with GitHub's digest, or with a .sha256 asset, or with neither."""
-        if not TITLE["zip"]:
-            return []
+    def gitlab_release(self, tag, upcoming=False):
+        """One release as GitLab's API gives it (the fields that matter and its nested objects, which the app must not
+        mistake for the release's own: a name inside author, a url inside every link and source)."""
+        base = "http://" + self.headers.get("Host", "127.0.0.1") + "/gitlab"
+        files = RELEASE["host"] or base  # where the release says its files are (/control?gl_host=<address> moves them)
+        import hashlib
+        links = []
+
+        def link(name):
+            digest = hashlib.md5((tag + name).encode()).hexdigest()
+            links.append({"id": 1000 + len(links), "name": name,
+                          "url": "%s/-/project/%s/uploads/%s/%s" % (files, GITLAB_PROJECT, digest, name),
+                          "direct_asset_url": "%s/johninnld/debrid-manager-ps5/-/releases/%s/downloads/%s" % (files, tag, name),
+                          "link_type": "other"})
+
+        for name in ("payloads.json", "debrid-manager.elf"):  # assets the update check ignores
+            link(name)
+        if TITLE["zip"] and not upcoming:
+            link("PPSA83626.zip")
+            if TITLE["digest"] in ("sidecar", "badsidecar"):
+                link("PPSA83626.zip.sha256")
+            if TITLE["digest"] != "none":  # a release lists every asset's checksum in SHA256SUMS, with or without a .sha256
+                link("SHA256SUMS")
+        return {"name": "Debrid Manager " + tag[1:], "tag_name": tag, "description": "- Notes for " + tag + ".",
+                "created_at": "2026-12-01T00:00:00.000Z",
+                "released_at": "2099-01-01T00:00:00.000Z" if upcoming else "2026-12-01T00:00:00.000Z",
+                "upcoming_release": upcoming,
+                "author": {"id": 1, "username": "johninnld", "name": "Somebody Else", "state": "active"},
+                "commit": {"id": "c" * 40, "title": "a commit", "message": "a commit\n", "web_url": base + "/-/commit/c"},
+                "tag_path": "/johninnld/debrid-manager-ps5/-/tags/" + tag,
+                "assets": {"count": len(links) + 4, "sources": [{"format": "zip", "url": base + "/-/archive/" + tag + ".zip"}],
+                           "links": links},
+                "_links": {"self": base + "/johninnld/debrid-manager-ps5/-/releases/" + tag}}
+
+    def gitlab(self, path, q):
+        """GitLab's release list, its release-asset addresses (which redirect) and its uploads (which serve)."""
+        if path.startswith("/api/v4/projects/"):
+            if RELEASE["status"]:
+                return self.send_json(RELEASE["status"], {"message": "refused"})
+            if not re.match(r"^/api/v4/projects/\d+/releases$", path):
+                return self.send_json(404, {"message": "404 Not found"})
+            releases = []
+            if RELEASE["upcoming"]:
+                releases.append(self.gitlab_release(RELEASE["upcoming"], True))
+            if RELEASE["tag"]:
+                releases.append(self.gitlab_release(RELEASE["tag"]))
+            return self.send_json(200, releases[: int(q.get("per_page", 20))])
+        m = re.match(r"^/johninnld/debrid-manager-ps5/-/releases/([^/]+)/downloads/([^/]+)$", path)
+        if m:
+            import hashlib
+            GITLAB_HITS["redirect"] += 1
+            where = "/gitlab/-/project/%s/uploads/%s/%s" % (GITLAB_PROJECT, hashlib.md5((m.group(1) + m.group(2)).encode()).hexdigest(), m.group(2))
+            self.send_response(302)
+            self.send_header("Location", where)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        m = re.match(r"^/-/project/\d+/uploads/[0-9a-f]+/([^/]+)$", path)
+        if m and m.group(1) == "PPSA83626.zip" and TITLE["zip"]:
+            GITLAB_HITS["head" if self.command == "HEAD" else "upload"] += 1
+            return self.serve_local(TITLE["zip"])
+        if m and m.group(1) == "PPSA83626.zip.sha256" and TITLE["zip"]:
+            GITLAB_HITS["upload"] += 1
+            return self.send_title_sha(TITLE["digest"])
+        if m and m.group(1) == "SHA256SUMS" and TITLE["zip"]:
+            GITLAB_HITS["upload"] += 1
+            return self.send_title_sums(TITLE["digest"])
+        return self.send_json(404, {"message": "404 Not found"})
+
+    def do_HEAD(self):
+        u = urlparse(self.path)
+        if u.path.startswith("/gitlab/"):
+            return self.gitlab(u.path[len("/gitlab"):], {k: v[0] for k, v in parse_qs(u.query).items()})
+        self.send_response(501)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def send_title_sums(self, mode):
+        """The SHA256SUMS asset: a line for each of the release's files; the zip's is a wrong one in the badsums mode."""
         import hashlib
         path = os.path.join(os.environ["MOCK_DIR"], os.path.basename(TITLE["zip"]))
         with open(path, "rb") as f:
-            data = f.read()
-        host = "http://" + self.headers.get("Host", "127.0.0.1")
-        asset = {"name": "PPSA83626.zip", "size": len(data), "browser_download_url": host + "/local/" + TITLE["zip"],
-                 "digest": None}
-        mode = TITLE["digest"]
-        assets = [asset]
-        if mode == "release":
-            asset["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
-        elif mode == "bad":
-            asset["digest"] = "sha256:" + "0" * 64
-        elif mode in ("sidecar", "badsidecar"):
-            assets.append({"name": "PPSA83626.zip.sha256", "size": 90, "browser_download_url": host + "/titlesha/" + mode})
-        return assets
+            digest = hashlib.sha256(f.read()).hexdigest()
+        if mode == "badsums":
+            digest = "f" * 64
+        zip_line = "" if mode == "sumsother" else "%s  PPSA83626.zip\n" % digest  # sumsother: no line for the zip
+        body = ("%s  debrid-manager.elf\n%s%s  payloads.json\n" % ("1" * 64, zip_line, "2" * 64)).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def send_title_sha(self, mode):
+        """The .sha256 asset: the zip's digest and its name, or (badsidecar) a digest that is not the zip's."""
         import hashlib
         path = os.path.join(os.environ["MOCK_DIR"], os.path.basename(TITLE["zip"]))
         with open(path, "rb") as f:
@@ -568,7 +652,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def serve_local(self, name):
         """A real file from $MOCK_DIR (archives for the unpack tests), with Range support."""
@@ -585,7 +670,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, len(data)))
         self.send_header("Content-Length", str(end - start + 1))
         self.end_headers()
-        self.wfile.write(data[start : end + 1])
+        if self.command != "HEAD":
+            self.wfile.write(data[start : end + 1])
 
     def serve_file(self, path, q):
         limit = int(q.get("maxconn", 0))

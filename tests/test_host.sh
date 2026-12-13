@@ -30,7 +30,7 @@ pids+=($shsrv_pid)
 for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:$mport/ && break; sleep 0.1; done
 app_env=(TORBOX_API_BASE=http://127.0.0.1:$mport/v1/api RD_API_BASE=http://127.0.0.1:$mport/rest/1.0 RD_OAUTH_BASE=http://127.0.0.1:$mport/oauth/v2
     PM_API_BASE=http://127.0.0.1:$mport PM_CLIENT_ID=pm-client-1 DEBRID_SIGNIN_INTERVAL_MS=200
-    TORBOX_UPDATE_URL=http://127.0.0.1:$mport/repos/x/debrid-manager-ps5/releases/latest TORBOX_APP_DIR=$work/app TORBOX_DOWNLOADS=$work/dl
+    TORBOX_UPDATE_URL=http://127.0.0.1:$mport/gitlab/api/v4/projects/90242554/releases?per_page=5 TORBOX_APP_DIR=$work/app TORBOX_DOWNLOADS=$work/dl
     TORBOX_ROOTS=$work TORBOX_PORT=$port TORBOX_LOW_SPEED_TIME=2 TORBOX_STALL_MS=4000 TORBOX_RETRY_MAX_MS=500 TORBOX_LEGACY_PORT=0
     TORBOX_SHSRV_PORT=$sport TORBOX_INSTALL_QUIET_MS=1500 TORBOX_INSTALL_STALL_MS=6000 TORBOX_INSTALL_CANCEL_MS=2000 TORBOX_INSTALL_SAVE_MS=300
     TORBOX_TEST_NET_DOWN_FILE=$work/net-down DEBRID_TEST_KILL_SOCKET_FILE=$work/kill-socket
@@ -505,7 +505,7 @@ check "install: bad kind refused" bash -c "grep -q 'kind must be' <<<'$r'"
 
 # ---------- update check ----------
 r=$(get update)
-check "update: newer release offered" bash -c "python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert d[\"newer\"] and d[\"latest\"]==\"v9.9.9\" and d[\"url\"].endswith(\"v9.9.9\")' '$r'"
+check "update: newer release offered (GitLab's array, its own name and date, not the author's)" bash -c "python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert d[\"newer\"] and d[\"latest\"]==\"v9.9.9\" and d[\"url\"]==\"https://gitlab.com/johninnld/debrid-manager-ps5/-/releases/v9.9.9\" and d[\"name\"]==\"Debrid Manager 9.9.9\" and d[\"published\"]==\"2026-12-01T00:00:00.000Z\" and d[\"error\"]==\"\"' '$r'"
 cur=$(jq_ 'd["current"]' <<<"$r")
 curl -s "http://127.0.0.1:$mport/control?release=v$cur" > /dev/null
 r=$(get "update?fresh=1")
@@ -514,7 +514,14 @@ curl -s "http://127.0.0.1:$mport/control?release=v0.9.0" > /dev/null
 check "update: older release is not newer" bash -c "get() { curl -s $base/api/\$1; }; get 'update?fresh=1' | grep -q '\"newer\":false'"
 curl -s "http://127.0.0.1:$mport/control?release=none" > /dev/null
 check "update: no release yet readable" bash -c "curl -s '$base/api/update?fresh=1' | grep -q 'no release published yet'"
-curl -s "http://127.0.0.1:$mport/control?release=v9.9.9" > /dev/null
+curl -s "http://127.0.0.1:$mport/control?release=v9.9.9&upcoming=v99.0.0" > /dev/null
+check "update: a release dated in the future is skipped" bash -c "curl -s '$base/api/update?fresh=1' | grep -q '\"latest\":\"v9.9.9\"'"
+curl -s "http://127.0.0.1:$mport/control?upcoming=none&gl_status=429" > /dev/null
+check "update: GitLab's rate limit is readable, and the last release is kept" bash -c "python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert \"GitLab refused for now\" in d[\"error\"] and d[\"latest\"]==\"v9.9.9\"' \"\$(curl -s '$base/api/update?fresh=1')\""
+curl -s "http://127.0.0.1:$mport/control?gl_status=500" > /dev/null
+check "update: another GitLab error says GitLab and the status" bash -c "curl -s '$base/api/update?fresh=1' | grep -q 'GitLab answered HTTP 500'"
+curl -s "http://127.0.0.1:$mport/control?gl_status=0" > /dev/null
+check "update: and it recovers" bash -c "curl -s '$base/api/update?fresh=1' | grep -q '\"error\":\"\"'"
 
 # ---------- title updates ----------
 # The service installs a new title (PPSA83626.zip from the release) into $brew by renaming folders, only while the
@@ -564,9 +571,9 @@ tfail_case() { # package kind, digest mode, text the error must contain
 make_live 02.000.000
 mkdir -p "$brew/.PPSA83626.previous"; echo "older" > "$brew/.PPSA83626.previous/marker.txt" # an older previous version
 check "title update: a release without a package offers none" bash -c "[[ \$(get 'title/update?fresh=1' | jq_ 'd[\"installed\"] + \" \" + str(d[\"asset\"]) + \" \" + str(d[\"available\"]) + \" \" + d[\"phase\"]') == '2.0.0 False False idle' ]]"
-scenario v9.9.9 good release
+scenario v9.9.9 good sidecar
 r=$(get "title/update?fresh=1")
-check "title update: installed, latest and availability" bash -c "python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert d[\"installed\"]==\"2.0.0\" and d[\"installed_content_version\"]==\"02.000.000\" and d[\"latest\"]==\"9.9.9\" and d[\"newer\"] and d[\"asset\"] and d[\"checksum\"] and d[\"available\"] and d[\"size\"]>1000 and d[\"phase\"]==\"idle\" and d[\"title_id\"]==\"PPSA83626\"' '$r'"
+check "title update: installed, latest and availability (GitLab gives no size)" bash -c "python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert d[\"installed\"]==\"2.0.0\" and d[\"installed_content_version\"]==\"02.000.000\" and d[\"latest\"]==\"9.9.9\" and d[\"newer\"] and d[\"asset\"] and d[\"checksum\"] and d[\"available\"] and d[\"size\"]==0 and d[\"phase\"]==\"idle\" and d[\"title_id\"]==\"PPSA83626\"' '$r'"
 check "title update: POST needs the app header" bash -c "[[ \$(curl -s -o /dev/null -w '%{http_code}' -X POST $base/api/title/update) == 403 ]]"
 
 # A valid update: the folders are swapped and the old title is kept as the previous version.
@@ -575,6 +582,7 @@ check "title update: POST starts the job" bash -c "[[ \$(post title/update -X PO
 check "title update: it finishes" wait_tphase done 30
 check "title update: the new title is live" bash -c "[[ \$(cat $brew/PPSA83626/assets/dm/hello.txt) == 'hello from 09.009.009' ]] && grep -q 09.009.009 $brew/PPSA83626/sce_sys/param.json && [[ \$(cat $brew/PPSA83626/shaders/a.spv | wc -c) -eq 10240 ]]"
 check "title update: the old title is the previous version, the older previous is gone" bash -c "[[ \$(cat $brew/.PPSA83626.previous/marker.txt) == marker-02.000.000 ]]"
+check "title update: the asset addresses redirected to the files and were followed, and the size was asked with a HEAD" bash -c "curl -s http://127.0.0.1:$mport/control/stats | python3 -I -c 'import json,sys; g=json.load(sys.stdin)[\"gitlab\"]; assert g[\"redirect\"]>=3 and g[\"head\"]>=1 and g[\"upload\"]>=2, g'"
 check "title update: no staged or scratch folder is left" nothing_left_over
 check "title update: files are created by the service, never set-uid" bash -c "[[ \$(file_mode $brew/PPSA83626/eboot.bin) == 755 && \$(file_mode $brew/PPSA83626/shaders/a.spv) == 644 && \$(file_mode $brew/PPSA83626/assets) == 755 ]]"
 check "title update: ShadowMountPlus is asked to scan and forget its attempts" grep -qx 'POST /api/v1/scan {"reset_attempts":true}' "$work/smp.log"
@@ -583,29 +591,59 @@ check "title update: the answer after it" bash -c "python3 -I -c 'import json,sy
 check "title update: already up to date is refused" bash -c "[[ \$(post title/update -X POST -o /dev/null -w '%{http_code}') == 409 ]] && post title/update -X POST | grep -q 'already up to date'"
 
 # Refusals: each has its own words, and the live title and the folders around it stay as they were.
-check "title update: a name with .. is refused" tfail_case traversal release "unsafe file name"
+check "title update: a name with .. is refused" tfail_case traversal sidecar "unsafe file name"
 check "title update: nothing was written outside the title's folders" bash -c "[[ ! -e $brew/evil.txt && ! -e $brew/../evil.txt ]]"
-check "title update: an absolute name is refused" tfail_case absolute release "unsafe file name"
+check "title update: an absolute name is refused" tfail_case absolute sidecar "unsafe file name"
 check "title update: nothing was written to the absolute path" test ! -e /tmp/evil-absolute.txt
-check "title update: a name outside PPSA83626/ is refused" tfail_case outside release "outside the PPSA83626 folder"
-check "title update: a symlink is refused" tfail_case symlink release "links, which are not allowed"
-check "title update: a package for another title is refused" tfail_case wrongid release "different title"
-check "title update: a package without eboot.bin is refused" tfail_case noeboot release "no eboot.bin"
-check "title update: a package without param.json is refused" tfail_case noparam release "no sce_sys/param.json"
-check "title update: a package that is not the release's version is refused" tfail_case badversion release "is version 1.0.0 but the release is 9.9.9"
-check "title update: a package that unpacks to more than 4 GiB is refused" tfail_case huge release "more than 4 GiB"
-check "title update: a checksum mismatch is refused" tfail_case good bad "does not match its checksum"
-check "title update: a checksum file that does not match is refused" tfail_case good badsidecar "does not match its checksum"
+check "title update: a name outside PPSA83626/ is refused" tfail_case outside sidecar "outside the PPSA83626 folder"
+check "title update: a symlink is refused" tfail_case symlink sidecar "links, which are not allowed"
+check "title update: a package for another title is refused" tfail_case wrongid sidecar "different title"
+check "title update: a package without eboot.bin is refused" tfail_case noeboot sidecar "no eboot.bin"
+check "title update: a package without param.json is refused" tfail_case noparam sidecar "no sce_sys/param.json"
+check "title update: a package that is not the release's version is refused" tfail_case badversion sidecar "is version 1.0.0 but the release is 9.9.9"
+check "title update: a package that unpacks to more than 4 GiB is refused" tfail_case huge sidecar "more than 4 GiB"
+check "title update: a .sha256 asset that is not the package's is refused (SHA256SUMS, which has the right one, is not a way round it)" tfail_case good badsidecar "does not match its checksum"
+check "title update: SHA256SUMS (no .sha256 asset) with a wrong checksum for the package is refused" tfail_case good badsums "does not match its checksum"
+check "title update: SHA256SUMS (no .sha256 asset) without a line for the package is refused" tfail_case good sumsother "no SHA-256 checksum for the title package"
 make_live 02.000.000
 scenario v9.9.9 good none
 check "title update: no checksum at all is refused before anything is downloaded" bash -c "[[ \$(post title/update -X POST -o $work/nosum.json -w '%{http_code}') == 409 ]] && grep -q 'no checksum' $work/nosum.json"
 check "title update: nothing was downloaded without a checksum" nothing_left_over
 make_live 02.000.000
-scenario v9.9.9 good sidecar
-check "title update: a checksum file in the release is enough" bash -c "[[ \$(post title/update -X POST | jq_ 'd[\"ok\"]') == True ]]"
+scenario v9.9.9 good sums
+check "title update: with no .sha256 asset the package's line in SHA256SUMS is enough" bash -c "[[ \$(post title/update -X POST | jq_ 'd[\"ok\"]') == True ]]"
 check "title update: ... and the update is installed" wait_tphase done 30
 check "title update: ... and the old title is the previous version" bash -c "[[ \$(cat $brew/.PPSA83626.previous/marker.txt) == marker-02.000.000 ]]"
-rm -rf "$brew"; scenario v9.9.9 good release
+# GitLab's release data has no size, so the service asks the server for it (a HEAD request) and checks the free space
+# before it downloads anything.
+printf '%s 1000000\n' "$work/app" > "$work/free"
+check "title update: without room for the package it is refused, the size having been asked of the server" tfail_case good sidecar "not enough free space"
+rm -f "$work/free"
+# The console takes the release's files from gitlab.com only (DEBRID_TEST_GITLAB_ONLY makes the host build apply that rule,
+# which the console's build always does): files on the local mock, on another host or on a look-alike of gitlab.com are
+# refused before anything is fetched, and nothing is installed.
+kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
+start_app DEBRID_TEST_GITLAB_ONLY=1
+host_case() { # the address the release's files are said to be at
+    make_live 02.000.000
+    curl -s "http://127.0.0.1:$mport/control?gl_host=$1" > /dev/null
+    scenario v9.9.9 good sidecar
+    local code; code=$(post title/update -X POST -o /dev/null -w '%{http_code}')
+    [[ $code == 200 ]] || { echo "     POST answered $code"; return 1; }
+    wait_tphase failed 30 || { echo "     phase is $(tget phase)"; return 1; }
+    [[ $(tget error) == *"not allowed"* ]] || { echo "     error: $(tget error)"; return 1; }
+    live_is 02.000.000 && nothing_left_over && [[ ! -e $brew/.PPSA83626.previous ]]
+}
+check "title update: (gitlab.com only) files on a host that is not gitlab.com (here the mock, over http) are refused" host_case none
+check "title update: ... a look-alike (gitlab.com.example.org) is refused" host_case https://gitlab.com.example.org
+check "title update: ... a look-alike (evilgitlab.com) is refused" host_case https://evilgitlab.com
+check "title update: ... gitlab.com's name inside the path is refused" host_case https://example.org/gitlab.com
+check "title update: ... gitlab.com as the user name of another host is refused" host_case "https://gitlab.com@example.org"
+check "title update: ... gitlab.com over plain http is refused" host_case http://gitlab.com
+curl -s "http://127.0.0.1:$mport/control?gl_host=none" > /dev/null
+kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
+start_app
+rm -rf "$brew"; scenario v9.9.9 good sidecar
 r=$(get "title/update?cached=1")
 check "title update: no title installed yet is offered the package" bash -c "python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert d[\"installed\"]==\"\" and d[\"available\"]' '$r'"
 post title/update -X POST > /dev/null
@@ -639,7 +677,7 @@ check "title update: ... and the old title is the previous version" bash -c "[[ 
 # A package whose executables have no execute bit (the build's eboot.bin was made that way): they are installed 755 anyway,
 # and the other files keep the rule they had (755 only when the package gives an execute bit).
 make_live 02.000.000
-scenario v9.9.9 noexec release
+scenario v9.9.9 noexec sidecar
 post title/update -X POST > /dev/null
 check "title update: a package whose eboot.bin is 644 installs" wait_tphase done 30
 check "title update: ... eboot.bin, .prx, .sprx, .elf and .self are 755 whatever the package says" bash -c "[[ \$(file_mode $brew/PPSA83626/eboot.bin) == 755 && \$(file_mode $brew/PPSA83626/sce_module/libc.prx) == 755 && \$(file_mode $brew/PPSA83626/sce_module/Upper.SPRX) == 755 && \$(file_mode $brew/PPSA83626/assets/tool.elf) == 755 && \$(file_mode $brew/PPSA83626/assets/Tool.SELF) == 755 ]]"
@@ -648,7 +686,7 @@ check "title update: ... other files keep the current rule" bash -c "[[ \$(file_
 # A failed check after the swap puts the previous title back.
 make_live 02.000.000
 touch "$work/fail-verify"
-scenario v9.9.9 good release
+scenario v9.9.9 good sidecar
 post title/update -X POST > /dev/null
 check "title update: a forced failed check ends as failed" wait_tphase failed 30
 check "title update: ... says the previous version was restored" bash -c "[[ \$(tget error) == *'did not pass its check'*'previous version was restored'* ]]"
@@ -681,7 +719,7 @@ rm -f "$work/fail-move-live"
 
 # The swap waits while the title is open: requests with its header keep it open, and it starts a few seconds after they stop.
 make_live 02.000.000
-scenario v9.9.9 good release
+scenario v9.9.9 good sidecar
 title_pinger
 post title/update -X POST > /dev/null
 check "title update: it waits for the title to close" wait_tphase waiting_for_title_exit 30
@@ -698,7 +736,7 @@ check "title update: ... the new title is live" bash -c "grep -q 09.009.009 $bre
 
 # ShadowMountPlus lists the title from another folder (a USB drive): installing here would leave two copies, so it is refused.
 make_live 02.000.000
-scenario v9.9.9 good release
+scenario v9.9.9 good sidecar
 echo "{\"status\":0,\"path\":\"$work/usb0/homebrew/PPSA83626\"}" > "$work/smp.log.info"
 check "title update: a title that ShadowMountPlus lists from another folder is refused" bash -c "[[ \$(post title/update -X POST -o $work/other.json -w '%{http_code}') == 409 ]] && grep -q 'installed in another folder' $work/other.json"
 check "title update: ... and nothing was changed" bash -c "live_is 02.000.000 && nothing_left_over"
@@ -741,7 +779,7 @@ rm -f "$work/smp.log.info"
 # Not open when the update was asked for (the update was not started from the title): the new version is installed, nothing is started.
 sleep 6
 make_live 02.000.000
-scenario v9.9.9 good release
+scenario v9.9.9 good sidecar
 c_started=$(log_count 'the title would be started now')
 c_not=$(log_count 'the title was not open when the update was asked for')
 post title/update -X POST > /dev/null
@@ -752,7 +790,7 @@ check "title update: ... and the title is not started" test "$(log_count 'the ti
 kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
 start_app DEBRID_TITLE_RELAUNCH_MS=1000
 make_live 02.000.000
-scenario v9.9.9 good release
+scenario v9.9.9 good sidecar
 c_started=$(log_count 'the title would be started now')
 title_pinger
 post title/update -X POST > /dev/null
@@ -765,7 +803,7 @@ check "title update: ... a title that was closed long before the swap is not sta
 kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
 start_app DEBRID_TITLE_WAIT_MS=3000
 make_live 02.000.000
-scenario v9.9.9 good release
+scenario v9.9.9 good sidecar
 title_pinger
 post title/update -X POST > /dev/null
 check "title update: a title that stays open gives up the update" wait_tphase failed 30

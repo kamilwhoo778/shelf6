@@ -8,7 +8,7 @@
 //   .PPSA83626.previous      the title that was live before the last update (kept until the next update)
 // The steps, each with its way back:
 //   1 download     into <app dir>/title-update/: nothing of the title is touched; a failure removes the scratch files
-//   2 verify       SHA-256 against the release's digest (or its .sha256 file), then every entry name, link, size and
+//   2 verify       SHA-256 against the release's .sha256 asset (or its SHA256SUMS), then every entry name, link, size and
 //                  the title's own param.json are checked before one byte is unpacked
 //   3 stage        unpacked into .PPSA83626.staged with files this service creates itself (never a set-uid mode)
 //   4 wait         while title_running() (the title's requests carry its header; one still being answered counts),
@@ -278,31 +278,31 @@ static int sink_progress(void *arg, curl_off_t dltotal, curl_off_t dlnow, curl_o
     return 0;
 }
 
-// On the console only GitHub's own addresses are fetched from; the host tests use a local server.
+// The release's files are fetched from gitlab.com only: https, and that host or a subdomain of it.
+static int gitlab_only(const char *url) {
+    char host[256];
+    if (!url || strncmp(url, "https://", 8)) return 0;
+    net_host_of(url, host, sizeof host);
+    size_t n = strlen(host), d = strlen("gitlab.com");
+    if (n == d && !strcmp(host, "gitlab.com")) return 1;
+    return n > d && host[n - d - 1] == '.' && !strcmp(host + n - d, "gitlab.com");
+}
+
+// On the console only GitLab's own addresses are fetched from; the host tests use a local server, except with
+// DEBRID_TEST_GITLAB_ONLY set, which applies the console's rule so that the tests can see an address being refused.
 static int url_allowed(const char *url) {
 #ifdef __PROSPERO__
-    char host[256];
-    if (strncmp(url, "https://", 8)) return 0;
-    net_host_of(url, host, sizeof host);
-    size_t n = strlen(host);
-    static const char *const ok[] = {"github.com", "githubusercontent.com"};
-    for (unsigned i = 0; i < sizeof ok / sizeof *ok; i++) {
-        size_t d = strlen(ok[i]);
-        if (n == d && !strcmp(host, ok[i])) return 1;
-        if (n > d && host[n - d - 1] == '.' && !strcmp(host + n - d, ok[i])) return 1;
-    }
-    return 0;
+    return gitlab_only(url);
 #else
+    if (getenv("DEBRID_TEST_GITLAB_ONLY")) return gitlab_only(url);
     return url && *url;
 #endif
 }
 
-// GETs url (following redirects) into a file or an sbuf. 0 ok; otherwise err says why.
-static int fetch(const char *url, FILE *f, sbuf *sb, long long cap, int track, char *err, size_t elen) {
-    if (!url_allowed(url)) return say(err, elen, "the release points to an address that is not allowed");
+// A handle for GETting url, following redirects (a release asset's address answers with one, to the file's own).
+static CURL *open_get(const char *url) {
     CURL *c = curl_easy_init();
-    if (!c) return say(err, elen, "out of memory");
-    sink s = {f, sb, 0, cap, 0};
+    if (!c) return NULL;
     net_apply(c);
     curl_easy_setopt(c, CURLOPT_URL, url);
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
@@ -312,6 +312,15 @@ static int fetch(const char *url, FILE *f, sbuf *sb, long long cap, int track, c
 #endif
     curl_easy_setopt(c, CURLOPT_FAILONERROR, 1L);
     curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "identity");
+    return c;
+}
+
+// GETs url (following redirects) into a file or an sbuf. 0 ok; otherwise err says why.
+static int fetch(const char *url, FILE *f, sbuf *sb, long long cap, int track, char *err, size_t elen) {
+    if (!url_allowed(url)) return say(err, elen, "the release points to an address that is not allowed");
+    CURL *c = open_get(url);
+    if (!c) return say(err, elen, "out of memory");
+    sink s = {f, sb, 0, cap, 0};
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1024L);
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 60L);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, sink_write);
@@ -330,6 +339,20 @@ static int fetch(const char *url, FILE *f, sbuf *sb, long long cap, int track, c
         return say(err, elen, "%s", curl_easy_strerror(rc));
     }
     return 0;
+}
+
+// The size of the file at url as its server says it (a HEAD request that follows the redirects): 0 when it does not.
+// GitLab's release data has no sizes, and the download wants to know the size to check the free space before it starts.
+static long long remote_size(const char *url) {
+    if (!url_allowed(url)) return 0;
+    CURL *c = open_get(url);
+    if (!c) return 0;
+    curl_off_t len = -1;
+    curl_easy_setopt(c, CURLOPT_NOBODY, 1L);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT, 30L);
+    if (curl_easy_perform(c) == CURLE_OK) curl_easy_getinfo(c, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &len);
+    curl_easy_cleanup(c);
+    return len > 0 ? (long long)len : 0;
 }
 
 // ---------- reading the package ----------
@@ -633,7 +656,7 @@ void titleupdate_init(void) {
 // ---------- the job ----------
 
 typedef struct {
-    char zip_url[512], sha_url[512], digest[65], tag[64];
+    char zip_url[512], sha_url[512], sums_url[512], tag[64];
     long long size;
     int launch; // start the title once it is installed: it was open when the update was asked for (and still is at the swap)
 } job;
@@ -643,20 +666,24 @@ static int run_job(job *j, char *err, size_t elen) {
     snprintf(zip, sizeof zip, "%s/" TITLE_ZIP, g_work);
     snprintf(part, sizeof part, "%s.part", zip);
 
-    // the checksum the package must have: from the release, or from its .sha256 file
+    // the checksum the package must have: the release's .sha256 asset, or its line in the release's SHA256SUMS
     set_phase("downloading", 0, j->size);
-    if (j->digest[0]) snprintf(want, sizeof want, "%s", j->digest);
-    else if (j->sha_url[0]) {
+    if (!j->sha_url[0] && !j->sums_url[0]) return say(err, elen, "The release has no checksum for the title package, so it was not installed.");
+    {
         sbuf b;
         sb_init(&b);
         char e2[200] = "";
-        int rc = fetch(j->sha_url, NULL, &b, 4096, 0, e2, sizeof e2);
+        int rc = fetch(j->sha_url[0] ? j->sha_url : j->sums_url, NULL, &b, 8192, 0, e2, sizeof e2);
         if (rc) say(err, elen, "Could not get the title package's checksum (%s).", e2);
-        else if (!b.data || sha256_text(b.data, want)) rc = say(err, elen, "The title package's checksum file is not a SHA-256 checksum.");
+        else if (j->sha_url[0] && (!b.data || sha256_text(b.data, want))) rc = say(err, elen, "The title package's checksum file is not a SHA-256 checksum.");
+        else if (!j->sha_url[0] && (!b.data || sha256_for(b.data, TITLE_ZIP, want)))
+            rc = say(err, elen, "The release's SHA256SUMS has no SHA-256 checksum for the title package, so it was not installed.");
         sb_free(&b);
         if (rc) return -1;
-    } else return say(err, elen, "The release has no checksum for the title package, so it was not installed.");
+    }
 
+    if (j->size <= 0) j->size = remote_size(j->zip_url); // the release does not say: ask the server, for the space check
+    set_phase("downloading", 0, j->size);
     long long need = j->size > 0 ? j->size : 0;
     long long free_bytes = plat_free_space(plat_app_dir());
     if (free_bytes >= 0 && need && free_bytes < need + (64ll << 20)) return say(err, elen, "There is not enough free space to download the title package.");
@@ -827,12 +854,12 @@ void titleupdate_json(sbuf *out, int fresh) {
     int running = g_running;
     pthread_mutex_unlock(&g_lock);
     title_release rel;
-    update_title_release(&rel, running ? -1 : fresh); // never asks GitHub in the middle of an update
+    update_title_release(&rel, running ? -1 : fresh); // never asks GitLab in the middle of an update
     char inst[40], raw[64], latest[64];
     installed_version(inst, sizeof inst, raw, sizeof raw);
     display_version(rel.tag[0] == 'v' || rel.tag[0] == 'V' ? rel.tag + 1 : rel.tag, latest, sizeof latest);
     int newer = latest[0] && (!inst[0] || update_version_cmp(latest, inst) > 0);
-    int checksum = rel.has_digest || rel.sha_url[0];
+    int checksum = rel.sha_url[0] || rel.sums_url[0];
     int available = rel.has_zip && newer;
     pthread_mutex_lock(&g_lock);
     sb_puts(out, "{\"ok\":true,\"title_id\":\"" APP_TITLE_ID "\",\"installed\":");
@@ -866,7 +893,7 @@ int titleupdate_start(char *err, size_t elen) {
     update_title_release(&rel, 0);
     if (!rel.tag[0]) return say(err, elen, "%s", rel.error[0] ? rel.error : "No release information yet. Check for updates first.");
     if (!rel.has_zip) return say(err, elen, "This release has no title package.");
-    if (!rel.has_digest && !rel.sha_url[0]) return say(err, elen, "The release has no checksum for the title package, so it was not installed.");
+    if (!rel.sha_url[0] && !rel.sums_url[0]) return say(err, elen, "The release has no checksum for the title package, so it was not installed.");
     char inst[40], raw[64], latest[64];
     installed_version(inst, sizeof inst, raw, sizeof raw);
     display_version(rel.tag[0] == 'v' || rel.tag[0] == 'V' ? rel.tag + 1 : rel.tag, latest, sizeof latest);
@@ -882,7 +909,7 @@ int titleupdate_start(char *err, size_t elen) {
     j->launch = title_running(); // the title is open now (the request that asked for this came from it, as a rule)
     snprintf(j->zip_url, sizeof j->zip_url, "%s", rel.zip_url);
     snprintf(j->sha_url, sizeof j->sha_url, "%s", rel.sha_url);
-    snprintf(j->digest, sizeof j->digest, "%s", rel.has_digest ? rel.digest : "");
+    snprintf(j->sums_url, sizeof j->sums_url, "%s", rel.sums_url);
     snprintf(j->tag, sizeof j->tag, "%s", latest);
     j->size = rel.zip_size;
     pthread_mutex_lock(&g_lock);

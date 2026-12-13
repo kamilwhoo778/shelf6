@@ -7,7 +7,11 @@
 #define APP_VERSION "2.0.2"
 #define DM_PROTOCOL 1 // the version of the loopback API the title and this service agree on
 #define APP_TITLE_ID "PPSA83626"
-#define APP_REPO "Debrid-Manager/debrid-manager-ps5" // GitHub repository whose releases the update check reads
+#define APP_REPO "johninnld/debrid-manager-ps5" // the project on gitlab.com whose releases the update check reads
+#define APP_PROJECT_ID "90242554"              // the same project by its number, which the API addresses it with
+#define APP_GITLAB "https://gitlab.com"
+// The newest releases first. A few, not one, so that an upcoming release (dated in the future) can be skipped.
+#define APP_RELEASES_API APP_GITLAB "/api/v4/projects/" APP_PROJECT_ID "/releases?per_page=5"
 #define APP_PORT 8089
 #define APP_PORT_TRIES 10 // a busy port: the next one is taken, up to this many (the title looks in the same range)
 #define APP_LEGACY_PORT 8080 // versions before 1.1.1 listened here: a new server stops such an old one first
@@ -172,7 +176,8 @@ int update_install(char *version, size_t version_len, char *err, size_t errlen);
 // out gets {"ok":true,"current","latest","newer","url","name","published","checked"}; fresh skips the cache.
 void update_json(sbuf *out, int fresh);
 int update_version_cmp(const char *a, const char *b); // "v1.2.3" style versions: <0, 0, >0
-int sha256_text(const char *text, char hex[65]);      // "sha256:<hex>" or bare hex, to lower-case hex: 0 ok
+int sha256_text(const char *text, char hex[65]);      // a .sha256 file's first word ("sha256:<hex>" or bare hex), to lower-case hex: 0 ok
+int sha256_for(const char *sums, const char *name, char hex[65]); // the line "<hex>  <name>" of a SHA256SUMS file: 0 ok, -1 none
 // What the latest release offers as the title package (PPSA83626.zip), from the same answer as the update check.
 typedef struct {
     char tag[64];       // the release's tag ("" when nothing is known)
@@ -180,18 +185,17 @@ typedef struct {
     int checked;        // a check has been made
     int has_zip;        // the release has PPSA83626.zip
     char zip_url[512];
-    long long zip_size; // bytes, 0 = not said
-    int has_digest;     // GitHub gave a SHA-256 for the asset
-    char digest[65];
-    char sha_url[512];  // the PPSA83626.zip.sha256 asset, "" if none
+    long long zip_size; // bytes, 0 = not said (GitLab does not say; the download asks for it)
+    char sha_url[512];  // the PPSA83626.zip.sha256 asset, "" if none: where the package's SHA-256 comes from
+    char sums_url[512]; // the SHA256SUMS asset, "" if none: the package's SHA-256 when there is no .sha256 asset
 } title_release;
-// fresh 1 asks GitHub again, 0 uses the 6-hour cache, -1 never touches the network.
+// fresh 1 asks GitLab again, 0 uses the 6-hour cache, -1 never touches the network.
 void update_title_release(title_release *out, int fresh);
 
 // ---- title updates (titleupdate.c): the daemon installs a new PPSA83626 while the title is closed ----
 void titleupdate_init(void); // at start-up: removes leftovers, and puts the previous title back after an interrupted swap
 // out gets the installed and latest title versions, whether an update can be installed, and the running job's phase.
-// fresh 1 asks GitHub again, 0 uses the cache, -1 never touches the network.
+// fresh 1 asks GitLab again, 0 uses the cache, -1 never touches the network.
 void titleupdate_json(sbuf *out, int fresh);
 // Starts the update in the background: 0 started, -1 not possible (err says why, in plain words).
 int titleupdate_start(char *err, size_t errlen);
