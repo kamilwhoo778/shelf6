@@ -72,7 +72,7 @@ check "no web file is served any more" bash -c "for f in index.html app.js style
 check "three services, Premiumize instead of AllDebrid" bash -c "[[ \$(curl -s $base/api/status | python3 -I -c 'import json,sys; print(sorted(json.load(sys.stdin)[\"providers\"]))') == \"['premiumize', 'realdebrid', 'torbox']\" ]]"
 check "not logged in at start" bash -c "[[ \$(curl -s $base/api/status | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"providers\"][\"torbox\"][\"logged_in\"])') == False ]]"
 check "POST without app header refused" bash -c "[[ \$(curl -s -o /dev/null -w '%{http_code}' -d provider=torbox $base/api/signin) == 403 ]]"
-check "health: identity, protocol, pid and port" bash -c "curl -s $base/api/health | python3 -I -c 'import json,sys; d=json.load(sys.stdin); assert d[\"ok\"] is True and d[\"app\"]==\"Debrid Manager\" and d[\"version\"]==\"2.0.2\" and d[\"protocol\"]==1 and d[\"pid\"]==$app_pid and d[\"port\"]==$port and d[\"mode\"]==\"host\" and d[\"uptime_s\"]>=0'"
+check "health: identity, protocol, pid and port" bash -c "curl -s $base/api/health | python3 -I -c 'import json,sys; d=json.load(sys.stdin); assert d[\"ok\"] is True and d[\"app\"]==\"Debrid Manager\" and d[\"version\"]==\"2.0.3\" and d[\"protocol\"]==1 and d[\"pid\"]==$app_pid and d[\"port\"]==$port and d[\"mode\"]==\"host\" and d[\"uptime_s\"]>=0'"
 check "health: answers within 50 ms" bash -c "[[ \$(curl -s -o /dev/null -w '%{time_total}' $base/api/health | python3 -I -c 'import sys; print(float(sys.stdin.read()) < 0.05)') == True ]]"
 check "health: no title seen yet" bash -c "[[ \$(curl -s $base/api/health | jq_ 'd[\"title_seen_ms_ago\"]') == -1 ]]"
 curl -s -H 'X-Debrid-Manager-Title: 2.0.0' "$base/api/health" > /dev/null
