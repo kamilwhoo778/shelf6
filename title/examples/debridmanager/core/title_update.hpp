@@ -80,7 +80,7 @@ class TitleUpdater {
 public:
 	virtual ~TitleUpdater() = default;
 	virtual TitleUpdateState state() const = 0;
-	// Ask whether a newer title is out; fresh asks GitHub again (the "Check now" button), otherwise the service's cached
+	// Ask whether a newer title is out; fresh asks GitLab again (the "Check now" button), otherwise the service's cached
 	// answer. Does nothing while busy.
 	virtual void check(bool fresh = true) = 0;
 	// Update now. Does nothing when !state().can_install().

@@ -232,7 +232,7 @@ std::vector<std::string> getting_started_lines() {
 	    "2. Make sure an ELF loader is running on port 9021, such as elfldr, or etaHEN with its ELF loader turned on.",
 	    "",
 	    "> Or add Debrid Manager to Payload Manager and let it load the service at start. Its source is "
-	    "raw.githubusercontent.com/Debrid-Manager/debrid-manager-ps5/main/payloads.json",
+	    "gitlab.com/johninnld/debrid-manager-ps5/-/raw/main/payloads.json",
 	};
 }
 

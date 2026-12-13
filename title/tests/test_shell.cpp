@@ -206,7 +206,7 @@ TEST(getting_started_page_carries_the_approved_words) {
 	CHECK(note != std::string::npos);
 	if (note != std::string::npos) {
 		CHECK(lines[note].find("Or add Debrid Manager to Payload Manager and let it load the service at start. Its source is "
-		                       "raw.githubusercontent.com/Debrid-Manager/debrid-manager-ps5/main/payloads.json") != std::string::npos);
+		                       "gitlab.com/johninnld/debrid-manager-ps5/-/raw/main/payloads.json") != std::string::npos);
 		CHECK(note > 2);   // after the steps
 	}
 }

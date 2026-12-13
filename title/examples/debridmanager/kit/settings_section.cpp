@@ -482,7 +482,7 @@ void SettingsSection::build_rows(const Snapshot &snapshot) {
 		info("Port", snapshot.daemon.port > 0 ? std::to_string(snapshot.daemon.port) : "Unknown");
 		info("Running for", connected && h.uptime_s > 0 ? format_uptime(h.uptime_s) : "Not known");
 		const UpdateView &u = update_.view();
-		action(Id::SvcCheck, "Check for updates", u.text.empty() ? std::string("Asks GitHub for the newest release.") : u.text, u.phase == UpdatePhase::Checking ? "Checking..." : "Check now",
+		action(Id::SvcCheck, "Check for updates", u.text.empty() ? std::string("Asks GitLab for the newest release.") : u.text, u.phase == UpdatePhase::Checking ? "Checking..." : "Check now",
 		       connected && !update_.busy());
 		action(Id::SvcInstall, "Install service update",
 		       update_.can_install() ? "Version " + u.info.latest + " is ready. The service restarts when it is installed." : "Nothing to install. Check for updates first.",

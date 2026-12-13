@@ -147,8 +147,8 @@ TEST(up_to_date_blocked_and_failed_checks) {
 	CHECK(!blocked.updater.state().can_install());
 	CHECK(blocked.updater.state().text.find("no title package") != std::string::npos);
 
-	Rig nocheck;   // the release has the package but GitHub could not be asked
-	nocheck.info = "{\"ok\":true,\"installed\":\"2.0.0\",\"latest\":\"\",\"newer\":false,\"asset\":false,\"available\":false,\"check_error\":\"GitHub refused for now (rate limit), try later\",\"phase\":\"idle\"}";
+	Rig nocheck;   // the release has the package but GitLab could not be asked
+	nocheck.info = "{\"ok\":true,\"installed\":\"2.0.0\",\"latest\":\"\",\"newer\":false,\"asset\":false,\"available\":false,\"check_error\":\"GitLab refused for now (rate limit), try later\",\"phase\":\"idle\"}";
 	nocheck.updater.check(true);
 	nocheck.run(0.5);
 	CHECK(nocheck.updater.state().phase == TitleUpdatePhase::Failed);
@@ -231,7 +231,7 @@ TEST(update_now_walks_the_phases_and_ends_at_the_close_prompt) {
 	CHECK_EQ(r.paths.size(), asked);
 }
 
-TEST(progress_is_polled_once_a_second_without_asking_github_and_never_two_at_a_time) {
+TEST(progress_is_polled_once_a_second_without_asking_gitlab_and_never_two_at_a_time) {
 	Rig r;
 	r.updater.check(true);
 	r.run(0.5);
@@ -240,7 +240,7 @@ TEST(progress_is_polled_once_a_second_without_asking_github_and_never_two_at_a_t
 	r.updater.install();
 	r.run(10.5);
 	CHECK(r.count("GET title/update?cached=1") >= 9 && r.count("GET title/update?cached=1") <= 11);
-	CHECK_EQ(r.count("GET title/update?fresh=1"), 1);   // only the first check asked GitHub
+	CHECK_EQ(r.count("GET title/update?fresh=1"), 1);   // only the first check asked GitLab
 	// a service that is slow to answer is not asked again meanwhile
 	Rig slow;
 	slow.updater.check(true);

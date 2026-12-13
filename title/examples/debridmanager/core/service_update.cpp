@@ -46,7 +46,7 @@ void ServiceUpdate::check(bool fresh) {
 			if (fresh) // the quiet check on entering the page only updates the row
 				announcement_ = view_.text;
 		} else if (!view_.info.error.empty()) {
-			// GitHub could not be asked (no release yet, a rate limit, no network)
+			// GitLab could not be asked (no release yet, a rate limit, no network)
 			view_.phase = UpdatePhase::CheckFailed;
 			view_.text = "Could not check: " + view_.info.error;
 			if (fresh)

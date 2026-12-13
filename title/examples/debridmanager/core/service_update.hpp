@@ -47,7 +47,7 @@ public:
 	bool busy() const { return view_.phase == UpdatePhase::Checking || view_.phase == UpdatePhase::Installing; }
 	bool can_install() const { return view_.phase == UpdatePhase::Available; }
 
-	// GET update; fresh asks GitHub again (the Check for updates button), otherwise the service's cached answer
+	// GET update; fresh asks GitLab again (the Check for updates button), otherwise the service's cached answer
 	void check(bool fresh);
 	// POST update. Only when a newer release is known.
 	void install();

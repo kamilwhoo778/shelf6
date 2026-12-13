@@ -6,6 +6,6 @@
  "url": "",
  "name": "",
  "published": "",
- "error": "GitHub refused for now (rate limit), try later",
+ "error": "GitLab refused for now (rate limit), try later",
  "checked_ago_s": 42
 }

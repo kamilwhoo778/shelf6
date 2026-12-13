@@ -375,12 +375,12 @@ TEST(a_failed_install_and_a_failed_check_say_why) {
 	CHECK_EQ(r.update.view().text, "Update failed: the payload manager is not running");
 	CHECK(!r.update.busy());
 	UpdateRig e;
-	e.service->body("update?", "{\"ok\":true,\"current\":\"2.0.0\",\"latest\":\"\",\"newer\":false,\"error\":\"GitHub refused for now (rate limit), try later\"}");
+	e.service->body("update?", "{\"ok\":true,\"current\":\"2.0.0\",\"latest\":\"\",\"newer\":false,\"error\":\"GitLab refused for now (rate limit), try later\"}");
 	e.update.check(true);
 	e.run(0.2);
 	CHECK(e.update.view().phase == UpdatePhase::CheckFailed);
-	CHECK_EQ(e.update.view().text, "Could not check: GitHub refused for now (rate limit), try later");
-	CHECK_EQ(e.update.take_announcement(), "Update check: GitHub refused for now (rate limit), try later");
+	CHECK_EQ(e.update.view().text, "Could not check: GitLab refused for now (rate limit), try later");
+	CHECK_EQ(e.update.take_announcement(), "Update check: GitLab refused for now (rate limit), try later");
 	UpdateRig f;
 	f.service->fail("update", "boom", 500);
 	f.update.check(true);

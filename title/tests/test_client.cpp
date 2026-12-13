@@ -87,7 +87,7 @@ TEST(api_title_update) {
 	CHECK(!r.post);
 	CHECK_EQ(r.path, std::string("title/update"));
 	CHECK_EQ(api::title_update_info(true, false).path, std::string("title/update?fresh=1"));
-	r = api::title_update_info(true, true);   // a progress poll never asks GitHub, whatever else is set
+	r = api::title_update_info(true, true);   // a progress poll never asks GitLab, whatever else is set
 	CHECK_EQ(r.path, std::string("title/update?cached=1"));
 	CHECK(r.total_ms <= 5000);
 	r = api::title_update_start();

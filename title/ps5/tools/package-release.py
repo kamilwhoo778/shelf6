@@ -18,7 +18,7 @@ link staged licenses/components.json) and writes:
 
 It refuses a title whose parts were built from uncommitted source (the notices
 record "dirty"), and a folder holding anything a release must never carry (a test
-file, a screenshot, klog, .env). The release itself (tag, GitHub release, read-back)
+file, a screenshot, klog, .env). The release itself (tag, GitLab release, read-back)
 follows skills/ps5-release.
 
 Copyright (C) 2026 Mihawk

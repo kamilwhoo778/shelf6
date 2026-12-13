@@ -46,10 +46,19 @@ and every call it makes is in this table, with the tests, ShadowMountPlus's use 
 The phone and browser page is gone since 2.0: the service serves no page and no files (`GET /` and every other address
 outside `/api/` and the install streams is a 404), and it can only be reached by the app on the console.
 
-**Release layout.** A release publishes `PPSA83626.zip` (the title with the service inside it) and its
-`PPSA83626.zip.sha256`, and the standalone `debrid-manager.elf` with `payloads.json` for Payload Manager's catalog
-(source: `https://raw.githubusercontent.com/Debrid-Manager/debrid-manager-ps5/main/payloads.json`). Releases live at
-`github.com/Debrid-Manager/debrid-manager-ps5`.
+**Release layout.** Releases are published on GitLab, in the project
+[`johninnld/debrid-manager-ps5`](https://gitlab.com/johninnld/debrid-manager-ps5) (number `90242554`). A release
+carries its files as asset links: `PPSA83626.zip` (the title with the service inside it) and its
+`PPSA83626.zip.sha256`, and the standalone `debrid-manager.elf`, `SHA256SUMS` and `payloads.json` for Payload Manager's
+catalog. The update check reads `GET https://gitlab.com/api/v4/projects/90242554/releases?per_page=5`: a JSON array,
+newest first, whose first release that is not `upcoming_release` is the latest (`tag_name`, `name`, `released_at`,
+`assets.links[]`). Each link has a `name` and a `direct_asset_url`, an address on gitlab.com that answers with a
+redirect to the file (the download follows it). GitLab's release data has no size and no digest: the title package's
+checksum is the content of its `PPSA83626.zip.sha256` asset (`<64 hex>  PPSA83626.zip`), or, when a release has no such
+asset, the package's line in its `SHA256SUMS` asset; its size is asked of the server with a HEAD request before the
+download. A release's assets are never replaced or re-uploaded after it is published, so the published checksums stay
+valid. The service itself is installed by Payload Manager from its catalog (`payloads.json`, which carries the ELF's
+checksum), not by the app.
 On the console the live title is `/data/homebrew/PPSA83626`; during an update the service also makes
 `.PPSA83626.staged` and keeps `.PPSA83626.previous`.
 
@@ -220,18 +229,18 @@ start of the service: the title forgets what it knows about jobs when it changes
 ## Title updates
 
 The full-screen title (`PPSA83626`) cannot replace its own files while it runs, so the service installs a new one
-from the release asset `PPSA83626.zip` (`src/titleupdate.c`). Release data comes from the same GitHub call and
+from the release asset `PPSA83626.zip` (`src/titleupdate.c`). Release data comes from the same GitLab call and
 6-hour cache as the update check (`src/update.c`).
 
-`GET /api/title/update` (`?fresh=1` asks GitHub again, `?cached=1` never does; the title uses it to poll progress):
+`GET /api/title/update` (`?fresh=1` asks GitLab again, `?cached=1` never does; the title uses it to poll progress):
 
 ```
 {"ok":true,"title_id":"PPSA83626","installed":"2.0.0","installed_content_version":"02.000.000",
- "latest":"2.1.0","tag":"v2.1.0","newer":true,"asset":true,"checksum":true,"available":true,"size":30245629,
+ "latest":"2.1.0","tag":"v2.1.0","newer":true,"asset":true,"checksum":true,"available":true,"size":0,
  "check_error":"","running":false,"phase":"idle","done":0,"total":0,"error":"","warning":"","version":""}
 ```
 
-`installed` is "" when no title is installed. `available` means the release has the package and a checksum, and its
+`installed` is "" when no title is installed. `size` is 0 because GitLab does not say (the download asks the server). `available` means the release has the package and a checksum, and its
 version is newer than the installed one. `phase` is `idle`, `downloading`, `verifying`, `staging`,
 `waiting_for_title_exit`, `installing`, `rescanning`, `done` or `failed`; `done` and `total` are bytes (downloaded,
 or unpacked); `error` is a sentence in plain words once the phase is `failed`; `warning` is set with `done` when
@@ -239,8 +248,10 @@ ShadowMountPlus did not answer or the title could not be started (the title is t
 `POST /api/title/update` (needs `X-Debrid-Manager`) starts the job and answers with the same object, or 409 with
 `{"ok":false,"error":...}` when an update runs, the title is up to date, the release has no package or no checksum.
 
-The job: download to `<app dir>/title-update/`; check the SHA-256 against the asset's `digest` (or the
-`PPSA83626.zip.sha256` asset; with neither the update is refused before downloading); check every entry before unpacking
+The job: download to `<app dir>/title-update/`; check the SHA-256 against the release's `PPSA83626.zip.sha256` asset
+(or the package's line in its `SHA256SUMS`; with neither the update is refused before downloading, and a `.sha256` that
+does not match is refused, not checked against `SHA256SUMS` instead; on the console an address must be https on
+gitlab.com, or it is refused as not allowed, and a redirect is followed over https only); check every entry before unpacking
 (a name starts with `PPSA83626/`, no `..`, no absolute name, no backslash, no links or devices, 2 GiB package, 4 GiB
 unpacked, `eboot.bin` and `sce_sys/param.json` present, `titleId` `PPSA83626`, `contentVersion` equal to the release's
 tag); unpack to `/data/homebrew/.PPSA83626.staged` with files the service creates itself (mode 755 or 644, never
@@ -256,7 +267,8 @@ installing a second copy. Afterwards the service asks ShadowMountPlus to scan ag
 (`sceSystemServiceLaunchApp`, PS5 only), but only when the title was open when the update was asked for and was still
 seen within a minute of the swap (`DEBRID_TITLE_RELAUNCH_MS` on the host): a title that was closed to play something
 is not started over it, and the new version is simply installed. Host builds read `DEBRID_HOMEBREW_DIR` (never on the console), plus
-`DEBRID_SMP_PORT`, `DEBRID_TITLE_WAIT_MS` and `DEBRID_TEST_TITLE_FAIL_*` files that make a step fail, for the tests.
+`DEBRID_SMP_PORT`, `DEBRID_TITLE_WAIT_MS`, `DEBRID_TEST_GITLAB_ONLY` (applies the console's gitlab.com-only rule to the release's
+files) and `DEBRID_TEST_TITLE_FAIL_*` files that make a step fail, for the tests.
 
 ## Installing finished downloads (ShadowMountPlus)
 
@@ -555,7 +567,7 @@ At release time `payloads.json` is regenerated from the exact release ELF (`tool
 ## Tests and code map
 
 `tests/mock_torbox.py` imitates the TorBox, Real-Debrid and Premiumize APIs, the three device code sign-ins and
-GitHub's latest-release call, and serves test files with Range support, broken connections, throttling and errors.
+GitLab's release list (with its redirecting asset addresses and uploads), and serves test files with Range support, broken connections, throttling and errors.
 `tests/test_host.sh` runs the PC build against it: signing in to each service with a device code, Real-Debrid's
 token renewal, Premiumize's cloud, transfers and hoster links, rest mode (the service's socket reopened, a running
 download finishing, a download that waited to retry asking for a new link), a new copy replacing the running one,
@@ -601,7 +613,7 @@ APIs used:
   `/rest/1.0/user`, `/torrents`, `/torrents/info/{id}`, `/downloads`, `/unrestrict/link`.
 - Premiumize: `POST /token` (sign-in); `/api/account/info`, `/api/folder/list`, `/api/item/details`,
   `/api/transfer/list`, `/api/transfer/directdl`.
-- GitHub: the latest release of this repository (update check) and its assets `PPSA83626.zip` (+ `.sha256`).
+- GitLab: the latest releases of this project (update check, `api/v4/projects/90242554/releases`) and its assets `PPSA83626.zip`, `PPSA83626.zip.sha256` and `SHA256SUMS`, from gitlab.com only.
 - ShadowMountPlus: `POST /api/v1/scan` with `{"reset_attempts":true}` after a title update (best effort); for installing:
   `version`, `packages`, `packages/icon`, `packages/queue`, `sources/install`, `games/info`,
   `games/storage/status`, `games/storage/cancel`, `storage`, `files/mkdir` (see the section above).
