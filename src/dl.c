@@ -1892,8 +1892,10 @@ static int transfer(job *j, const char *url, char *err, size_t errlen) {
         if (!single) (void)save_state(x, total);
         if (j->stop || g_quit) result = T_STOPPED;
         else if (w_err) {
-            snprintf(err, errlen, "write failed: %s", strerror(w_err));
-            result = w_err == ENOSPC || w_err == EDQUOT ? T_NOSPACE : T_FATAL;
+            // EFBIG: the drive cannot hold a file this large (FAT32 stops at 4 GiB): like a full drive, another one is offered
+            if (w_err == EFBIG) snprintf(err, errlen, "this drive cannot hold a file this large (FAT32 holds files under 4 GB)");
+            else snprintf(err, errlen, "write failed: %s", strerror(w_err));
+            result = w_err == ENOSPC || w_err == EDQUOT || w_err == EFBIG ? T_NOSPACE : T_FATAL;
         } else if (x->relink_needed || x->http_error) {
             snprintf(err, errlen, "%s", x->err[0] ? x->err : "transfer failed");
             result = T_RELINK;
