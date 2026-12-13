@@ -341,7 +341,7 @@ An **install item** (`items[]`):
  "state":"ready","error":"","note":"","progress":{"done":0,"total":100000},"destination":"",
  "installed":false,"already_installed":false,"newer_installed":false,"installed_version":"",
  "base_missing":false,"base_path":"","warning":"","can_install":true,"via":"shadowmountplus",
- "cleanup":"off","deleted_after_install":false,"confirmed":false,"kept_reason":""}
+ "cleanup":"off","deleted_after_install":false,"confirmed":false,"deleting":false,"partial":false,"kept_reason":""}
 ```
 
 - `source_type` is `pkg`, `folder` or `image`; `kind` is `base`, `patch`, `dlc` or `unknown`; `classified_by` is
@@ -358,6 +358,9 @@ An **install item** (`items[]`):
 - `cleanup`: `off` (the setting is off), `pending`, `deleted`, `kept`. `deleted_after_install` is true when the
   item's own files were removed after a positive check; `kept_reason` says why they were kept, in plain words. 
   `confirmed` is true only when SMP shows exactly this title and version as installed.
+- `deleting` (its downloaded files are being deleted at the user's request: nothing can start from them) and `partial` (a
+  deletion took only some of them: it is `failed`, `can_install` is false); see *Deleting downloaded files the user
+  chose*, which also describes the `deletes` array that `GET /api/installs` carries after `current`.
 
 `POST /api/installs/add` with `path=` (and `destination=`, `confirm=1`, `base_first=1` when they apply) answers
 `{"ok":true,"state":"starting","path":"...","via":"shadowmountplus"}` and does the work on the worker (a PKG goes to
@@ -427,43 +430,113 @@ that is not `pic0` or `pic1` is `400`.
 
 One route removes downloaded files at the user's request, through the same safe remover as the automatic clean-up
 (`remove_download`: `lstat`, no links followed, one device, the path inside the job's output, the output inside the
-download folder, never the folder itself). There is no second remover and no new ShadowMountPlus call: the route never
-asks SMP to delete, uninstall or eject anything, and the game itself is never uninstalled. It is a loopback route with the
-usual `X-Debrid-Manager` header and a form body, and it deletes while the request waits (the title's request allows
-3 minutes).
+download folder, never the folder itself). There is no second remover. The route never asks SMP to delete, uninstall or
+eject anything (the endpoint allow-list has none of them), and the game itself is never uninstalled. It is a loopback
+route with the usual `X-Debrid-Manager` header and a form body. The rule is that **what is deleted is exactly what the
+user was told, and any doubt refuses**. So it is asked in two steps, and the deleting itself runs in the background.
 
 | Field | Scope |
 | --- | --- |
 | `path=<item path>` | one Install item: its `.pkg`, game folder or image (a now empty folder around it is tidied the same way) |
 | `job=<id>` | one finished download: its whole output, archives included, and the job leaves the list (so does every job whose output is inside it, such as another download into the same sub-folder; `removed_jobs` counts them). A job that is not a sub-folder removes its own file and its `.part` and `.part.state` |
 
-The answer is `{"ok":true,"freed":<bytes>,"removed_jobs":<n>}`. The bytes are measured before the delete (links are not
-followed and count as their own size). Each delete is logged with the path and the bytes (`installs: deleted ... at the
-user's request (N bytes)`). A refusal deletes nothing and answers `{"ok":false,"error":"<plain sentence>","code":"..."}`:
+Both together, or a `job` that is not a number above zero, is `400 bad_request`; neither is `400 no_path`.
+
+**Step 1, `preview=1`: what would a deletion take.** Nothing is deleted or marked. The answer is `200`:
+
+```json
+{"ok":true,"preview":true,"token":"9f3a51c0d2b7e481","kind":"job","name":"Lantern.Keeper.zip",
+ "bytes":90194313216,"files":20,"folders":1,"unpacked":true,"installed":false,
+ "paths":["/data/debrid-manager/downloads/Lantern"],"path_count":1,
+ "job_count":20,"jobs":[{"id":24,"name":"Lantern.Keeper.S01E01.zip"}],"item_count":1,
+ "items":[{"name":"Lantern.Keeper.pkg","installed":false}]}
+```
+
+`bytes` is measured on disk now (links are not followed and count as their own size), `files` and `folders` count what
+is below the paths, `jobs` lists the downloads that go with it (at most 24 are named, `job_count` is all of them),
+`unpacked` is true when the paths hold unpacked content (an unpacked archive, a game folder), and `installed` when one of
+the Install items in them is installed. `token` is a 64-bit FNV-1a hash of the question, the resolved paths, their measured bytes, files and folders and the
+downloads that go with them: the same question gives the same token, anything that changes the scope changes it. The title's
+question is made of these numbers ("Delete the downloaded files of Lantern Keeper: 20 files and the unpacked game,
+84.0 GB, shared by 20 downloads? The installed game stays on your console.").
+
+**Step 2, `token=<that token>`: delete exactly that.** The scope is built again and compared with the token: any
+difference is `409 changed` and nothing is touched. Otherwise the answer is `202`
+`{"ok":true,"deleting":true,"id":<n>,"name":"...","bytes":<n>}` at once, and the deletion runs on a delete thread, one at
+a time (up to 16 are remembered). The thread measures once more and compares the token again just before it removes
+anything. The result is in `GET /api/installs`:
+
+- `"deletes":[{"id","state","kind","name","path","jobs":[ids],"freed","removed_jobs","error","code"}]`, `state` being
+  `deleting` (waiting or running), `done` (`freed` bytes, `removed_jobs`) or `failed` (the refusal's `error` and `code`).
+  A finished one stays 10 minutes, so a title that polls every few seconds sees it once at least.
+- `"deleting":true` on every Install item inside the scope while it waits or runs. `POST /api/installs/add` refuses these
+  `409 deleting` ("The downloaded files are being deleted."), auto-install skips them, a second deletion of the same
+  files is `409 busy`, and `POST /api/jobs/resume|move|password` for a download in a running scope is
+  `409 "The downloaded files are being deleted."`.
+- `"partial":true` on an Install item a failed deletion only partly took: it is `failed` with the reason, `can_install`
+  is false, and `installs/add` refuses it `409 partial`; deleting the rest is still possible.
+
+Each deletion is logged with its path and bytes (`installs: deleted ... at the user's request (N bytes, M downloads)`),
+and a refusal or a partial deletion says so in the log.
+
+**What is refused.** A refusal answers `{"ok":false,"error":"<plain sentence>","code":"..."}`; the same sentence is the
+`error` of a failed entry of `deletes`. The preview refuses for the same reasons as the deletion, so the user is never
+asked a question the service would not carry out.
 
 | `code` | Status | Text or meaning |
 | --- | --- | --- |
+| `bad_request` | 400 | `path` and `job` together, or a `job` that is not a number. |
 | `no_path` | 400 | Choose what to delete. (neither `path` nor `job`) |
+| `no_token` | 400 | Ask what would be deleted first. (a deletion without `token`) |
+| `changed` | 409 | What would be deleted has changed since you were asked. Ask again. (the token is not the one of the scope now) |
 | `not_listed` | 404 | That is not on the list. / That download is not on the list. |
-| `busy` | 409 | This is being installed. Cancel it first. / This download is not finished. ... (downloading, queued, unpacking or moving, or a worker still holds it: "Cancel it first, or wait until it has finished.") / Another download into the same folder is still working. / Another install still needs these files. (an install queued or running for something inside, in SMP's queue or ours) / These files are already being deleted. / This download is being worked on again. |
+| `busy` | 409 | This is being installed. Cancel it first. / This download is not finished. ... (downloading, queued, unpacking or moving, or a worker still holds it: "Cancel it first, or wait until it has finished.") / Another download into the same folder is still working. / Another install still needs these files. / These files are already being deleted. / This download is being worked on again. / ShadowMountPlus is working on these files. / Too many deletions are waiting. |
 | `removed` | 409 | The files were already deleted after the install. |
-| `in_place` | 409 | **The console runs this game from these files, so they stay.** (a ShadowMountPlus `manual/add` source whose `games/info` path is inside the files) |
-| `unchecked` | 409 | ShadowMountPlus did not answer, so it could not be checked whether the console runs this game from these files. Nothing was deleted. (also: its queue could not be read, or too many games in the download to check them all) |
+| `in_place` | 409 | **The console runs this game from these files, so they stay.** / ShadowMountPlus scans this folder for games, so it runs a game from these files. They stay. |
+| `unchecked` | 409 | **Debrid Manager can't check that the console doesn't run a game from these files, so they stay.** plus the reason: Try again once ShadowMountPlus is running. / This ShadowMountPlus does not report its games. Update ShadowMountPlus and try again. / ShadowMountPlus did not give its list of games. Try again in a moment. / Its list of games could not be read. / Its settings could not be read. Other `unchecked` reasons: the files could not all be looked at, too many games or downloads to list, or SMP's queue could not be read. |
 | `not_a_download` | 403 | That is not part of a finished download. (the path is not inside a job's output any more, a link, another device, the download folder itself) |
-| `kept` | 409 | the remover refused or could not delete it (its own sentence, for example a file that could not be removed); a job's delete that removed only part says so in the log |
+| `kept` | 409 | the remover refused or could not delete it (its own sentence); the log says when only part went |
 | `missing` | 404 | The files are no longer there. |
 
 A path that is not on the Install list at all (outside the download folder, relative, with `..`) is `not_listed`: the
-route never deletes by a path the service did not list itself. While the files go, an install asked for from them is
-refused `409 deleting` ("The downloaded files are being deleted.") by `POST /api/installs/add`, and auto-install skips
-them.
+route never deletes by a path the service did not list itself.
 
-Before anything is deleted the service reads SMP's queue and, for each title found in the files (the item's `title_id`,
-or the `param.json` of the folder and of its direct sub-folders), asks `games/info` whether the game's path lies inside
-what would go. A `404` from `games/info` means the console does not know the title; no answer at all refuses
-(`unchecked`), because the check cannot be made. When SMP is not available there is nothing to check. The files of an
-item are marked as being deleted for the length of the delete, so no install can start from them meanwhile. The files
-of a job are never claimed past their output: what was unpacked straight into the download folder (a job without a
+**Work around the files.** The scope is refused while anything else touches it: an install of an item inside it (ours or
+in SMP's queue and current storage job), another deletion, and any download, unpack or move whose output is **inside or
+around** the paths (a job into a sub-folder of the output, or into the folder that holds it). The titles inside are
+collected from the folders above the paths and from the whole tree below them, not only from the direct sub-folders. The
+files of an item are marked as being deleted for the length of the deletion, so no install starts from them meanwhile.
+
+**The in-place proof (no game runs from these files).** ShadowMountPlus can run a game straight from the downloaded
+folder or image, and its own records say so. A file or folder is deleted only when the service can show that no game
+the console registered runs from it, or from anything inside it:
+
+1. The walk below the paths (up to 40 levels, 2 million entries, one device, no links followed) looks for what a game can
+   run from: a folder with `sce_sys/param.json` or `param.sfo`, an image (`.ffpkg`, `.exfat`, `.ffpfs`, `.ffpfsc`,
+   `pfs_image.dat`). The folders above the paths up to the download folder are looked at the same way. A walk that cannot
+   finish (another device, unreadable, too deep, too many entries) refuses `unchecked`.
+2. When nothing a game can run from is in the files (a package, an archive, loose files), nothing more is needed, SMP
+   or not.
+3. Otherwise SMP has to answer, and report its games: it must be running and list `list_games`, `list_images` and
+   `list_manual_sources` among its capabilities (an older one that answers `404 unknown API route`, or one that does not,
+   is `unchecked`: update it). Its complete lists `games` (`path`, `runtime_path`, `backport_path`), `images` and
+   `manual/list` are read (read-only endpoints `games`, `images`, `manual/list`, each answering `{}` or
+   `{"include_size":false}`), and none of their paths may be the files, inside them, or around them, as spelled and as
+   resolved on disk; an image or a game without a title id counts just the same. A failing list (any other status,
+   malformed, truncated) is `unchecked`.
+4. SMP's own files on disk are read too, read-only: `/data/shadowmount/manual.lst` (one absolute path a line; other lines are ignored)
+   must not name them either, and `/data/shadowmount/config.ini` gives the folders SMP scans (`[scan]` `path=`, which
+   replace the built-in `/data/homebrew`, `/data/etaHEN/games`, `/mnt/usb0-7` and `/mnt/ext0-1` with their `homebrew` and
+   `etaHEN/games`, and `depth=`, 1 or 2): a game folder or image that lies within the reach of a scan folder will be run
+   by SMP, so it stays (`in_place`). A settings file that cannot be understood is `unchecked`.
+
+The decision to delete a package or an archive without SMP is deliberate: nothing a game runs from is in them. The
+console's own records (`app.db`) carry no path and are not used.
+
+**Host test hook.** `DEBRID_TEST_DELETE_HOLD=<file>` (the host build only) makes a queued deletion wait while that file
+exists, so a test can see the `deleting` state and the refusals meanwhile.
+
+The files of a job are never claimed past their output: what was unpacked straight into the download folder (a job without a
 sub-folder) is not the job's output, so the job route removes only the downloaded file and its `.part` and
 `.part.state`, and each unpacked item is deleted through its own `path`.
 
