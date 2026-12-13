@@ -233,6 +233,13 @@ Request installs_cancel(const std::string &path) {
 
 Request installs_dismiss(const std::string &path) { return post_request("installs/dismiss", {{"path", path}}, kLongTotalMs); }
 
+// The service deletes while the request waits (a big game on a slow drive takes a while), so it gets longer than a list does
+namespace {
+constexpr int kDeleteTotalMs = 180000;
+}
+Request installs_delete(const std::string &path) { return post_request("installs/delete", {{"path", path}}, kDeleteTotalMs); }
+Request installs_delete_job(int job_id) { return post_request("installs/delete", {{"job", number(job_id)}}, kDeleteTotalMs); }
+
 Request installs_icon(const std::string &path) {
 	Request r = get_request("installs/icon?path=" + encode_component(path), kLongTotalMs);
 	r.binary = true;

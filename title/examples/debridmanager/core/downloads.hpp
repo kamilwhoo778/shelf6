@@ -108,6 +108,7 @@ enum class ActionKind {
 	Remove,    // Remove from list: saved files stay
 	Stop,      // a running Stream Install: asks first
 	Install,   // a finished download with something the console can install: opens the Install section on it (nothing is sent)
+	DeleteFiles, // Delete downloaded files: asks first (with the size, and whether the game stays); the service deletes through its safe remover
 };
 
 struct Action {
@@ -125,6 +126,9 @@ struct Action {
 // `installable`: the service lists something in this finished job that can be installed now (the Install section's
 // InstallsMonitor::job_installable); the Install action then comes first and is the one ✕ does.
 std::vector<Action> actions_for(const Item &item, bool folder_picker, bool installable = false);
+// A job whose files can be deleted: finished, failed or paused, and not being worked on (a Stream Install has no files of its own).
+// The service has the last word (it also refuses while another download into the same folder is running).
+bool can_delete_files(const Item &item);
 // The action ✕ does on the card: Install, else Enter password, else Choose another drive (a job stopped for space), else
 // Resume/Retry, else Pause, else Remove, else Stop; none when empty
 const Action *primary_action(const std::vector<Action> &actions);

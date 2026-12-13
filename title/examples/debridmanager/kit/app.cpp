@@ -316,6 +316,8 @@ void App::close_menu(hui::ui::Feedback &fb) {
 void App::update_menu(const InputFrame &input, hui::ui::Feedback &fb) {
 	const std::vector<MenuItem> items = menu_items();
 	const int n = static_cast<int>(items.size());
+	// the section's own entries can change while the menu is open (the Install list shrinks when an item leaves it): stay on a row
+	menu_.index = std::clamp(menu_.index, 0, n - 1);
 	if (input.is_pressed(hui::Action::back) || input.is_pressed(hui::Action::menu)) {
 		close_menu(fb);
 		return;

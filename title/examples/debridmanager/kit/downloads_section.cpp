@@ -320,6 +320,7 @@ private:
 	void run(const dl::Action &action, const dl::Item &item, hui::ui::Feedback &fb);
 	bool clear_finished(hui::ui::Feedback &fb);
 	void send(Request request);
+	void send_delete(const dl::Item &item);
 	void open_menu(const dl::Item &item, hui::ui::Feedback &fb);
 	void open_password(const dl::Item &item);
 	// debrid-manager: Task 8. The picker starts at the default folder, as the web page's moveJob does; the folder it chooses is where
@@ -476,6 +477,21 @@ void DownloadsSection::send(Request request) {
 	});
 }
 
+// Delete downloaded files, once it was confirmed: the answer says how much was freed (the job has left the list), a refusal is the
+// service's own sentence
+void DownloadsSection::send_delete(const dl::Item &item) {
+	ToastQueue &toasts = context_.toasts;
+	DataSource &source = context_.source;
+	context_.results.submit(dl::request_for(item, dl::ActionKind::DeleteFiles), [&toasts, &source](const ActionResult &r) {
+		if (r.reply.ok) {
+			toasts.push(inst::freed_text(r.reply.json.integer("freed")), ToastKind::Success, 5.0f);
+			source.refresh();   // the list and the free space are read again at once
+		} else {
+			toasts.push(inst::failure_text(r.reply), ToastKind::Error, 7.0f);
+		}
+	});
+}
+
 void DownloadsSection::open_menu(const dl::Item &item, hui::ui::Feedback &fb) {
 	menu_actions_ = dl::actions_for(item, kFolderPicker, installable(item));
 	if (menu_actions_.empty())
@@ -527,6 +543,22 @@ void DownloadsSection::run(const dl::Action &action, const dl::Item &item, hui::
 		confirm_focus_ = 1;
 		fb.play(Cue::modal_open);
 		return;
+	case dl::ActionKind::DeleteFiles: {
+		// the service deletes the job's files through its safe remover: asks first, with the size and what stays
+		const std::vector<const inst::Item *> listed = context_.installs.items_of_job(item.id);
+		dl::Action ask = action;
+		ask.confirm = true;
+		ask.heading = "Delete downloaded files?";
+		ask.body = inst::delete_question(item.name, std::max(item.total, item.done), inst::game_state_of(listed));
+		ask.yes = "Delete";
+		ask.no = "Keep";
+		confirm_open_ = true;
+		confirm_key_ = item.key;
+		confirm_action_ = ask;
+		confirm_focus_ = 1;
+		fb.play(Cue::modal_open);
+		return;
+	}
 	case dl::ActionKind::Remove:
 		if (kConfirmRemove) {
 			dl::Action ask = action;
@@ -1008,7 +1040,10 @@ void DownloadsSection::input_confirm(const SectionFrame &f) {
 			if (confirm_key_.empty()) {
 				send(dl::clear_request());
 			} else if (const dl::Item *it = find(confirm_key_)) {
-				send(dl::request_for(*it, confirm_action_.kind));
+				if (confirm_action_.kind == dl::ActionKind::DeleteFiles)
+					send_delete(*it);
+				else
+					send(dl::request_for(*it, confirm_action_.kind));
 			}
 			f.feedback.play(Cue::select);
 		} else {
@@ -1412,7 +1447,7 @@ void DownloadsSection::draw_confirm(const SectionDraw &d) const {
 	const float a = util::shown(confirm_amount_);
 	DrawList &list = d.overlay;
 	list.rounded_rect({0.0f, 0.0f, kScreenW, kScreenH}, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.62f * backing_alpha(a)});
-	const dl::Item *item = find(confirm_key_);
+	const dl::Item *item = confirm_action_.kind == dl::ActionKind::DeleteFiles ? nullptr : find(confirm_key_);   // the question of a delete names it itself
 	const float w = 900.0f, inner = w - 80.0f;
 	const std::vector<std::string> name_lines = item ? wrap_name(context_.fonts.semibold, item->name, 28.0f, inner, 2) : std::vector<std::string>();
 	const std::vector<std::string> body_lines = context_.fonts.regular.font->wrap(confirm_action_.body, 26.0f, inner);

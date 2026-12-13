@@ -6,6 +6,7 @@
 #include "image_cache.hpp"
 #include "installs.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -701,6 +702,242 @@ TEST(a_refused_dismissal_comes_back_as_the_services_sentence) {
 	CHECK(!rig.toasts.empty());
 }
 
+// ---------- cleaning up: remove from the list, delete the downloaded files ----------
+
+namespace {
+const char *kEmberPkg = "/data/debrid-manager/downloads/Ember.Frontier/Ember.Frontier.pkg";
+const char *kDeleteBody = "{\"ok\":true,\"freed\":13207024435,\"removed_jobs\":0}";
+
+std::vector<std::string> tidy_labels(const Item &item, bool enabled_only = true) {
+	std::vector<std::string> out;
+	for (const Tidy &t : tidy_for(item))
+		if (t.enabled || !enabled_only)
+			out.push_back(t.label);
+	return out;
+}
+} // namespace
+
+TEST(what_can_be_cleaned_up_depends_on_the_state_of_the_item) {
+	using V = std::vector<std::string>;
+	const V both{"Remove from list", "Delete downloaded files"};
+	const Installs in = ready();
+	// ready, failed, installed from here, installed before: the item rests, both are offered
+	CHECK(tidy_labels(*find(in, "Lantern.Keeper.pkg")) == both);
+	CHECK(tidy_labels(*find(in, "Hollow.Crown.pkg")) == both);        // failed
+	CHECK(tidy_labels(*find(in, "Neon.District")) == both);           // installed, files kept
+	CHECK(tidy_labels(*find(in, "Ember.Frontier.pkg")) == both);      // the console had it before
+	// the files were removed after the install: only the list entry is left to remove
+	const Item &gone = *find(in, "Nightfall.Loop.pkg");
+	CHECK(gone.removed());
+	CHECK(tidy_labels(gone) == (V{"Remove from list"}));
+	for (const Tidy &t : tidy_for(gone))
+		if (t.kind == TidyKind::DeleteFiles)
+			CHECK_EQ(t.reason, std::string("The downloaded files are already gone."));
+	// installing, starting or waiting in the queue: neither, and the reason is the service's own sentence
+	const Installs run = parse_installs(parse(fixture("installs-progress.json")));
+	for (const char *name : {"Lantern.Keeper.pkg", "Lantern.Keeper.Update.pkg", "Copper.Skyline.2.pkg"}) {
+		const Item &busy = *find(run, name);
+		CHECK(busy.busy());
+		CHECK(tidy_labels(busy).empty());
+		for (const Tidy &t : tidy_for(busy)) {
+			CHECK(!t.enabled);
+			CHECK_EQ(t.reason, std::string("This is being installed. Cancel it first."));
+		}
+		CHECK_EQ(tidy_labels(busy, false).size(), (size_t)2);   // the menus keep their shape: both are always listed
+	}
+}
+
+TEST(the_question_names_the_size_and_whether_the_game_stays) {
+	CHECK_EQ(delete_question("Lantern Keeper", 13207024435, GameState::Installed),
+	         std::string("Delete the downloaded files of Lantern Keeper (12.3 GB)? The installed game stays on your console."));
+	CHECK_EQ(delete_question("Lantern Keeper", 13207024435, GameState::NotInstalled),
+	         std::string("Delete the downloaded files of Lantern Keeper (12.3 GB)? It is not installed, so you would need to download it again."));
+	CHECK_EQ(delete_question("Lantern.Keeper.zip", 0, GameState::Unknown),
+	         std::string("Delete the downloaded files of Lantern.Keeper.zip? You would need to download it again."));
+	CHECK_EQ(freed_text(13207024435), std::string("Freed 12.3 GB"));
+	// what the console says of a download that lists several things: installed when any of them is
+	const Installs in = ready();
+	CHECK(game_state_of({}) == GameState::Unknown);
+	CHECK(game_state_of({find(in, "Lantern.Keeper.pkg")}) == GameState::NotInstalled);
+	CHECK(game_state_of({find(in, "Lantern.Keeper.pkg"), find(in, "Neon.District")}) == GameState::Installed);
+	CHECK(game_state_of({find(in, "Ember.Frontier.pkg")}) == GameState::Installed);
+}
+
+TEST(deleting_the_files_of_an_installed_item_asks_first_and_says_the_game_stays) {
+	Rig rig;
+	rig.service->body("installs/delete", kDeleteBody);
+	const Installs in = ready();
+	const Item &it = *find(in, "Ember.Frontier.pkg");   // the console has it
+	CHECK(rig.flow->ask_delete_files(it));
+	const Prompt &p = rig.flow->prompt();
+	CHECK(p.open);
+	CHECK_EQ(p.heading, std::string("Delete downloaded files?"));
+	CHECK_EQ(p.body, std::string("Delete the downloaded files of Ember Frontier (52.4 GB)? The installed game stays on your console."));
+	CHECK_EQ(p.yes, std::string("Delete"));
+	CHECK_EQ(p.no, std::string("Keep"));
+	CHECK(p.danger);       // the screen draws Delete as the destructive choice
+	CHECK(p.no_first);     // and the focus starts on Keep
+	CHECK(p.about_all);    // the body names the item: the screen does not name it twice
+	CHECK_EQ(rig.count("installs/delete"), 0u);   // asking sends nothing
+	// Keep: nothing is sent, nothing changes
+	rig.flow->answer(false);
+	rig.settle();
+	CHECK(!rig.flow->prompt().open);
+	CHECK_EQ(rig.count("installs/delete"), 0u);
+	CHECK(!rig.flow->take_accepted());
+	CHECK(rig.toasts.empty());
+	// Delete: one request that names the item, the list is read again, a toast says how much was freed
+	CHECK(rig.flow->ask_delete_files(it));
+	rig.flow->answer(true);
+	rig.settle();
+	CHECK_EQ(rig.count("installs/delete"), 1u);
+	CHECK_EQ(rig.form_of("installs/delete"), std::string("path=%2Fdata%2Fdebrid-manager%2Fdownloads%2FEmber.Frontier%2FEmber.Frontier.pkg"));
+	CHECK(rig.flow->take_accepted());
+	CHECK_EQ(rig.toasts.items().size(), (size_t)1);
+	CHECK_EQ(rig.toasts.items()[0].text, std::string("Freed 12.3 GB"));
+	CHECK(rig.toasts.items()[0].kind == ToastKind::Success);
+	// nothing but that one request was sent: it never uninstalls, never asks for anything else
+	for (const Request &r : rig.source->submitted)
+		CHECK(r.path == "installs/delete");
+}
+
+TEST(deleting_the_files_of_an_item_that_is_not_installed_says_it_would_have_to_be_downloaded_again) {
+	Rig rig;
+	const Installs in = ready();
+	CHECK(rig.flow->ask_delete_files(*find(in, "Lantern.Keeper.pkg")));
+	CHECK_EQ(rig.flow->prompt().body,
+	         std::string("Delete the downloaded files of Lantern Keeper (18.6 GB)? It is not installed, so you would need to download it again."));
+	CHECK(rig.flow->prompt().danger && rig.flow->prompt().no_first);
+	// a failed one is not installed either; a game folder is asked about by its title too
+	CHECK(rig.flow->ask_delete_files(*find(in, "Hollow.Crown.pkg")));
+	CHECK(rig.flow->prompt().body.find("It is not installed, so you would need to download it again.") != std::string::npos);
+	CHECK(rig.flow->ask_delete_files(*find(in, "Tidal.Vault")));
+	CHECK(rig.flow->prompt().body.compare(0, 51, "Delete the downloaded files of Tidal Vault (36.5 GB") == 0);
+	rig.flow->answer(false);
+	CHECK_EQ(rig.count("installs/delete"), 0u);
+}
+
+TEST(a_refused_delete_comes_back_as_the_services_reason_and_the_item_stays) {
+	Rig rig;
+	rig.service->body("installs/delete",
+	                  "{\"ok\":false,\"error\":\"The console runs this game from these files, so they stay.\",\"code\":\"in_place\"}", 409);
+	const Installs in = ready();
+	CHECK(rig.flow->ask_delete_files(*find(in, "Lantern.Keeper.pkg")));
+	rig.flow->answer(true);
+	rig.settle();
+	CHECK_EQ(rig.count("installs/delete"), 1u);
+	CHECK(!rig.flow->take_accepted());   // the list is not read as if something had gone
+	CHECK_EQ(rig.toasts.items().size(), (size_t)1);
+	CHECK_EQ(rig.toasts.items()[0].text, std::string("The console runs this game from these files, so they stay."));
+	CHECK(rig.toasts.items()[0].kind == ToastKind::Error);
+	// the service not answering at all is said in plain words too
+	Rig down;
+	down.source->respond([](const Request &) {
+		Reply nothing;
+		nothing.unreachable = true;
+		return std::optional<FixedSource::Answer>(FixedSource::Answer{nothing, 0.0});
+	});
+	CHECK(down.flow->ask_delete_files(*find(in, "Lantern.Keeper.pkg")));
+	down.flow->answer(true);
+	down.settle();
+	CHECK(!down.flow->take_accepted());
+	CHECK_EQ(down.toasts.items().size(), (size_t)1);
+	CHECK_EQ(down.toasts.items()[0].text, std::string("The Debrid Manager service did not answer."));
+}
+
+TEST(an_item_being_installed_or_already_cleaned_up_is_not_asked_about_deleting) {
+	Rig rig;
+	const Installs run = parse_installs(parse(fixture("installs-progress.json")));
+	// installing: no question, the reason is a toast, nothing is sent
+	CHECK(!rig.flow->ask_delete_files(*find(run, "Lantern.Keeper.pkg")));
+	CHECK(!rig.flow->prompt().open);
+	CHECK_EQ(rig.toasts.items().size(), (size_t)1);
+	CHECK_EQ(rig.toasts.items()[0].text, std::string("This is being installed. Cancel it first."));
+	// the same for taking it off the list
+	CHECK(!rig.flow->ask_dismiss(*find(run, "Lantern.Keeper.Update.pkg")));
+	CHECK(!rig.flow->prompt().open);
+	// its files were removed after the install: nothing to delete, said plainly
+	const Installs in = ready();
+	CHECK(!rig.flow->ask_delete_files(*find(in, "Nightfall.Loop.pkg")));
+	CHECK(!rig.flow->prompt().open);
+	CHECK_EQ(rig.toasts.items().back().text, std::string("The downloaded files are already gone."));
+	CHECK(rig.source->submitted.empty());
+	// the ordinary removal is still asked for an item that rests
+	CHECK(rig.flow->ask_dismiss(*find(in, "Nightfall.Loop.pkg")));
+	CHECK(rig.flow->prompt().open);
+}
+
+TEST(clear_installed_takes_every_installed_item_off_the_list_and_deletes_nothing) {
+	Rig rig;
+	const Installs in = ready();
+	// the header's "installed": installed from here, installed before, and cleaned up after the install; a failure and the ready ones stay
+	const std::vector<std::string> paths = clearable_installed(in.items);
+	CHECK_EQ(paths.size(), (size_t)3);
+	CHECK(std::find(paths.begin(), paths.end(), std::string(kEmberPkg)) != paths.end());
+	CHECK(std::find(paths.begin(), paths.end(), std::string("/data/debrid-manager/downloads/Neon.District.PS5/Neon.District")) != paths.end());
+	CHECK(std::find(paths.begin(), paths.end(), std::string("/data/debrid-manager/downloads/Lantern.Keeper/Lantern.Keeper.pkg")) == paths.end());
+	CHECK_EQ(static_cast<int>(paths.size()), counts_of(in.items).installed);
+	// a question first, about the list, with the safe answer under the focus
+	CHECK(rig.flow->ask_clear_installed(paths));
+	const Prompt &p = rig.flow->prompt();
+	CHECK(p.open && p.no_first && p.about_all && !p.danger);
+	CHECK_EQ(p.heading, std::string("Clear installed from the list?"));
+	CHECK_EQ(p.body, std::string("3 installed items leave this list. Nothing is deleted: the downloaded files stay on the console."));
+	CHECK_EQ(p.yes, std::string("Clear"));
+	CHECK_EQ(p.no, std::string("Keep them"));
+	rig.flow->answer(false);
+	rig.settle();
+	CHECK(rig.source->submitted.empty());
+	// yes: one dismissal for each (the service's list-only route), never a delete
+	CHECK(rig.flow->ask_clear_installed(paths));
+	rig.flow->answer(true);
+	rig.settle();
+	CHECK_EQ(rig.count("installs/dismiss"), 3u);
+	CHECK_EQ(rig.count("installs/delete"), 0u);
+	CHECK_EQ(rig.source->submitted.size(), (size_t)3);
+	CHECK(rig.flow->take_accepted());
+	CHECK_EQ(rig.toasts.items().size(), (size_t)1);
+	CHECK_EQ(rig.toasts.items()[0].text, std::string("3 installed items left the list. The files are still on the console."));
+	// one installed item is said in the singular
+	Rig one;
+	CHECK(one.flow->ask_clear_installed({kEmberPkg}));
+	CHECK_EQ(one.flow->prompt().body, std::string("One installed item leaves this list. Nothing is deleted: the downloaded files stay on the console."));
+	one.flow->answer(true);
+	one.settle();
+	CHECK_EQ(one.toasts.items()[0].text, std::string("One installed item left the list. The files are still on the console."));
+}
+
+TEST(clear_installed_with_nothing_installed_says_so_and_asks_nothing) {
+	Rig rig;
+	const Installs run = parse_installs(parse(fixture("installs-progress.json")));
+	std::vector<Item> resting;
+	for (const Item &it : run.items)
+		if (!installed_on_console(it))
+			resting.push_back(it);
+	CHECK(clearable_installed(resting).empty());
+	CHECK(!rig.flow->ask_clear_installed(clearable_installed(resting)));
+	CHECK(!rig.flow->prompt().open);
+	CHECK_EQ(rig.toasts.items().size(), (size_t)1);
+	CHECK_EQ(rig.toasts.items()[0].text, std::string("Nothing on the list is installed."));
+	CHECK(rig.source->submitted.empty());
+	// an installed item that is being installed again is being worked on: it is not cleared
+	Item again = *find(ready(), "Neon.District");
+	again.state = State::Installing;
+	CHECK(clearable_installed({again}).empty());
+}
+
+TEST(a_refusal_while_clearing_is_a_toast_and_the_others_still_leave_the_list) {
+	Rig rig;
+	rig.service->body("installs/dismiss", "{\"ok\":false,\"error\":\"This is being installed. Cancel it first.\"}", 409);
+	CHECK(rig.flow->ask_clear_installed({kEmberPkg, "/data/debrid-manager/downloads/Lantern.Keeper/Lantern.Keeper.pkg"}));
+	rig.flow->answer(true);
+	rig.settle();
+	CHECK_EQ(rig.count("installs/dismiss"), 2u);
+	CHECK(!rig.flow->take_accepted());   // nothing left the list
+	CHECK_EQ(rig.toasts.items().size(), (size_t)1);
+	CHECK_EQ(rig.toasts.items()[0].text, std::string("This is being installed. Cancel it first."));
+}
+
 TEST(the_confirmation_of_an_older_version_starts_on_the_safe_choice) {
 	Rig rig;
 	rig.service->body("installs/add", kConfirmBody, 409);
@@ -830,6 +1067,17 @@ TEST(install_requests_are_what_the_service_takes) {
 	CHECK(r.post);
 	CHECK_EQ(r.path, "installs/dismiss");
 	CHECK_EQ(encode_form(r.form), "path=%2Fdata%2Fa+b%2Fx.pkg");
+	// deleting the files: one route for an item and for a whole download, with room to wait while the service deletes
+	r = api::installs_delete("/data/a b/x.pkg");
+	CHECK(r.post);
+	CHECK_EQ(r.path, "installs/delete");
+	CHECK_EQ(encode_form(r.form), "path=%2Fdata%2Fa+b%2Fx.pkg");
+	CHECK(r.total_ms > kLongTotalMs);
+	r = api::installs_delete_job(41);
+	CHECK(r.post);
+	CHECK_EQ(r.path, "installs/delete");
+	CHECK_EQ(encode_form(r.form), "job=41");
+	CHECK(r.total_ms > kLongTotalMs);
 }
 
 TEST(a_file_answer_is_bytes_a_404_is_a_sentence) {

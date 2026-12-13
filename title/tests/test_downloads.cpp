@@ -207,13 +207,13 @@ TEST(each_state_offers_the_actions_the_web_page_does) {
 	CHECK(of(26) == (V{"Pause", "Cancel"}));                                     // downloading
 	CHECK(of(21) == (V{"Pause", "Cancel"}));                                     // queued
 	CHECK(of(27) == (V{"Cancel"}));                                              // unpacking: no pause
-	CHECK(of(25) == (V{"Resume", "Cancel", "Remove from list"}));                // paused
-	CHECK(of(25, true) == (V{"Choose another folder", "Resume", "Cancel", "Remove from list"}));
-	CHECK(of(22) == (V{"Retry", "Cancel", "Remove from list"}));                 // failed
-	CHECK(of(23) == (V{"Enter password", "Cancel", "Remove from list"}));         // password: no Retry
-	CHECK(of(29) == (V{"Retry", "Cancel", "Remove from list"}));                 // needs storage: Move hidden for now
-	CHECK(of(29, true) == (V{"Choose another drive", "Retry", "Cancel", "Remove from list"}));   // the other drive's prompt, not a plain picker
-	CHECK(of(24) == (V{"Remove from list"}));                                    // done
+	CHECK(of(25) == (V{"Resume", "Cancel", "Remove from list", "Delete downloaded files"}));   // paused: its partial files can go
+	CHECK(of(25, true) == (V{"Choose another folder", "Resume", "Cancel", "Remove from list", "Delete downloaded files"}));
+	CHECK(of(22) == (V{"Retry", "Cancel", "Remove from list", "Delete downloaded files"}));   // failed
+	CHECK(of(23) == (V{"Enter password", "Cancel", "Remove from list", "Delete downloaded files"}));   // password: no Retry
+	CHECK(of(29) == (V{"Retry", "Cancel", "Remove from list", "Delete downloaded files"}));   // needs storage: Move hidden for now
+	CHECK(of(29, true) == (V{"Choose another drive", "Retry", "Cancel", "Remove from list", "Delete downloaded files"}));   // the other drive's prompt, not a plain picker
+	CHECK(of(24) == (V{"Remove from list", "Delete downloaded files"}));         // done: its files can go too
 	CHECK(of(31) == (V{"Resume", "Remove from list"}));                          // cancelled
 	// installs: Stop while running, Remove from list otherwise
 	for (const dl::Item &it : items) {
@@ -231,12 +231,12 @@ TEST(a_finished_download_with_something_to_install_offers_install_first) {
 	using V = std::vector<std::string>;
 	// done (24): Install comes first and is the one cross does; it only shows when the service lists something installable in it
 	const std::vector<dl::Action> done = dl::actions_for(*find(items, 24), false, true);
-	CHECK(labels(done) == (V{"Install", "Remove from list"}));
+	CHECK(labels(done) == (V{"Install", "Remove from list", "Delete downloaded files"}));
 	CHECK_EQ(dl::primary_action(done)->kind == dl::ActionKind::Install, true);
-	CHECK(labels(dl::actions_for(*find(items, 24), false, false)) == (V{"Remove from list"}));
+	CHECK(labels(dl::actions_for(*find(items, 24), false, false)) == (V{"Remove from list", "Delete downloaded files"}));
 	// nothing else gains it: a download that is still going, a failed one, a Stream Install
 	CHECK(labels(dl::actions_for(*find(items, 26), false, true)) == (V{"Pause", "Cancel"}));
-	CHECK(labels(dl::actions_for(*find(items, 22), false, true)) == (V{"Retry", "Cancel", "Remove from list"}));
+	CHECK(labels(dl::actions_for(*find(items, 22), false, true)) == (V{"Retry", "Cancel", "Remove from list", "Delete downloaded files"}));
 	for (const dl::Item &it : items)
 		if (it.install)
 			CHECK(labels(dl::actions_for(it, false, true)).front() != std::string("Install"));
@@ -265,8 +265,10 @@ TEST(cancel_and_stop_ask_first_and_remove_does_not) {
 	for (int id : {26, 27, 25, 22}) {
 		for (const dl::Action &a : dl::actions_for(*find(items, id), true)) {
 			const bool asks = a.kind == dl::ActionKind::Cancel;
-			CHECK_EQ(a.confirm, asks);
-			CHECK_EQ(a.danger, asks);
+			// deleting files asks too, but its words are made when it is asked (they name the size and whether the game is installed)
+			const bool deletes = a.kind == dl::ActionKind::DeleteFiles;
+			CHECK_EQ(a.confirm, asks || deletes);
+			CHECK_EQ(a.danger, asks || deletes);
 			if (asks)
 				CHECK(!a.heading.empty() && !a.body.empty() && !a.yes.empty() && !a.no.empty());
 		}
@@ -297,6 +299,41 @@ TEST(actions_send_the_web_pages_requests) {
 	CHECK(stream.install);
 	expect(dl::request_for(stream, dl::ActionKind::Stop), true, "stream/remove", "id=a1b2c3d4&force=1");
 	expect(dl::request_for(stream, dl::ActionKind::Remove), true, "stream/remove", "id=a1b2c3d4");
+}
+
+TEST(delete_downloaded_files_is_offered_only_when_nothing_is_working_on_them) {
+	const std::vector<dl::Item> items = dl::items_of(snapshot("jobs-full.json", "streams-mixed.json", 1000));
+	const auto offered = [&](const dl::Item &it, bool picker = false) {
+		for (const dl::Action &a : dl::actions_for(it, picker, true))
+			if (a.kind == dl::ActionKind::DeleteFiles)
+				return true;
+		return false;
+	};
+	// finished, failed (a password, no space), paused and "done but waiting for parts": the files are at rest
+	for (int id : {22, 23, 24, 25, 29, 30})
+		CHECK(offered(*find(items, id)));
+	// queued, starting, downloading, unpacking, moving: busy (nothing may be deleted under them); cancelled: its partial file went with it
+	for (int id : {21, 26, 27, 28, 31, 32})
+		CHECK(!offered(*find(items, id)));
+	for (const dl::Item &it : items) {
+		if (it.install)
+			CHECK(!offered(it));   // a Stream Install has no downloaded files of its own
+		CHECK_EQ(dl::can_delete_files(it), offered(it));
+	}
+	// it sits beside "Remove from list", never instead of it, and the card's own button never deletes
+	const std::vector<dl::Action> done = dl::actions_for(*find(items, 24), false);
+	CHECK_EQ(done.size(), (size_t)2);
+	CHECK(done[0].kind == dl::ActionKind::Remove && done[1].kind == dl::ActionKind::DeleteFiles);
+	CHECK(!done[1].primary);
+	CHECK_EQ(dl::primary_action(done)->kind == dl::ActionKind::Remove, true);
+	CHECK_EQ(done[1].label, std::string("Delete downloaded files"));
+	CHECK(done[1].confirm && done[1].danger);
+	// the request names the job; the service deletes through its safe remover while the request waits
+	const Request r = dl::request_for(*find(items, 24), dl::ActionKind::DeleteFiles);
+	CHECK(r.post);
+	CHECK_EQ(r.path, std::string("installs/delete"));
+	CHECK_EQ(encode_form(r.form), std::string("job=24"));
+	CHECK(r.total_ms > kLongTotalMs);
 }
 
 TEST(the_shimmer_is_tied_to_the_rate) {

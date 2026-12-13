@@ -435,8 +435,14 @@ json::Value jobs_behind(const json::Value &doc, int behind, int steps) {
 // The fixtures as the final answer, preceded by `steps` one-second answers: a minute of history for the sparkline, played
 // in the first seconds of the run (two frames apart, so no answer is skipped)
 SceneSetup downloads_history(const SceneEnv &env, const char *jobs_file, const char *streams_file, bool reduced = false, int steps = 70,
-                             const char *space_answer = nullptr) {
+                             const char *space_answer = nullptr, const char *installs_file = nullptr) {
 	Snapshot last = downloads_snapshot(env, jobs_file, streams_file, 10000 + (steps - 1) * 1000);
+	if (installs_file) {
+		// the Install section's items too: the question of Delete downloaded files knows whether the game is installed
+		last.installs.value = parse(env.read_fixture(installs_file).c_str());
+		last.installs.at_ms = 10000;
+		last.installs_answers = 3;
+	}
 	last.space.value = parse(kSpaceNow);   // debrid-manager: smart space: the line under the status
 	last.space.at_ms = 5000;
 	const auto at = [&](int k) {
@@ -465,6 +471,7 @@ SceneSetup downloads_history(const SceneEnv &env, const char *jobs_file, const c
 
 SceneSetup downloads_active(const SceneEnv &env) { return downloads_history(env, "jobs-active.json", nullptr); }
 SceneSetup downloads_mixed(const SceneEnv &env) { return downloads_history(env, "jobs-mixed.json", nullptr); }
+SceneSetup downloads_mixed_installs(const SceneEnv &env) { return downloads_history(env, "jobs-mixed.json", nullptr, false, 70, nullptr, "installs-ready.json"); }
 SceneSetup downloads_full(const SceneEnv &env) { return downloads_history(env, "jobs-full.json", "streams-mixed.json"); }
 SceneSetup downloads_reduced(const SceneEnv &env) { return downloads_history(env, "jobs-active.json", nullptr, true); }
 // debrid-manager: smart space. A download that stopped for room, with the other drives the service says would hold it
@@ -591,6 +598,8 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("downloads-mixed", "Downloads: waiting, failed with its error (focused), password needed, done and paused", "cross,down", downloads_mixed) \
 	DM_SCENE("downloads-full", "Downloads with every state and the Stream Installs: sweep, unpacking, storage, waiting for parts", "cross,down,down,down", downloads_full) \
 	DM_SCENE("downloads-confirm", "Cancel asks first: the actions menu, then the web page's question with the safe choice focused", "cross,square,down,cross", downloads_active) \
+	DM_SCENE("downloads-delete-files", "A failed download's menu offers Delete downloaded files beside Remove from list; it asks first with the size, Keep focused", "cross,down,square,down,down,down,cross", downloads_mixed) \
+	DM_SCENE("downloads-delete-installed", "A finished download whose game is installed: Delete downloaded files says the installed game stays on the console", "cross,down,down,down,square,down,down,cross", downloads_mixed_installs) \
 	DM_SCENE("downloads-password", "A job that needs a password: Enter password opens the keyboard", "cross,down,down,cross", downloads_mixed) \
 	DM_SCENE("downloads-shimmer-a", "The shimmer of downloads-active at frame 196 (compare with downloads-shimmer-b)", "cross", downloads_active) \
 	DM_SCENE("downloads-shimmer-b", "The same scene 12 frames later: the shimmer has moved", "cross,up,down", downloads_active) \
@@ -605,6 +614,11 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("install-no-smp", "ShadowMountPlus is missing: the banner, and packages left to the console's installer", "cross", install_no_smp) \
 	DM_SCENE("install-cancel-all", "Cancel all in the queue strip asks first: the safe choice (Keep installing) is focused", "cross,up,cross", install_progress) \
 	DM_SCENE("install-dismiss", "Remove from list (triangle in the details) asks first and says the files stay", "cross,cross,triangle", install_ready) \
+	DM_SCENE("install-delete-files", "Delete downloaded files (square in the details) of a game that is not installed: the size, 'you would need to download it again', Delete in danger, Keep focused", "cross,cross,square", install_ready) \
+	DM_SCENE("install-delete-installed", "Delete downloaded files of an installed game: the size, and 'the installed game stays on your console'", "cross,down,down,down,cross,square", install_ready) \
+	DM_SCENE("install-options-menu", "OPTIONS on the Install list: Remove from list and Delete downloaded files for the focused item, Clear installed from list", "cross,options", install_ready) \
+	DM_SCENE("install-clear-installed", "Clear installed from list asks first: nothing is deleted, the files stay on the console", "cross,options,down,down,cross", install_ready) \
+	DM_SCENE("install-delete-busy", "An item being installed cannot be deleted: Delete downloaded files in the OPTIONS menu answers with a toast and no question", "cross,options,down,cross", install_progress) \
 	DM_SCENE("rail-library", "TorBox with the focus on the left menu: the hint bar adds Sort and Search", "", library_torbox) \
 	DM_SCENE("rail-search", "Triangle on the left menu of TorBox opens Search: the keyboard is up and the focus is in the content", "triangle", library_torbox) \
 	DM_SCENE("rail-search-closed", "Circle closes that Search: the cards have the focus again, as after a Search opened there", "triangle,circle", library_torbox) \

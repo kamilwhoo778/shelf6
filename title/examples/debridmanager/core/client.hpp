@@ -148,6 +148,11 @@ Request installs_destinations();                     // GET installs/destination
 Request installs_add(const std::string &path, const std::string &destination, bool confirm, bool base_first);
 Request installs_cancel(const std::string &path);    // empty path: everything
 Request installs_dismiss(const std::string &path);   // POST installs/dismiss: take it off the list (its files are never touched)
+// POST installs/delete: delete the downloaded files of one Install item (its package, game folder or image) through the service's
+// safe remover. The answer says how much was freed ({"ok":true,"freed":N}); a refusal is a plain sentence. Nothing is uninstalled.
+Request installs_delete(const std::string &path);
+// POST installs/delete: delete everything one finished download left (its files, archives included), and take it off the list
+Request installs_delete_job(int job_id);
 Request installs_icon(const std::string &path);      // binary: the icon0 picture
 Request installs_art(const std::string &path, const std::string &kind);  // binary: pic0 or pic1 of a game folder
 

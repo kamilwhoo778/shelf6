@@ -249,6 +249,36 @@ private:
 	std::set<int> told_;
 };
 
+// ---------- cleaning up ----------
+
+// What can be done to an item once it is on the list, besides its install button: take it off the list (deletes nothing), or
+// delete its downloaded files (the game itself is never uninstalled). Both are always listed, so the menus keep their shape; each
+// says whether it can be done now and, when it cannot, why in a sentence for a toast.
+enum class TidyKind { RemoveFromList, DeleteFiles };
+struct Tidy {
+	TidyKind kind = TidyKind::RemoveFromList;
+	std::string label;         // "Remove from list", "Delete downloaded files"
+	bool enabled = true;
+	std::string reason;        // why not, when it is not enabled
+};
+std::vector<Tidy> tidy_for(const Item &item);
+// The console has this installed (installed from here, or already there before, or its files were removed after the install)
+bool installed_on_console(const Item &item);
+// What "Clear installed from list" takes off the list: the installed items that are not being worked on (the header's "installed")
+std::vector<std::string> clearable_installed(const std::vector<Item> &items);
+// What the console says of the game whose files are asked about: it has it, it has not, or the title does not know (a download that
+// listed nothing installable)
+enum class GameState { Installed, NotInstalled, Unknown };
+GameState game_state_of(const std::vector<const Item *> &items);
+// "Delete the downloaded files of Lantern Keeper (12.3 GB)? The installed game stays on your console." The size is left out when it
+// is not known; the second sentence is "It is not installed, so you would need to download it again." for a game that is not
+// installed, and "You would need to download it again." when it is not known
+std::string delete_question(const std::string &name, int64_t size, GameState game);
+// "Freed 12.3 GB": the toast after a delete (the service's `freed`)
+std::string freed_text(int64_t bytes);
+// What a failed request says as a toast: the service's own sentence
+std::string failure_text(const Reply &reply);
+
 // ---------- what a button sends, and how the service's refusals are met ----------
 
 // The service's refusal of installs/add, read: a question to the user, an offer, or a sentence for a toast
@@ -265,7 +295,8 @@ struct Prompt {
 	bool open = false;
 	std::string heading, body, yes, no;
 	bool no_first = false;     // the focus starts on `no`: the safe choice
-	bool about_all = false;    // it is about every install, not the focused one: the screen does not name an item
+	bool about_all = false;    // the screen names no item under the heading: the question is about every install, or its body names the item
+	bool danger = false;       // `yes` cannot be undone (it deletes files): the screen draws it as the destructive choice
 };
 
 // Sends an install and walks the service's guards: a refusal that wants a confirmation becomes a Prompt (answer(true) sends
@@ -283,7 +314,13 @@ public:
 	void ask_cancel_all(int count);
 	// Takes an item off the Install list. Asks first, in words that say the files stay; "yes" sends installs/dismiss. The
 	// service never touches the files (it answers 409 while the item is being installed, which comes back as a toast).
-	void ask_dismiss(const Item &item);
+	bool ask_dismiss(const Item &item);   // false: it is being installed, so it cannot be taken off (the reason is a toast)
+	// Deletes the downloaded files of an item (never the installed game). Asks first, with the size and what stays: "yes" sends
+	// installs/delete; on success the item leaves the list and a toast says how much was freed, a refusal is a toast in the
+	// service's own words. An item that is busy or whose files are gone is not asked about: the reason is a toast instead.
+	bool ask_delete_files(const Item &item);   // false: it could not be asked (the reason is a toast)
+	// "Clear installed from list": every installed item leaves the list, nothing is deleted. Asks first; `paths` are the items.
+	bool ask_clear_installed(const std::vector<std::string> &paths);   // false: nothing to clear (a toast says so)
 	void rescan();
 
 	const Prompt &prompt() const { return prompt_; }
@@ -301,8 +338,9 @@ private:
 	std::string path_, destination_;
 	std::string base_path_;
 	bool confirmed_ = false;
-	enum class Ask { None, Confirm, BaseFirst, CancelAll, Dismiss };
+	enum class Ask { None, Confirm, BaseFirst, CancelAll, Dismiss, DeleteFiles, ClearInstalled };
 	Ask pending_ = Ask::None;
+	std::vector<std::string> clear_paths_;
 	int asking_ = 0;
 	bool accepted_ = false;
 };

@@ -374,6 +374,12 @@ std::vector<Action> actions_for(const Item &item, bool folder_picker, bool insta
 		}
 		if (!item.busy)
 			out.push_back(make(ActionKind::Remove, "Remove from list"));
+		if (can_delete_files(item)) {
+			// the question is made when it is asked (it names the size, and whether the game is installed: the Install list knows)
+			Action a = make(ActionKind::DeleteFiles, "Delete downloaded files", true);
+			a.confirm = true;
+			out.push_back(a);
+		}
 	}
 	// ✕ on the card: password first, then another drive for a job stopped for space (a paused one resumes), then Resume or Retry,
 	// then Pause, then Remove, then Stop
@@ -385,6 +391,10 @@ std::vector<Action> actions_for(const Item &item, bool folder_picker, bool insta
 		}
 	}
 	return out;
+}
+
+bool can_delete_files(const Item &item) {
+	return !item.install && !item.busy && one_of(item.raw, {"done", "paused", "failed"});
 }
 
 const Action *primary_action(const std::vector<Action> &actions) {
@@ -403,6 +413,7 @@ Request request_for(const Item &item, ActionKind kind, const std::string &text) 
 	case ActionKind::Move: return api::job_move(item.id, text);
 	case ActionKind::Stop: return api::stream_remove(item.sid, true);
 	case ActionKind::Install: return Request{};   // it opens the Install section; nothing goes to the service
+	case ActionKind::DeleteFiles: return api::installs_delete_job(item.id);
 	case ActionKind::Remove: break;
 	}
 	return item.install ? api::stream_remove(item.sid, false) : api::job_action("remove", item.id);

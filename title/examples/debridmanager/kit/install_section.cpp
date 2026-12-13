@@ -221,6 +221,28 @@ public:
 		return RailResult::Done;
 	}
 
+	// The OPTIONS menu: what can be done to the focused item without opening its details, and the list-wide clean-up. The three are
+	// always there while the list has items (so the menu keeps its shape while the list changes under it); each says why when it
+	// cannot be done now. Only "Delete downloaded files" deletes anything, and it asks first; the game is never uninstalled.
+	std::vector<std::string> menu_actions() const override {
+		if (!connected_ || rows_.empty())
+			return {};
+		return {"Remove from list", "Delete downloaded files", "Clear installed from list"};
+	}
+	void run_menu_action(int index, hui::ui::Feedback &fb) override {
+		bool asked = false;
+		if (index == 2) {
+			asked = flow_.ask_clear_installed(inst::clearable_installed(rows_));
+		} else if (const inst::Item *it = focused_item()) {
+			asked = index == 0 ? flow_.ask_dismiss(*it) : flow_.ask_delete_files(*it);
+		} else {
+			context_.toasts.push("Choose an item first.", ToastKind::Info, 4.0f);
+		}
+		if (asked)
+			context_.navigation.want_focus = true;   // the question has the pad, even if the rail had it
+		fb.play(asked ? Cue::modal_open : Cue::error);
+	}
+
 	void update(const SectionFrame &f) override;
 	void draw(const SectionDraw &d) const override;
 
@@ -658,8 +680,9 @@ void InstallSection::build_hints() {
 			const inst::Action a = inst::action_for(*it);
 			if (a.kind != inst::ActionKind::None && a.enabled)
 				hints_.push_back({Button::cross, hint_label(a.kind)});
-			if (!it->busy())
-				hints_.push_back({Button::triangle, "Remove from list"});
+			for (const inst::Tidy &t : inst::tidy_for(*it))
+				if (t.enabled)
+					hints_.push_back(t.kind == inst::TidyKind::RemoveFromList ? Hint{Button::triangle, "Remove from list"} : Hint{Button::square, "Delete downloaded files"});
 		}
 		return;
 	}
@@ -765,6 +788,10 @@ void InstallSection::input_details(const SectionFrame &f) {
 		// Off the list, files untouched: the question says so, and starts on "Keep it"
 		flow_.ask_dismiss(*it);
 		f.feedback.play(Cue::modal_open);
+	} else if (f.pad.is_pressed(Action::west)) {
+		// The downloaded files go (the game does not): the question names the size and starts on "Keep"; an item that is being
+		// installed, or whose files are gone, says why in a toast instead
+		f.feedback.play(flow_.ask_delete_files(*it) ? Cue::modal_open : Cue::error);
 	}
 }
 
@@ -1282,8 +1309,18 @@ void InstallSection::draw_prompt(const SectionDraw &d) const {
 	const float by = r.y + r.h - 40.0f - 64.0f;
 	const float yw = std::max(220.0f, context_.fonts.semibold.measure(p.yes, 26.0f) + 64.0f);
 	const float nw = std::max(220.0f, context_.fonts.semibold.measure(p.no, 26.0f) + 64.0f);
-	lit_button(list, paint, {x, by, yw, 64.0f}, p.yes, ButtonKind::primary, Look{prompt_focus_ == 0 ? 1.0f : 0.0f, 0.0f, false});
-	lit_button(list, paint, {x + yw + 20.0f, by, nw, 64.0f}, p.no, ButtonKind::secondary, Look{prompt_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
+	if (p.danger) {
+		// what cannot be undone: the destructive choice is outlined in danger and fills when chosen, the safe one is the ordinary button
+		const Rect yes{x, by, yw, 64.0f};
+		const bool yes_on = prompt_focus_ == 0;
+		list.bordered_rect(yes, context_.glass_theme.radius, yes_on ? k.danger : k.danger.with_alpha(0.10f), 1.5f, k.danger.with_alpha(yes_on ? 1.0f : 0.6f));
+		hui::ui::text(list, context_.fonts.semibold, p.yes, yes.cx(), baseline(yes.cy(), 26.0f), 26.0f, yes_on ? k.accent_text : k.danger, Align::center);
+		paint.focus_ring(yes, context_.glass_theme.radius, yes_on ? 1.0f : 0.0f);
+		lit_button(list, paint, {x + yw + 20.0f, by, nw, 64.0f}, p.no, ButtonKind::primary, Look{prompt_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
+	} else {
+		lit_button(list, paint, {x, by, yw, 64.0f}, p.yes, ButtonKind::primary, Look{prompt_focus_ == 0 ? 1.0f : 0.0f, 0.0f, false});
+		lit_button(list, paint, {x + yw + 20.0f, by, nw, 64.0f}, p.no, ButtonKind::secondary, Look{prompt_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
+	}
 	list.pop_transform();
 	list.pop_opacity();
 }

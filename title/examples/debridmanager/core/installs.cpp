@@ -500,6 +500,70 @@ std::vector<std::string> ReadyWatcher::observe(const Installs &installs, int64_t
 	return out;
 }
 
+// ---------- cleaning up ----------
+
+std::vector<Tidy> tidy_for(const Item &item) {
+	std::vector<Tidy> out;
+	Tidy remove;
+	remove.kind = TidyKind::RemoveFromList;
+	remove.label = "Remove from list";
+	Tidy del;
+	del.kind = TidyKind::DeleteFiles;
+	del.label = "Delete downloaded files";
+	if (item.busy()) {
+		remove.enabled = del.enabled = false;
+		remove.reason = del.reason = "This is being installed. Cancel it first.";
+	} else if (item.removed()) {
+		del.enabled = false;
+		del.reason = "The downloaded files are already gone.";
+	}
+	out.push_back(remove);
+	out.push_back(del);
+	return out;
+}
+
+bool installed_on_console(const Item &item) {
+	return item.state == State::Installed || item.already_installed || item.newer_installed || item.removed();
+}
+
+std::vector<std::string> clearable_installed(const std::vector<Item> &items) {
+	std::vector<std::string> paths;
+	for (const Item &it : items)
+		if (installed_on_console(it) && !it.busy())
+			paths.push_back(it.path);
+	return paths;
+}
+
+GameState game_state_of(const std::vector<const Item *> &items) {
+	if (items.empty())
+		return GameState::Unknown;
+	for (const Item *it : items)
+		if (installed_on_console(*it))
+			return GameState::Installed;
+	return GameState::NotInstalled;
+}
+
+std::string delete_question(const std::string &name, int64_t size, GameState game) {
+	std::string out = "Delete the downloaded files of " + short_name(name, 40);
+	if (size > 0)
+		out += " (" + format_bytes(size) + ")";
+	out += "? ";
+	switch (game) {
+	case GameState::Installed: out += "The installed game stays on your console."; break;
+	case GameState::NotInstalled: out += "It is not installed, so you would need to download it again."; break;
+	case GameState::Unknown: out += "You would need to download it again."; break;
+	}
+	return out;
+}
+
+std::string freed_text(int64_t bytes) { return "Freed " + format_bytes(bytes); }
+
+std::string failure_text(const Reply &reply) {
+	if (reply.unreachable)
+		return "The Debrid Manager service did not answer.";
+	return reply.error.empty() ? "That did not work." : reply.error;
+}
+
 // ---------- refusals and the flow ----------
 
 Refusal refusal_of(const Reply &reply) {
@@ -595,8 +659,90 @@ void InstallFlow::answer(bool yes) {
 		});
 		break;
 	}
+	case Ask::DeleteFiles: {
+		ToastQueue &toasts = toasts_;
+		router_.submit(api::installs_delete(path_), [this, &toasts](const ActionResult &r) {
+			if (r.reply.ok) {
+				accepted_ = true;   // the item has left the list: it is read again, and the free space with it
+				toasts.push(freed_text(r.reply.json.integer("freed")), ToastKind::Success, 5.0f);
+			} else {
+				toasts.push(failure_text(r.reply), ToastKind::Error, 7.0f);
+			}
+		});
+		break;
+	}
+	case Ask::ClearInstalled: {
+		// one dismissal for each; the answers are counted and one toast says how it went (each one deletes nothing)
+		struct Tally {
+			size_t left = 0;
+			int taken = 0;
+			std::string refused;
+		};
+		auto tally = std::make_shared<Tally>();
+		tally->left = clear_paths_.size();
+		ToastQueue &toasts = toasts_;
+		for (const std::string &path : clear_paths_)
+			router_.submit(api::installs_dismiss(path), [this, &toasts, tally](const ActionResult &r) {
+				if (r.reply.ok)
+					tally->taken++;
+				else if (tally->refused.empty())
+					tally->refused = failure_text(r.reply);
+				if (--tally->left > 0)
+					return;
+				if (tally->taken > 0)
+					accepted_ = true;
+				if (!tally->refused.empty())
+					toasts.push(tally->refused, ToastKind::Error, 6.0f);
+				else
+					toasts.push(tally->taken == 1 ? "One installed item left the list. The files are still on the console."
+					                              : std::to_string(tally->taken) + " installed items left the list. The files are still on the console.",
+					            ToastKind::Info, 4.0f);
+			});
+		clear_paths_.clear();
+		break;
+	}
 	case Ask::None: break;
 	}
+}
+
+bool InstallFlow::ask_delete_files(const Item &item) {
+	const std::vector<Tidy> tidy = tidy_for(item);
+	for (const Tidy &t : tidy)
+		if (t.kind == TidyKind::DeleteFiles && !t.enabled) {
+			toasts_.push(t.reason, ToastKind::Info, 5.0f);
+			return false;
+		}
+	path_ = item.path;
+	prompt_ = Prompt();
+	prompt_.open = true;
+	prompt_.heading = "Delete downloaded files?";
+	prompt_.body = delete_question(title_of(item), item.size, installed_on_console(item) ? GameState::Installed : GameState::NotInstalled);
+	prompt_.yes = "Delete";
+	prompt_.no = "Keep";
+	prompt_.no_first = true;
+	prompt_.about_all = true;   // the body names it
+	prompt_.danger = true;
+	pending_ = Ask::DeleteFiles;
+	return true;
+}
+
+bool InstallFlow::ask_clear_installed(const std::vector<std::string> &paths) {
+	if (paths.empty()) {
+		toasts_.push("Nothing on the list is installed.", ToastKind::Info, 4.0f);
+		return false;
+	}
+	clear_paths_ = paths;
+	prompt_ = Prompt();
+	prompt_.open = true;
+	prompt_.heading = "Clear installed from the list?";
+	prompt_.body = (paths.size() == 1 ? std::string("One installed item leaves this list.") : std::to_string(paths.size()) + " installed items leave this list.") +
+	               " Nothing is deleted: the downloaded files stay on the console.";
+	prompt_.yes = "Clear";
+	prompt_.no = "Keep them";
+	prompt_.no_first = true;
+	prompt_.about_all = true;
+	pending_ = Ask::ClearInstalled;
+	return true;
 }
 
 void InstallFlow::ask_cancel_all(int count) {
@@ -612,7 +758,12 @@ void InstallFlow::ask_cancel_all(int count) {
 	pending_ = Ask::CancelAll;
 }
 
-void InstallFlow::ask_dismiss(const Item &item) {
+bool InstallFlow::ask_dismiss(const Item &item) {
+	for (const Tidy &t : tidy_for(item))
+		if (t.kind == TidyKind::RemoveFromList && !t.enabled) {
+			toasts_.push(t.reason, ToastKind::Info, 5.0f);
+			return false;
+		}
 	path_ = item.path;
 	prompt_ = Prompt();
 	prompt_.open = true;
@@ -622,6 +773,7 @@ void InstallFlow::ask_dismiss(const Item &item) {
 	prompt_.no = "Keep it";
 	prompt_.no_first = true;
 	pending_ = Ask::Dismiss;
+	return true;
 }
 
 void InstallFlow::cancel(const Item &item) {
