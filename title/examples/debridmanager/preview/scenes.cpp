@@ -435,7 +435,7 @@ json::Value jobs_behind(const json::Value &doc, int behind, int steps) {
 // The fixtures as the final answer, preceded by `steps` one-second answers: a minute of history for the sparkline, played
 // in the first seconds of the run (two frames apart, so no answer is skipped)
 SceneSetup downloads_history(const SceneEnv &env, const char *jobs_file, const char *streams_file, bool reduced = false, int steps = 70,
-                             const char *space_answer = nullptr, const char *installs_file = nullptr) {
+                             const char *space_answer = nullptr, const char *installs_file = nullptr, bool service_answers = false) {
 	Snapshot last = downloads_snapshot(env, jobs_file, streams_file, 10000 + (steps - 1) * 1000);
 	if (installs_file) {
 		// the Install section's items too: the question of Delete downloaded files knows whether the game is installed
@@ -457,9 +457,10 @@ SceneSetup downloads_history(const SceneEnv &env, const char *jobs_file, const c
 	auto source = std::make_shared<FixedSource>(at(0));
 	for (int k = 1; k < steps; k++)
 		source->at(0.034 * k, at(k));
-	if (space_answer) {
+	if (space_answer || service_answers) {
 		auto service = std::make_shared<FixtureService>(env.fixtures_dir);
-		service->body("space?", space_answer);
+		if (space_answer)
+			service->body("space?", space_answer);
 		source->respond([service](const Request &request) { return (*service)(request); });
 	}
 	SceneSetup setup;
@@ -471,7 +472,9 @@ SceneSetup downloads_history(const SceneEnv &env, const char *jobs_file, const c
 
 SceneSetup downloads_active(const SceneEnv &env) { return downloads_history(env, "jobs-active.json", nullptr); }
 SceneSetup downloads_mixed(const SceneEnv &env) { return downloads_history(env, "jobs-mixed.json", nullptr); }
-SceneSetup downloads_mixed_installs(const SceneEnv &env) { return downloads_history(env, "jobs-mixed.json", nullptr, false, 70, nullptr, "installs-ready.json"); }
+// the service answers what a deletion of a job's files would take (core/fixture_service.hpp), so the question can be asked
+SceneSetup downloads_mixed_delete(const SceneEnv &env) { return downloads_history(env, "jobs-mixed.json", nullptr, false, 70, nullptr, nullptr, true); }
+SceneSetup downloads_mixed_installs(const SceneEnv &env) { return downloads_history(env, "jobs-mixed.json", nullptr, false, 70, nullptr, "installs-ready.json", true); }
 SceneSetup downloads_full(const SceneEnv &env) { return downloads_history(env, "jobs-full.json", "streams-mixed.json"); }
 SceneSetup downloads_reduced(const SceneEnv &env) { return downloads_history(env, "jobs-active.json", nullptr, true); }
 // debrid-manager: smart space. A download that stopped for room, with the other drives the service says would hold it
@@ -527,6 +530,9 @@ SceneSetup install_scene(const SceneEnv &env, const char *fixture, bool reduced 
 SceneSetup install_ready(const SceneEnv &env) { return install_scene(env, "installs-ready.json"); }
 SceneSetup install_progress(const SceneEnv &env) { return install_scene(env, "installs-progress.json"); }
 SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "installs-no-smp.json"); }
+// two of the items have their downloaded files being deleted by the service (the user asked): "Deleting..."
+SceneSetup install_deleting(const SceneEnv &env) { return install_scene(env, "installs-deleting.json"); }
+SceneSetup downloads_deleting(const SceneEnv &env) { return downloads_history(env, "jobs-mixed.json", nullptr, false, 70, nullptr, "installs-deleting.json", true); }
 
 #define DM_SCENES \
 	DM_SCENE("startup-connecting", "The mark orbits while the service starts", "", startup_connecting) \
@@ -598,8 +604,8 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("downloads-mixed", "Downloads: waiting, failed with its error (focused), password needed, done and paused", "cross,down", downloads_mixed) \
 	DM_SCENE("downloads-full", "Downloads with every state and the Stream Installs: sweep, unpacking, storage, waiting for parts", "cross,down,down,down", downloads_full) \
 	DM_SCENE("downloads-confirm", "Cancel asks first: the actions menu, then the web page's question with the safe choice focused", "cross,square,down,cross", downloads_active) \
-	DM_SCENE("downloads-delete-files", "A failed download's menu offers Delete downloaded files beside Remove from list; it asks first with the size, Keep focused", "cross,down,square,down,down,down,cross", downloads_mixed) \
-	DM_SCENE("downloads-delete-installed", "A finished download whose game is installed: Delete downloaded files says the installed game stays on the console", "cross,down,down,down,square,down,down,cross", downloads_mixed_installs) \
+	DM_SCENE("downloads-delete-files", "A failed download's menu offers Delete downloaded files beside Remove from list; it asks first with the size, Keep focused", "cross,down,square,down,down,down,cross,wait8", downloads_mixed_delete) \
+	DM_SCENE("downloads-delete-installed", "A finished download whose game is installed: Delete downloaded files says the installed game stays on the console", "cross,down,down,down,square,down,down,cross,wait8", downloads_mixed_installs) \
 	DM_SCENE("downloads-password", "A job that needs a password: Enter password opens the keyboard", "cross,down,down,cross", downloads_mixed) \
 	DM_SCENE("downloads-shimmer-a", "The shimmer of downloads-active at frame 196 (compare with downloads-shimmer-b)", "cross", downloads_active) \
 	DM_SCENE("downloads-shimmer-b", "The same scene 12 frames later: the shimmer has moved", "cross,up,down", downloads_active) \
@@ -616,6 +622,8 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("install-dismiss", "Remove from list (triangle in the details) asks first and says the files stay", "cross,cross,triangle", install_ready) \
 	DM_SCENE("install-delete-files", "Delete downloaded files (square in the details) of a game that is not installed: the size, 'you would need to download it again', Delete in danger, Keep focused", "cross,cross,square", install_ready) \
 	DM_SCENE("install-delete-installed", "Delete downloaded files of an installed game: the size, and 'the installed game stays on your console'", "cross,down,down,down,cross,square", install_ready) \
+	DM_SCENE("install-deleting", "Two items whose downloaded files the service is deleting: the chip says Deleting..., nothing else can be done with them meanwhile", "", install_deleting) \
+	DM_SCENE("downloads-deleting", "A finished download whose downloaded files the service is deleting: the chip says Deleting... and the menu offers nothing meanwhile", "cross,down,down,down", downloads_deleting) \
 	DM_SCENE("install-options-menu", "OPTIONS on the Install list: Remove from list and Delete downloaded files for the focused item, Clear installed from list", "cross,options", install_ready) \
 	DM_SCENE("install-clear-installed", "Clear installed from list asks first: nothing is deleted, the files stay on the console", "cross,options,down,down,cross", install_ready) \
 	DM_SCENE("install-delete-busy", "An item being installed cannot be deleted: Delete downloaded files in the OPTIONS menu answers with a toast and no question", "cross,options,down,cross", install_progress) \

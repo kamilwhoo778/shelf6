@@ -380,17 +380,23 @@ void Worker::poll_installs(int64_t now) {
 	} else {
 		work_.installs.error = r.error;
 	}
-	// Quick while something is on its way in, calm otherwise
+	// Quick while something is on its way in (or its downloaded files are on their way out), calm otherwise
 	const json::Value &doc = work_.installs.value;
 	bool busy = doc["queue"]["running"].as_bool() || doc["current"]["active"].as_bool() || doc.integer("installing") > 0;
 	if (!busy)
 		for (const json::Value &item : doc["items"].items()) {
 			const std::string state = item.str("state");
-			if (state == "starting" || state == "queued" || state == "installing") {
+			if (state == "starting" || state == "queued" || state == "installing" || item.flag("deleting")) {
 				busy = true;
 				break;
 			}
 		}
+	if (!busy)
+		for (const json::Value &entry : doc["deletes"].items())
+			if (entry.str("state") == "deleting") {   // downloaded files are being deleted on the service: its answer is waited for
+				busy = true;
+				break;
+			}
 	next_installs_ = clock_.now_ms() + (busy ? intervals_.installs_active_ms : intervals_.installs_idle_ms);
 	dirty_ = true;
 }

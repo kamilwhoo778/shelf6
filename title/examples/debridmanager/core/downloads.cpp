@@ -333,6 +333,8 @@ Action make(ActionKind kind, const char *label, bool danger = false) {
 
 std::vector<Action> actions_for(const Item &item, bool folder_picker, bool installable) {
 	std::vector<Action> out;
+	if (item.deleting)
+		return out;   // the files are going: wait for the answer
 	if (installable && !item.install && item.phase == Phase::Done)
 		out.push_back(make(ActionKind::Install, "Install"));
 	if (item.install) {
@@ -394,7 +396,7 @@ std::vector<Action> actions_for(const Item &item, bool folder_picker, bool insta
 }
 
 bool can_delete_files(const Item &item) {
-	return !item.install && !item.busy && one_of(item.raw, {"done", "paused", "failed"});
+	return !item.install && !item.busy && !item.deleting && one_of(item.raw, {"done", "paused", "failed"});
 }
 
 const Action *primary_action(const std::vector<Action> &actions) {
@@ -413,11 +415,13 @@ Request request_for(const Item &item, ActionKind kind, const std::string &text) 
 	case ActionKind::Move: return api::job_move(item.id, text);
 	case ActionKind::Stop: return api::stream_remove(item.sid, true);
 	case ActionKind::Install: return Request{};   // it opens the Install section; nothing goes to the service
-	case ActionKind::DeleteFiles: return api::installs_delete_job(item.id);
+	case ActionKind::DeleteFiles: return api::installs_delete_job(item.id, text);   // text: the token of the question the user said yes to
 	case ActionKind::Remove: break;
 	}
 	return item.install ? api::stream_remove(item.sid, false) : api::job_action("remove", item.id);
 }
+
+Request delete_preview_request(const Item &item) { return api::installs_delete_job_preview(item.id); }
 
 Request clear_request() { return api::job_action("clear", 0); }
 

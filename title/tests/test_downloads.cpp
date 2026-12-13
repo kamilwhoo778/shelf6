@@ -2,6 +2,7 @@
 // they send), the filament's rate, the 60 s speed history and its gaps, and the toasts for state changes.
 #include "check.hpp"
 #include "downloads_monitor.hpp"
+#include "installs.hpp"
 
 #include <cmath>
 #include <cstdlib>
@@ -328,12 +329,55 @@ TEST(delete_downloaded_files_is_offered_only_when_nothing_is_working_on_them) {
 	CHECK_EQ(dl::primary_action(done)->kind == dl::ActionKind::Remove, true);
 	CHECK_EQ(done[1].label, std::string("Delete downloaded files"));
 	CHECK(done[1].confirm && done[1].danger);
-	// the request names the job; the service deletes through its safe remover while the request waits
-	const Request r = dl::request_for(*find(items, 24), dl::ActionKind::DeleteFiles);
+	// the question is asked of the service first (what would go: its files, bytes, the downloads that share the folder), then the deletion
+	// carries the token of that question; the service answers both at once and deletes in the background
+	const Request ask = dl::delete_preview_request(*find(items, 24));
+	CHECK(ask.post);
+	CHECK_EQ(ask.path, std::string("installs/delete"));
+	CHECK_EQ(encode_form(ask.form), std::string("job=24&preview=1"));
+	const Request r = dl::request_for(*find(items, 24), dl::ActionKind::DeleteFiles, "9f3a51c0d2b7e481");
 	CHECK(r.post);
 	CHECK_EQ(r.path, std::string("installs/delete"));
-	CHECK_EQ(encode_form(r.form), std::string("job=24"));
-	CHECK(r.total_ms > kLongTotalMs);
+	CHECK_EQ(encode_form(r.form), std::string("job=24&token=9f3a51c0d2b7e481"));
+	CHECK_EQ(r.total_ms, kLongTotalMs);
+}
+
+TEST(the_question_of_a_download_names_what_the_service_measured_for_its_shared_folder) {
+	// a season of 20 downloads unpacked into one folder: asking about one of them names all of it, not the size of the one
+	const json::Value answer = parse("{\"ok\":true,\"preview\":true,\"token\":\"9f3a51c0d2b7e481\",\"kind\":\"job\",\"name\":\"Lantern.Keeper.S01E01.zip\","
+	                                       "\"bytes\":90194313216,\"files\":20,\"folders\":1,\"unpacked\":true,\"installed\":false,\"paths\":[\"/data/debrid-manager/downloads/Lantern\"],"
+	                                       "\"path_count\":1,\"job_count\":20,\"jobs\":[{\"id\":24,\"name\":\"Lantern.Keeper.S01E01.zip\"}],\"item_count\":1}");
+	const inst::DeletePreview scope = inst::parse_delete_preview(answer);
+	CHECK(scope.valid);
+	CHECK_EQ(scope.token, std::string("9f3a51c0d2b7e481"));
+	CHECK_EQ(scope.jobs, 20);
+	CHECK_EQ(scope.paths.size(), (size_t)1);
+	// the Install list does not know the download (it is not listed yet): the service's own count of the items inside is what says
+	CHECK_EQ(inst::delete_question("Lantern Keeper", scope, inst::GameState::Unknown),
+	         std::string("Delete the downloaded files of Lantern Keeper: 20 files and the unpacked game, 84.0 GB, shared by 20 downloads? "
+	                     "It is not installed, so you would need to download it again."));
+	// the Install list says it is installed: that wins, whatever the folder holds
+	CHECK_EQ(inst::delete_question("Lantern Keeper", scope, inst::GameState::Installed),
+	         std::string("Delete the downloaded files of Lantern Keeper: 20 files and the unpacked game, 84.0 GB, shared by 20 downloads? "
+	                     "The installed game stays on your console."));
+	// a single download that holds one archive: nothing shared, nothing unpacked
+	const inst::DeletePreview one = inst::parse_delete_preview(
+	    parse("{\"ok\":true,\"token\":\"a1\",\"kind\":\"job\",\"bytes\":2147483648,\"files\":1,\"unpacked\":false,\"job_count\":1,\"item_count\":0}"));
+	CHECK_EQ(inst::delete_question("Movie.zip", one),
+	         std::string("Delete the downloaded files of Movie.zip: 1 file, 2.0 GB? You would need to download it again."));
+	// a refusal is not a question
+	CHECK(!inst::parse_delete_preview(parse("{\"ok\":false,\"error\":\"Another download into the same folder is still working.\",\"code\":\"busy\"}")).valid);
+}
+
+TEST(a_job_whose_files_are_being_deleted_offers_nothing) {
+	std::vector<dl::Item> items = dl::items_of(snapshot("jobs-full.json", "streams-mixed.json", 1000));
+	dl::Item &done = *const_cast<dl::Item *>(find(items, 24));
+	CHECK(dl::can_delete_files(done));
+	CHECK(!dl::actions_for(done, false).empty());
+	done.deleting = true;
+	CHECK(!dl::can_delete_files(done));
+	CHECK(dl::actions_for(done, false, true).empty());   // not even Install, Remove or a second delete: wait for the answer
+	CHECK(dl::primary_action(dl::actions_for(done, false)) == nullptr);
 }
 
 TEST(the_shimmer_is_tied_to_the_rate) {

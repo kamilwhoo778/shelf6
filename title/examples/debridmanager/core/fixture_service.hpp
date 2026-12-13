@@ -123,6 +123,15 @@ public:
 			}
 		if (request.binary)
 			return binary(request, delay);
+		if (request.post && request.path == "installs/delete") {
+			bool asking = false;
+			for (const auto &field : request.form)
+				if (field.first == "preview")
+					asking = true;
+			if (asking)
+				return answer(200, delete_preview(request), delay);
+			return answer(202, "{\"ok\":true,\"deleting\":true,\"id\":0}", delay);
+		}
 		const std::string file = route(request);
 		if (file.empty())
 			return answer(200, "{\"ok\":true}", delay);
@@ -144,6 +153,46 @@ private:
 		std::function<std::string(const Request &)> gen = nullptr;
 		int from = 0;   // Big: the row the pages start to be too large at
 	};
+
+	// What deleting the downloaded files of an Install item (path=) or of a download (job=) would take, made from installs-ready.json:
+	// one file for a package, the folder's files for a game, the items of the download, and whether any is installed
+	std::string delete_preview(const Request &request) const {
+		std::string path;
+		long job = 0;
+		for (const auto &field : request.form) {
+			if (field.first == "path")
+				path = field.second;
+			else if (field.first == "job")
+				job = std::atol(field.second.c_str());
+		}
+		const json::ParseResult doc = json::parse(read("installs-ready.json"));
+		long long bytes = 0, files = 0, items = 0;
+		bool unpacked = false, installed = false;
+		std::string name;
+		if (doc.ok)
+			for (const json::Value &item : doc.value["items"].items()) {
+				if (job > 0 ? item.integer("job_id") != job : item.str("path") != path)
+					continue;
+				const bool folder = item.str("source_type") != "pkg";
+				bytes += item.integer("size");
+				files += folder ? 120 : 1;
+				unpacked = unpacked || folder;
+				installed = installed || item.str("state") == "installed" || item.flag("already_installed");
+				items++;
+				if (name.empty())
+					name = item.str("name");
+			}
+		if (items == 0 && job > 0) {
+			bytes = 12LL << 30;   // a download the Install list does not know: one archive's worth of files
+			files = 1;
+			name = "download";
+		} else if (items == 0) {
+			return "{\"ok\":false,\"error\":\"That is not on the list.\",\"code\":\"not_listed\"}";
+		}
+		return "{\"ok\":true,\"preview\":true,\"token\":\"fixture0123456789\",\"kind\":\"" + std::string(job > 0 ? "job" : "item") + "\",\"name\":" + json::quote(name) +
+		       ",\"bytes\":" + std::to_string(bytes) + ",\"files\":" + std::to_string(files) + ",\"folders\":0,\"unpacked\":" + (unpacked ? "true" : "false") +
+		       ",\"installed\":" + (installed ? "true" : "false") + ",\"paths\":[],\"path_count\":1,\"job_count\":1,\"item_count\":" + std::to_string(items) + "}";
+	}
 
 	// icon-<last part of the path>.png, art-<last part>-<kind>.png
 	std::optional<FixedSource::Answer> binary(const Request &r, double delay) const {

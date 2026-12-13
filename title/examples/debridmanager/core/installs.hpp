@@ -55,6 +55,8 @@ struct Item {
 	bool deleted_after_install = false;
 	bool confirmed = false;
 	std::string kept_reason;
+	bool deleting = false;     // its downloaded files are being deleted (the user asked): nothing can be done with it meanwhile
+	bool partial = false;      // a deletion took only some of its files: it is not complete any more (it can still be deleted)
 
 	// the files were removed after the install: it can not be installed again (the service answers 409 removed)
 	bool removed() const { return deleted_after_install || cleanup == Cleanup::Deleted; }
@@ -101,6 +103,19 @@ struct Current {
 	int64_t speed = 0;
 };
 
+// A deletion of downloaded files the user asked for, as the service lists it (GET installs, "deletes"): it runs in the background, and
+// its result stays in the list for a while
+struct DeleteEntry {
+	int id = 0;
+	std::string state;         // "deleting", "done" or "failed"
+	std::string kind;          // "item" (an Install item's files) or "job" (a whole download)
+	std::string name, path;    // path: the Install item
+	std::vector<int> jobs;     // the downloads whose files these are
+	int64_t freed = 0;
+	int removed_jobs = 0;
+	std::string error, code;   // why it failed, in the service's words
+};
+
 struct Installs {
 	bool known = false;        // an answer has been read
 	int64_t revision = 0;
@@ -110,6 +125,7 @@ struct Installs {
 	int installing = 0;
 	Queue queue;
 	Current current;
+	std::vector<DeleteEntry> deletes;
 };
 
 Installs parse_installs(const json::Value &doc);
@@ -183,11 +199,28 @@ public:
 	// Something in that finished download can be installed now
 	bool job_installable(int job_id) const;
 
+	// ---- deleting downloaded files: the service does it in the background and lists the result ----
+	// The service accepted a deletion (its id): the title follows it until the list says how it went
+	void expect_delete(int id);
+	// A deletion is being followed: the title keeps asking for the list
+	bool deletes_waiting() const { return !pending_.empty(); }
+	// The files of that download are being deleted now (the service's list)
+	bool job_deleting(int job_id) const;
+	// What the deletions that finished since the last call say, once each: "Freed 12.3 GB", or the service's reason
+	struct DeleteNote {
+		std::string text;
+		bool ok = true;
+	};
+	std::vector<DeleteNote> take_delete_notes();
+
 private:
+	void follow_deletes();
 	Installs value_;
 	int64_t at_ms_ = 0;
 	uint32_t answers_ = 0;
 	uint64_t revision_ = 0;
+	std::map<int, int> pending_;       // deletion id -> how many answers did not list it (a restarted service forgets them)
+	std::vector<DeleteNote> notes_;
 };
 
 // ---------- ShadowMountPlus ----------
@@ -270,10 +303,31 @@ std::vector<std::string> clearable_installed(const std::vector<Item> &items);
 // listed nothing installable)
 enum class GameState { Installed, NotInstalled, Unknown };
 GameState game_state_of(const std::vector<const Item *> &items);
-// "Delete the downloaded files of Lantern Keeper (12.3 GB)? The installed game stays on your console." The size is left out when it
-// is not known; the second sentence is "It is not installed, so you would need to download it again." for a game that is not
-// installed, and "You would need to download it again." when it is not known
-std::string delete_question(const std::string &name, int64_t size, GameState game);
+// What the service says a deletion would take (installs/delete with preview=1): the question the user is asked names exactly this, and
+// the token ties the deletion to it
+struct DeletePreview {
+	bool valid = false;
+	std::string token;
+	bool job = false;          // a whole download (and every download that shares its folder), not one Install item
+	int64_t bytes = 0;         // measured on disk now
+	int64_t files = 0, folders = 0;
+	int jobs = 0;              // the downloads of the Downloads list that go with it
+	int items = 0;             // the Install items inside it
+	bool unpacked = false;     // it holds an unpacked game (or archives that were unpacked)
+	bool installed = false;    // one of those items is installed on the console
+	std::vector<std::string> paths;
+};
+DeletePreview parse_delete_preview(const json::Value &doc);
+// "Delete the downloaded files of Lantern Keeper: 20 files and the unpacked game, 84.0 GB, shared by 20 downloads? The installed
+// game stays on your console." The scope is the service's own measurement; the parts that do not apply are left out (the
+// unpacked game, the downloads that share the folder). The last sentence is "It is not installed, so you would need to download it
+// again." for a game that is not installed, and "You would need to download it again." when it is not known. `listed` is what the
+// Install list says of the items of that download (game_state_of): together with the service's own answer, installed when either says so
+std::string delete_question(const std::string &name, const DeletePreview &scope, GameState listed = GameState::Unknown);
+// What the console says of the game of a deletion: from the Install items inside it when the service lists them, else not known
+GameState scope_game_state(const DeletePreview &scope);
+// The two answers together: installed when either says so, not installed when one says that and none says installed
+GameState merged(GameState a, GameState b);
 // "Freed 12.3 GB": the toast after a delete (the service's `freed`)
 std::string freed_text(int64_t bytes);
 // What a failed request says as a toast: the service's own sentence
@@ -315,10 +369,14 @@ public:
 	// Takes an item off the Install list. Asks first, in words that say the files stay; "yes" sends installs/dismiss. The
 	// service never touches the files (it answers 409 while the item is being installed, which comes back as a toast).
 	bool ask_dismiss(const Item &item);   // false: it is being installed, so it cannot be taken off (the reason is a toast)
-	// Deletes the downloaded files of an item (never the installed game). Asks first, with the size and what stays: "yes" sends
-	// installs/delete; on success the item leaves the list and a toast says how much was freed, a refusal is a toast in the
-	// service's own words. An item that is busy or whose files are gone is not asked about: the reason is a toast instead.
+	// Deletes the downloaded files of an item (never the installed game). First asks the service what that would take (the files, the
+	// bytes on disk), and then the user, in words that say it: "yes" asks for exactly that (with the service's token) and the service
+	// does it in the background. The item shows "Deleting..." and the result comes in the list the title polls (a toast says how much was
+	// freed); a refusal, and a scope that changed meanwhile, is a toast in the service's own words. An item that is busy or whose files
+	// are gone is not asked about: the reason is a toast instead.
 	bool ask_delete_files(const Item &item);   // false: it could not be asked (the reason is a toast)
+	// The ids of the deletions the service accepted since the last call (the title follows them: InstallsMonitor::expect_delete)
+	std::vector<int> take_deletes();
 	// "Clear installed from list": every installed item leaves the list, nothing is deleted. Asks first; `paths` are the items.
 	bool ask_clear_installed(const std::vector<std::string> &paths);   // false: nothing to clear (a toast says so)
 	void rescan();
@@ -337,6 +395,9 @@ private:
 	Prompt prompt_;
 	std::string path_, destination_;
 	std::string base_path_;
+	std::string delete_token_, delete_path_;   // what the open question is about: the token and the item (never another action's path_)
+	bool previewing_ = false;
+	std::vector<int> deletes_;
 	bool confirmed_ = false;
 	enum class Ask { None, Confirm, BaseFirst, CancelAll, Dismiss, DeleteFiles, ClearInstalled };
 	Ask pending_ = Ask::None;

@@ -185,7 +185,7 @@ void App::enter() {
 // button (Downloads with a finished job), and the few seconds after a download finishes while its items are looked for
 bool App::installs_wanted() const {
 	// (and while an install runs, whatever is on screen: the status strip says so, and finishing is noticed)
-	if (current() == SectionId::Install || ready_.waiting() || install_activity_.any())
+	if (current() == SectionId::Install || ready_.waiting() || install_activity_.any() || installs_.deletes_waiting())
 		return true;
 	if (current() == SectionId::Downloads)
 		for (const dl::Item &item : monitor_.items())
@@ -501,6 +501,10 @@ void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb)
 		navigation_.celebrate = false;
 		celebrate_ = 6.0f;
 	}
+	// debrid-manager: cleaning up. The service accepted a deletion of downloaded files: follow it
+	for (int id : navigation_.deletes)
+		installs_.expect_delete(id);
+	navigation_.deletes.clear();
 	// debrid-manager: Task 10b. A finished download's Install button: the Install section opens on that download
 	if (navigation_.install) {
 		navigation_.install = false;
@@ -577,6 +581,9 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 			if (current() != SectionId::Install) {
 				toasts_.push(text, ToastKind::Info, 6.0f);
 			}
+		// debrid-manager: cleaning up. A deletion of downloaded files the user asked for ended: "Freed 12.3 GB", or why not (in any section)
+		for (const inst::InstallsMonitor::DeleteNote &note : installs_.take_delete_notes())
+			toasts_.push(note.text, note.ok ? ToastKind::Success : ToastKind::Error, note.ok ? 5.0f : 7.0f);
 	}
 	images_.update(dt);
 

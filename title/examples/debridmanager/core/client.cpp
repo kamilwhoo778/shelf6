@@ -233,12 +233,12 @@ Request installs_cancel(const std::string &path) {
 
 Request installs_dismiss(const std::string &path) { return post_request("installs/dismiss", {{"path", path}}, kLongTotalMs); }
 
-// The service deletes while the request waits (a big game on a slow drive takes a while), so it gets longer than a list does
-namespace {
-constexpr int kDeleteTotalMs = 180000;
-}
-Request installs_delete(const std::string &path) { return post_request("installs/delete", {{"path", path}}, kDeleteTotalMs); }
-Request installs_delete_job(int job_id) { return post_request("installs/delete", {{"job", number(job_id)}}, kDeleteTotalMs); }
+// Deleting is asked in two steps and the service does the deleting in the background: both requests are answered at once (the first
+// measures the files, which takes a moment on a big game), so they get the time a list gets
+Request installs_delete_preview(const std::string &path) { return post_request("installs/delete", {{"path", path}, {"preview", "1"}}, kLongTotalMs); }
+Request installs_delete(const std::string &path, const std::string &token) { return post_request("installs/delete", {{"path", path}, {"token", token}}, kLongTotalMs); }
+Request installs_delete_job_preview(int job_id) { return post_request("installs/delete", {{"job", number(job_id)}, {"preview", "1"}}, kLongTotalMs); }
+Request installs_delete_job(int job_id, const std::string &token) { return post_request("installs/delete", {{"job", number(job_id)}, {"token", token}}, kLongTotalMs); }
 
 Request installs_icon(const std::string &path) {
 	Request r = get_request("installs/icon?path=" + encode_component(path), kLongTotalMs);

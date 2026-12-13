@@ -57,6 +57,7 @@ struct Item {
 	bool active = false;    // job_is_active / install_is_active: what "active" means everywhere (never queued)
 	bool running = false;   // downloading, or installing: the states that have a speed and an ETA
 	bool failed = false;    // "failed" (jobs) or "failed" (installs)
+	bool deleting = false;  // its downloaded files are being deleted (the user asked; the service does it): nothing else can be done with it
 	bool indeterminate = false;
 
 	bool has_total() const { return total > 0; }
@@ -108,7 +109,7 @@ enum class ActionKind {
 	Remove,    // Remove from list: saved files stay
 	Stop,      // a running Stream Install: asks first
 	Install,   // a finished download with something the console can install: opens the Install section on it (nothing is sent)
-	DeleteFiles, // Delete downloaded files: asks first (with the size, and whether the game stays); the service deletes through its safe remover
+	DeleteFiles, // Delete downloaded files: asks first (what it would take, and whether the game stays); the service deletes in the background through its safe remover
 };
 
 struct Action {
@@ -135,7 +136,11 @@ const Action *primary_action(const std::vector<Action> &actions);
 
 // The request an action sends (the routes and parameters the 1.x web UI used): jobs/pause|resume|cancel|remove with the
 // id, stream/remove with the stream id (force=1 while it runs), jobs/password and jobs/move.
+// `text`: the password, the folder, or (Delete downloaded files) the token of the question the user said yes to
 Request request_for(const Item &item, ActionKind kind, const std::string &text = std::string());
+// Delete downloaded files asks the service first what deleting this job's files would take (the files, the bytes, the downloads that
+// share its folder): the question names that, and request_for(DeleteFiles, token) asks for exactly that
+Request delete_preview_request(const Item &item);
 // Clear finished: jobs/clear with id 0, as the web page sends it
 Request clear_request();
 

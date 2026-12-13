@@ -74,6 +74,12 @@ struct Navigation {
 		install = true;
 		install_job = job_id;
 	}
+	// The service accepted a deletion of downloaded files (its id): the shell follows it until the list says how it went, and toasts that
+	std::vector<int> deletes;
+	void delete_accepted(int id) {
+		if (id > 0)
+			deletes.push_back(id);
+	}
 };
 
 // What a section may use. Lives as long as the app; hold references, not copies.

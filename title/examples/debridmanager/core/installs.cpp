@@ -78,6 +78,8 @@ Item parse_item(const json::Value &j) {
 	it.deleted_after_install = j.flag("deleted_after_install");
 	it.confirmed = j.flag("confirmed");
 	it.kept_reason = j.str("kept_reason");
+	it.deleting = j.flag("deleting");
+	it.partial = j.flag("partial");
 	return it;
 }
 
@@ -136,6 +138,21 @@ Installs parse_installs(const json::Value &doc) {
 		out.current.percent = cur.has("progress_percent") ? static_cast<int>(std::clamp<int64_t>(cur.integer("progress_percent"), 0, 100)) : -1;
 		out.current.speed = cur.integer("speed");
 	}
+	for (const json::Value &e : doc["deletes"].items()) {
+		DeleteEntry d;
+		d.id = static_cast<int>(e.integer("id"));
+		d.state = e.str("state");
+		d.kind = e.str("kind");
+		d.name = e.str("name");
+		d.path = e.str("path");
+		for (const json::Value &job : e["jobs"].items())
+			d.jobs.push_back(static_cast<int>(job.as_int()));
+		d.freed = e.integer("freed");
+		d.removed_jobs = static_cast<int>(e.integer("removed_jobs"));
+		d.error = e.str("error");
+		d.code = e.str("code");
+		out.deletes.push_back(std::move(d));
+	}
 	return out;
 }
 
@@ -150,6 +167,7 @@ bool InstallsMonitor::observe(const Snapshot &snapshot) {
 	at_ms_ = snapshot.installs.at_ms;
 	value_ = parse_installs(snapshot.installs.value);
 	revision_++;
+	follow_deletes();
 	return true;
 }
 
@@ -159,6 +177,54 @@ std::vector<const Item *> InstallsMonitor::items_of_job(int job_id) const {
 		if (it.job_id == job_id)
 			out.push_back(&it);
 	return out;
+}
+
+void InstallsMonitor::expect_delete(int id) {
+	if (id > 0)
+		pending_[id] = 0;
+}
+
+bool InstallsMonitor::job_deleting(int job_id) const {
+	for (const DeleteEntry &d : value_.deletes)
+		if (d.state == "deleting" && std::find(d.jobs.begin(), d.jobs.end(), job_id) != d.jobs.end())
+			return true;
+	return false;
+}
+
+std::vector<InstallsMonitor::DeleteNote> InstallsMonitor::take_delete_notes() {
+	std::vector<DeleteNote> out;
+	out.swap(notes_);
+	return out;
+}
+
+// Each answer: a deletion that finished says how it went (once); one that the service no longer lists (it restarted, or forgot it) is
+// dropped after a few answers without a word, as the service's list may be older than the request that started it
+void InstallsMonitor::follow_deletes() {
+	for (auto it = pending_.begin(); it != pending_.end();) {
+		const DeleteEntry *entry = nullptr;
+		for (const DeleteEntry &d : value_.deletes)
+			if (d.id == it->first)
+				entry = &d;
+		if (!entry) {
+			it = ++it->second >= 6 ? pending_.erase(it) : std::next(it);
+			continue;
+		}
+		it->second = 0;
+		if (entry->state == "done") {
+			DeleteNote n;
+			n.text = freed_text(entry->freed);
+			notes_.push_back(n);
+			it = pending_.erase(it);
+		} else if (entry->state == "failed") {
+			DeleteNote n;
+			n.ok = false;
+			n.text = entry->error.empty() ? std::string("The downloaded files could not be deleted.") : entry->error;
+			notes_.push_back(n);
+			it = pending_.erase(it);
+		} else {
+			++it;
+		}
+	}
 }
 
 bool InstallsMonitor::job_installable(int job_id) const {
@@ -202,6 +268,13 @@ std::string meta_line(const Item &item) {
 
 Words words_of(const Item &item, double fraction) {
 	Words w;
+	if (item.deleting) {
+		w.chip = "Deleting...";
+		w.tone = Tone::Busy;
+		w.detail = "Deleting the downloaded files";
+		w.hint = "The installed game, if there is one, stays on the console.";
+		return w;
+	}
 	if (item.removed()) {
 		w.chip = "Cleaned up";
 		w.tone = Tone::Good;
@@ -292,6 +365,10 @@ double fraction_of(const Installs &installs, const Item &item) {
 
 Action action_for(const Item &item) {
 	Action a;
+	if (item.deleting) {
+		a.reason = "The downloaded files are being deleted.";
+		return a;
+	}
 	if (item.removed()) {
 		a.reason = "Its files were removed after the install, so it cannot be installed again.";
 		return a;
@@ -313,7 +390,10 @@ Action action_for(const Item &item) {
 		a.kind = library ? ActionKind::AddToLibrary : ActionKind::Install;
 		a.label = library ? "Add to library" : "Install";
 	}
-	if (!item.can_install) {
+	if (item.partial) {
+		a.enabled = false;
+		a.reason = "Some of its files were deleted, so it is not complete. Delete the downloaded files, then download it again.";
+	} else if (!item.can_install) {
 		a.enabled = false;
 		a.reason = library ? "Installing game folders and images needs ShadowMountPlus." : "This cannot be installed right now.";
 	}
@@ -510,7 +590,10 @@ std::vector<Tidy> tidy_for(const Item &item) {
 	Tidy del;
 	del.kind = TidyKind::DeleteFiles;
 	del.label = "Delete downloaded files";
-	if (item.busy()) {
+	if (item.deleting) {
+		remove.enabled = del.enabled = false;
+		remove.reason = del.reason = "The downloaded files are being deleted.";
+	} else if (item.busy()) {
 		remove.enabled = del.enabled = false;
 		remove.reason = del.reason = "This is being installed. Cancel it first.";
 	} else if (item.removed()) {
@@ -529,7 +612,7 @@ bool installed_on_console(const Item &item) {
 std::vector<std::string> clearable_installed(const std::vector<Item> &items) {
 	std::vector<std::string> paths;
 	for (const Item &it : items)
-		if (installed_on_console(it) && !it.busy())
+		if (installed_on_console(it) && !it.busy() && !it.deleting)
 			paths.push_back(it.path);
 	return paths;
 }
@@ -543,10 +626,62 @@ GameState game_state_of(const std::vector<const Item *> &items) {
 	return GameState::NotInstalled;
 }
 
-std::string delete_question(const std::string &name, int64_t size, GameState game) {
-	std::string out = "Delete the downloaded files of " + short_name(name, 40);
-	if (size > 0)
-		out += " (" + format_bytes(size) + ")";
+namespace {
+// 4213 -> "4,213"
+std::string count_text(int64_t n) {
+	std::string digits = std::to_string(n < 0 ? -n : n), out;
+	for (size_t i = 0; i < digits.size(); i++) {
+		if (i > 0 && (digits.size() - i) % 3 == 0)
+			out += ',';
+		out += digits[i];
+	}
+	return (n < 0 ? "-" : "") + out;
+}
+} // namespace
+
+DeletePreview parse_delete_preview(const json::Value &doc) {
+	DeletePreview p;
+	if (!doc.is_object() || !doc.flag("ok") || doc.str("token").empty())
+		return p;
+	p.valid = true;
+	p.token = doc.str("token");
+	p.job = doc.str("kind") == "job";
+	p.bytes = doc.integer("bytes");
+	p.files = doc.integer("files");
+	p.folders = doc.integer("folders");
+	p.jobs = static_cast<int>(doc.integer("job_count"));
+	p.items = static_cast<int>(doc.integer("item_count"));
+	p.unpacked = doc.flag("unpacked");
+	p.installed = doc.flag("installed");
+	for (const json::Value &path : doc["paths"].items())
+		p.paths.push_back(path.as_string());
+	return p;
+}
+
+GameState scope_game_state(const DeletePreview &scope) {
+	if (scope.items <= 0)
+		return GameState::Unknown;
+	return scope.installed ? GameState::Installed : GameState::NotInstalled;
+}
+
+GameState merged(GameState a, GameState b) {
+	if (a == GameState::Installed || b == GameState::Installed)
+		return GameState::Installed;
+	if (a == GameState::NotInstalled || b == GameState::NotInstalled)
+		return GameState::NotInstalled;
+	return GameState::Unknown;
+}
+
+std::string delete_question(const std::string &name, const DeletePreview &scope, GameState listed) {
+	const GameState game = merged(scope_game_state(scope), listed);
+	std::string out = "Delete the downloaded files of " + short_name(name, 40) + ": ";
+	out += scope.files == 1 ? std::string("1 file") : count_text(scope.files) + " files";
+	if (scope.unpacked)
+		out += " and the unpacked game";
+	if (scope.bytes > 0)
+		out += ", " + format_bytes(scope.bytes);
+	if (scope.jobs > 1)
+		out += ", shared by " + std::to_string(scope.jobs) + " downloads";
 	out += "? ";
 	switch (game) {
 	case GameState::Installed: out += "The installed game stays on your console."; break;
@@ -556,7 +691,7 @@ std::string delete_question(const std::string &name, int64_t size, GameState gam
 	return out;
 }
 
-std::string freed_text(int64_t bytes) { return "Freed " + format_bytes(bytes); }
+std::string freed_text(int64_t bytes) { return bytes > 0 ? "Freed " + format_bytes(bytes) : std::string("Deleted the downloaded files."); }
 
 std::string failure_text(const Reply &reply) {
 	if (reply.unreachable)
@@ -660,15 +795,18 @@ void InstallFlow::answer(bool yes) {
 		break;
 	}
 	case Ask::DeleteFiles: {
+		// exactly what the question said: the service refuses it when the files have changed since, and otherwise queues the deletion
 		ToastQueue &toasts = toasts_;
-		router_.submit(api::installs_delete(path_), [this, &toasts](const ActionResult &r) {
+		router_.submit(api::installs_delete(delete_path_, delete_token_), [this, &toasts](const ActionResult &r) {
 			if (r.reply.ok) {
-				accepted_ = true;   // the item has left the list: it is read again, and the free space with it
-				toasts.push(freed_text(r.reply.json.integer("freed")), ToastKind::Success, 5.0f);
+				accepted_ = true;   // the item shows "Deleting...": the list is read again, and the result comes with it
+				deletes_.push_back(static_cast<int>(r.reply.json.integer("id")));
 			} else {
 				toasts.push(failure_text(r.reply), ToastKind::Error, 7.0f);
 			}
 		});
+		delete_token_.clear();
+		delete_path_.clear();
 		break;
 	}
 	case Ask::ClearInstalled: {
@@ -712,18 +850,41 @@ bool InstallFlow::ask_delete_files(const Item &item) {
 			toasts_.push(t.reason, ToastKind::Info, 5.0f);
 			return false;
 		}
-	path_ = item.path;
-	prompt_ = Prompt();
-	prompt_.open = true;
-	prompt_.heading = "Delete downloaded files?";
-	prompt_.body = delete_question(title_of(item), item.size, installed_on_console(item) ? GameState::Installed : GameState::NotInstalled);
-	prompt_.yes = "Delete";
-	prompt_.no = "Keep";
-	prompt_.no_first = true;
-	prompt_.about_all = true;   // the body names it
-	prompt_.danger = true;
-	pending_ = Ask::DeleteFiles;
+	if (previewing_)
+		return false;   // the service is still measuring the last one
+	// First what it would take, measured now; then the question says it
+	previewing_ = true;
+	const std::string path = item.path;
+	const std::string name = title_of(item);
+	const bool installed = installed_on_console(item);
+	ToastQueue &toasts = toasts_;
+	router_.submit(api::installs_delete_preview(path), [this, &toasts, path, name, installed](const ActionResult &r) {
+		previewing_ = false;
+		const DeletePreview scope = parse_delete_preview(r.reply.json);
+		if (!r.reply.ok || !scope.valid) {
+			toasts.push(failure_text(r.reply), ToastKind::Error, 7.0f);
+			return;
+		}
+		delete_token_ = scope.token;
+		delete_path_ = path;
+		prompt_ = Prompt();
+		prompt_.open = true;
+		prompt_.heading = "Delete downloaded files?";
+		prompt_.body = delete_question(name, scope, installed ? GameState::Installed : GameState::NotInstalled);
+		prompt_.yes = "Delete";
+		prompt_.no = "Keep";
+		prompt_.no_first = true;
+		prompt_.about_all = true;   // the body names it
+		prompt_.danger = true;
+		pending_ = Ask::DeleteFiles;
+	});
 	return true;
+}
+
+std::vector<int> InstallFlow::take_deletes() {
+	std::vector<int> out;
+	out.swap(deletes_);
+	return out;
 }
 
 bool InstallFlow::ask_clear_installed(const std::vector<std::string> &paths) {

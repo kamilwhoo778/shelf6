@@ -320,6 +320,7 @@ private:
 	void run(const dl::Action &action, const dl::Item &item, hui::ui::Feedback &fb);
 	bool clear_finished(hui::ui::Feedback &fb);
 	void send(Request request);
+	void ask_delete(const dl::Item &item, hui::ui::Feedback &fb);
 	void send_delete(const dl::Item &item);
 	void open_menu(const dl::Item &item, hui::ui::Feedback &fb);
 	void open_password(const dl::Item &item);
@@ -394,6 +395,12 @@ private:
 	int menu_focus_ = 0;
 	hui::ui::SpringRect menu_pill_;
 
+	// Delete downloaded files: the service is asked what it would take (and gives the token of that), then the question names it
+	bool delete_asking_ = false;       // the service has been asked, the answer is not in yet
+	std::string delete_token_;         // what the open question is about: the delete carries it, and is refused if the files changed
+	bool delete_cue_ = false;          // the question just opened: the sound plays on the next frame
+	uint64_t installs_revision_ = ~0ull;   // the Install list's answer the "Deleting..." chips come from
+
 	// the confirmation
 	bool confirm_open_ = false;
 	uint32_t service_epoch_ = 0;       // the service's start the dialogs' job keys belong to
@@ -441,6 +448,14 @@ void DownloadsSection::apply_filter() {
 
 void DownloadsSection::rebuild() {
 	all_ = context_.downloads.items();
+	// the jobs whose downloaded files the service is deleting now (its list of deletions, polled with the Install list)
+	for (dl::Item &it : all_)
+		if (!it.install && context_.installs.job_deleting(it.id)) {
+			it.deleting = true;
+			it.label = "Deleting...";
+			it.tone = Tone::Busy;
+		}
+	installs_revision_ = context_.installs.revision();
 	counts_ = dl::counts_of(all_);
 	ordered_ = dl::ordered(all_);
 	apply_filter();
@@ -477,19 +492,58 @@ void DownloadsSection::send(Request request) {
 	});
 }
 
-// Delete downloaded files, once it was confirmed: the answer says how much was freed (the job has left the list), a refusal is the
-// service's own sentence
+// Delete downloaded files: first the service says what that would take (the files, the bytes, the downloads that share the folder),
+// and the question names exactly that
+void DownloadsSection::ask_delete(const dl::Item &item, hui::ui::Feedback &fb) {
+	if (delete_asking_)
+		return;   // the last one is still being measured
+	delete_asking_ = true;
+	fb.play(Cue::select);
+	const std::string key = item.key, name = item.name;
+	const uint32_t epoch = context_.downloads.service_epoch();
+	const std::vector<const inst::Item *> listed = context_.installs.items_of_job(item.id);
+	const inst::GameState listed_state = inst::game_state_of(listed);
+	context_.results.submit(dl::delete_preview_request(item), [this, key, name, epoch, listed_state](const ActionResult &r) {
+		delete_asking_ = false;
+		const inst::DeletePreview scope = inst::parse_delete_preview(r.reply.json);
+		if (!r.reply.ok || !scope.valid) {
+			context_.toasts.push(inst::failure_text(r.reply), ToastKind::Error, 7.0f);
+			return;
+		}
+		if (epoch != context_.downloads.service_epoch() || !find(key))
+			return;   // the service restarted, or the job is gone: the question would be about something else
+		dl::Action ask;
+		ask.kind = dl::ActionKind::DeleteFiles;
+		ask.danger = true;
+		ask.confirm = true;
+		ask.heading = "Delete downloaded files?";
+		ask.body = inst::delete_question(name, scope, listed_state);
+		ask.yes = "Delete";
+		ask.no = "Keep";
+		delete_token_ = scope.token;
+		confirm_open_ = true;
+		confirm_key_ = key;
+		confirm_action_ = ask;
+		confirm_focus_ = 1;
+		delete_cue_ = true;
+	});
+}
+
+// Delete downloaded files, once it was confirmed: with the token of the question, so the service refuses when the files changed since.
+// It answers at once that it took the deletion (the job shows "Deleting..."), and how it went arrives with the list (a toast)
 void DownloadsSection::send_delete(const dl::Item &item) {
 	ToastQueue &toasts = context_.toasts;
 	DataSource &source = context_.source;
-	context_.results.submit(dl::request_for(item, dl::ActionKind::DeleteFiles), [&toasts, &source](const ActionResult &r) {
+	Navigation &navigation = context_.navigation;
+	context_.results.submit(dl::request_for(item, dl::ActionKind::DeleteFiles, delete_token_), [&toasts, &source, &navigation](const ActionResult &r) {
 		if (r.reply.ok) {
-			toasts.push(inst::freed_text(r.reply.json.integer("freed")), ToastKind::Success, 5.0f);
-			source.refresh();   // the list and the free space are read again at once
+			navigation.delete_accepted(static_cast<int>(r.reply.json.integer("id")));
+			source.refresh();   // the list is read again at once
 		} else {
 			toasts.push(inst::failure_text(r.reply), ToastKind::Error, 7.0f);
 		}
 	});
+	delete_token_.clear();
 }
 
 void DownloadsSection::open_menu(const dl::Item &item, hui::ui::Feedback &fb) {
@@ -543,22 +597,11 @@ void DownloadsSection::run(const dl::Action &action, const dl::Item &item, hui::
 		confirm_focus_ = 1;
 		fb.play(Cue::modal_open);
 		return;
-	case dl::ActionKind::DeleteFiles: {
-		// the service deletes the job's files through its safe remover: asks first, with the size and what stays
-		const std::vector<const inst::Item *> listed = context_.installs.items_of_job(item.id);
-		dl::Action ask = action;
-		ask.confirm = true;
-		ask.heading = "Delete downloaded files?";
-		ask.body = inst::delete_question(item.name, std::max(item.total, item.done), inst::game_state_of(listed));
-		ask.yes = "Delete";
-		ask.no = "Keep";
-		confirm_open_ = true;
-		confirm_key_ = item.key;
-		confirm_action_ = ask;
-		confirm_focus_ = 1;
-		fb.play(Cue::modal_open);
+	case dl::ActionKind::DeleteFiles:
+		// the service deletes the job's files through its safe remover: it says what that takes, then the question is asked
+		menu_open_ = false;
+		ask_delete(item, fb);
 		return;
-	}
 	case dl::ActionKind::Remove:
 		if (kConfirmRemove) {
 			dl::Action ask = action;
@@ -626,10 +669,14 @@ void DownloadsSection::update(const SectionFrame &f) {
 	connected_ = f.snapshot.connected();
 	want_rail_ = false;
 
-	if (context_.downloads.revision() != revision_)
+	if (context_.downloads.revision() != revision_ || context_.installs.revision() != installs_revision_)
 		rebuild();
 	else
 		since_poll_ += dt;
+	if (delete_cue_) {
+		delete_cue_ = false;
+		f.feedback.play(Cue::modal_open);
+	}
 
 	// the focused card keeps its place when the list changes under it
 	const int n = static_cast<int>(rows_.size());

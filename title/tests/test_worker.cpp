@@ -221,6 +221,29 @@ TEST(worker_asks_for_installs_only_while_they_are_wanted) {
 	CHECK_EQ(rig.transport->count("GET installs"), before + 4);
 }
 
+// debrid-manager: cleaning up. A deletion of downloaded files runs on the service: while one is "deleting" (or an item says so) the list is
+// asked for every second, so the result (and the toast) comes quickly; once it is over, every 3 s again.
+TEST(worker_polls_installs_every_second_while_downloaded_files_are_being_deleted) {
+	Rig rig;
+	rig.worker->step();
+	rig.worker->set_installs_wanted(true);
+	rig.transport->routes["GET installs"] = answer(200, "{\"ok\":true,\"items\":[{\"path\":\"/a.pkg\",\"state\":\"ready\",\"deleting\":true}],\"installing\":0,"
+	                                                     "\"deletes\":[{\"id\":7,\"state\":\"deleting\",\"jobs\":[]}]}");
+	rig.advance(100);
+	rig.advance(3000);
+	const int before = rig.transport->count("GET installs");
+	rig.advance(1000, 3);
+	CHECK_EQ(rig.transport->count("GET installs"), before + 3);
+	// the deletion's result is in: calm again
+	rig.transport->routes["GET installs"] = answer(200, "{\"ok\":true,\"items\":[],\"installing\":0,\"deletes\":[{\"id\":7,\"state\":\"done\",\"freed\":1,\"jobs\":[]}]}");
+	rig.advance(1000);
+	const int after = rig.transport->count("GET installs");
+	rig.advance(1000, 2);
+	CHECK_EQ(rig.transport->count("GET installs"), after);
+	rig.advance(1000, 1);
+	CHECK_EQ(rig.transport->count("GET installs"), after + 1);
+}
+
 TEST(worker_a_failed_installs_poll_keeps_the_last_list_and_an_action_polls_again_at_once) {
 	Rig rig;
 	rig.worker->step();   // connects: the transport exists

@@ -706,7 +706,6 @@ TEST(a_refused_dismissal_comes_back_as_the_services_sentence) {
 
 namespace {
 const char *kEmberPkg = "/data/debrid-manager/downloads/Ember.Frontier/Ember.Frontier.pkg";
-const char *kDeleteBody = "{\"ok\":true,\"freed\":13207024435,\"removed_jobs\":0}";
 
 std::vector<std::string> tidy_labels(const Item &item, bool enabled_only = true) {
 	std::vector<std::string> out;
@@ -747,89 +746,152 @@ TEST(what_can_be_cleaned_up_depends_on_the_state_of_the_item) {
 	}
 }
 
-TEST(the_question_names_the_size_and_whether_the_game_stays) {
-	CHECK_EQ(delete_question("Lantern Keeper", 13207024435, GameState::Installed),
-	         std::string("Delete the downloaded files of Lantern Keeper (12.3 GB)? The installed game stays on your console."));
-	CHECK_EQ(delete_question("Lantern Keeper", 13207024435, GameState::NotInstalled),
-	         std::string("Delete the downloaded files of Lantern Keeper (12.3 GB)? It is not installed, so you would need to download it again."));
-	CHECK_EQ(delete_question("Lantern.Keeper.zip", 0, GameState::Unknown),
-	         std::string("Delete the downloaded files of Lantern.Keeper.zip? You would need to download it again."));
+namespace {
+// What the service answers to "what would deleting these files take" (installs/delete with preview=1): `scope` is its JSON members
+std::string preview_body(const std::string &scope, const std::string &token = "9f3a51c0d2b7e481") {
+	return "{\"ok\":true,\"preview\":true,\"token\":\"" + token + "\"," + scope + "}";
+}
+const char *kEmberScope = "\"kind\":\"item\",\"name\":\"Ember.Frontier.pkg\",\"bytes\":56264071577,\"files\":1,\"folders\":0,\"unpacked\":false,\"installed\":true,"
+                          "\"paths\":[\"/data/debrid-manager/downloads/Ember.Frontier/Ember.Frontier.pkg\"],\"path_count\":1,\"job_count\":0,\"item_count\":1";
+const char *kAccepted = "{\"ok\":true,\"deleting\":true,\"id\":7,\"name\":\"Ember.Frontier.pkg\",\"bytes\":56264071577}";
+
+// The service as the title meets it: the same route answers the question (preview=1, 200) and then the deletion (with the token, with
+// the status the service gives it: 202 when it took it, 409 when it refuses)
+void serve_delete(Rig &rig, const std::string &preview, const std::string &deletion, int deletion_status = 200) {
+	std::shared_ptr<FixtureService> svc = rig.service;
+	rig.source->respond([svc, preview, deletion, deletion_status](const Request &r) {
+		if (r.path != "installs/delete")
+			return (*svc)(r);
+		svc->requests.push_back(r);
+		bool asking = false;
+		for (const auto &field : r.form)
+			if (field.first == "preview")
+				asking = true;
+		return std::optional<FixedSource::Answer>(FixedSource::Answer{refusal_reply(asking ? 200 : deletion_status, asking ? preview : deletion), 0.0});
+	});
+}
+
+DeletePreview scope_of(const std::string &scope) { return parse_delete_preview(parse(preview_body(scope))); }
+} // namespace
+
+TEST(the_question_names_what_a_deletion_would_take_in_plain_words) {
+	// the shared folder of a season: the files, the unpacked game, the size, the downloads that go with it
+	DeletePreview many = scope_of("\"kind\":\"job\",\"bytes\":90194313216,\"files\":20,\"folders\":1,\"unpacked\":true,\"installed\":true,\"job_count\":20,\"item_count\":1");
+	CHECK(many.valid && many.job && many.unpacked && many.installed);
+	CHECK_EQ(many.files, int64_t(20));
+	CHECK_EQ(many.jobs, 20);
+	CHECK_EQ(delete_question("Lantern Keeper", many, GameState::Installed),
+	         std::string("Delete the downloaded files of Lantern Keeper: 20 files and the unpacked game, 84.0 GB, shared by 20 downloads? The installed game stays on your console."));
+	// one package: no unpacked game, nobody shares it
+	const DeletePreview one = scope_of("\"kind\":\"item\",\"bytes\":13207024435,\"files\":1,\"folders\":0,\"unpacked\":false,\"installed\":false,\"job_count\":1,\"item_count\":1");
+	CHECK_EQ(delete_question("Lantern Keeper", one, GameState::NotInstalled),
+	         std::string("Delete the downloaded files of Lantern Keeper: 1 file, 12.3 GB? It is not installed, so you would need to download it again."));
+	// thousands are grouped; a size the service could not measure is left out; the console's answer is not known
+	const DeletePreview big = scope_of("\"kind\":\"item\",\"bytes\":0,\"files\":4213,\"unpacked\":true,\"job_count\":2,\"item_count\":0");
+	CHECK_EQ(delete_question("Lantern.Keeper.zip", big, GameState::Unknown),
+	         std::string("Delete the downloaded files of Lantern.Keeper.zip: 4,213 files and the unpacked game, shared by 2 downloads? You would need to download it again."));
+	// an answer that is not a preview (a refusal, no token) is not one
+	CHECK(!parse_delete_preview(parse("{\"ok\":false,\"error\":\"x\",\"code\":\"unchecked\"}")).valid);
+	CHECK(!parse_delete_preview(parse("{\"ok\":true,\"preview\":true,\"bytes\":1}")).valid);
+	// what the console says of the items inside the scope; the Install list adds to it
+	CHECK(scope_game_state(many) == GameState::Installed);
+	CHECK(scope_game_state(one) == GameState::NotInstalled);
+	CHECK(scope_game_state(big) == GameState::Unknown);
+	CHECK(merged(GameState::Unknown, GameState::NotInstalled) == GameState::NotInstalled);
+	CHECK(merged(GameState::NotInstalled, GameState::Installed) == GameState::Installed);
+	CHECK(merged(GameState::Unknown, GameState::Unknown) == GameState::Unknown);
 	CHECK_EQ(freed_text(13207024435), std::string("Freed 12.3 GB"));
 	// what the console says of a download that lists several things: installed when any of them is
 	const Installs in = ready();
-	CHECK(game_state_of({}) == GameState::Unknown);
+	CHECK(game_state_of(std::vector<const Item *>{}) == GameState::Unknown);
 	CHECK(game_state_of({find(in, "Lantern.Keeper.pkg")}) == GameState::NotInstalled);
 	CHECK(game_state_of({find(in, "Lantern.Keeper.pkg"), find(in, "Neon.District")}) == GameState::Installed);
 	CHECK(game_state_of({find(in, "Ember.Frontier.pkg")}) == GameState::Installed);
 }
 
-TEST(deleting_the_files_of_an_installed_item_asks_first_and_says_the_game_stays) {
+TEST(deleting_the_files_of_an_installed_item_asks_the_service_then_the_user_and_sends_the_token) {
 	Rig rig;
-	rig.service->body("installs/delete", kDeleteBody);
+	serve_delete(rig, preview_body(kEmberScope), kAccepted, 202);
 	const Installs in = ready();
 	const Item &it = *find(in, "Ember.Frontier.pkg");   // the console has it
 	CHECK(rig.flow->ask_delete_files(it));
+	// first the service is asked what it would take: nothing is deleted, nothing is asked of the user yet
+	CHECK_EQ(rig.count("installs/delete"), 1u);
+	CHECK_EQ(rig.form_of("installs/delete"), std::string("path=%2Fdata%2Fdebrid-manager%2Fdownloads%2FEmber.Frontier%2FEmber.Frontier.pkg&preview=1"));
+	CHECK(!rig.flow->prompt().open);
+	rig.settle();
 	const Prompt &p = rig.flow->prompt();
 	CHECK(p.open);
 	CHECK_EQ(p.heading, std::string("Delete downloaded files?"));
-	CHECK_EQ(p.body, std::string("Delete the downloaded files of Ember Frontier (52.4 GB)? The installed game stays on your console."));
+	CHECK_EQ(p.body, std::string("Delete the downloaded files of Ember Frontier: 1 file, 52.4 GB? The installed game stays on your console."));
 	CHECK_EQ(p.yes, std::string("Delete"));
 	CHECK_EQ(p.no, std::string("Keep"));
 	CHECK(p.danger);       // the screen draws Delete as the destructive choice
 	CHECK(p.no_first);     // and the focus starts on Keep
 	CHECK(p.about_all);    // the body names the item: the screen does not name it twice
-	CHECK_EQ(rig.count("installs/delete"), 0u);   // asking sends nothing
-	// Keep: nothing is sent, nothing changes
+	CHECK_EQ(rig.count("installs/delete"), 1u);   // still only the question
+	// Keep: nothing more is sent, nothing changes
 	rig.flow->answer(false);
 	rig.settle();
 	CHECK(!rig.flow->prompt().open);
-	CHECK_EQ(rig.count("installs/delete"), 0u);
+	CHECK_EQ(rig.count("installs/delete"), 1u);
 	CHECK(!rig.flow->take_accepted());
+	CHECK(rig.flow->take_deletes().empty());
 	CHECK(rig.toasts.empty());
-	// Delete: one request that names the item, the list is read again, a toast says how much was freed
+	// Delete: one request that names the item and carries the token of that question; the service takes it and answers at once
 	CHECK(rig.flow->ask_delete_files(it));
+	rig.settle();
 	rig.flow->answer(true);
 	rig.settle();
-	CHECK_EQ(rig.count("installs/delete"), 1u);
-	CHECK_EQ(rig.form_of("installs/delete"), std::string("path=%2Fdata%2Fdebrid-manager%2Fdownloads%2FEmber.Frontier%2FEmber.Frontier.pkg"));
-	CHECK(rig.flow->take_accepted());
-	CHECK_EQ(rig.toasts.items().size(), (size_t)1);
-	CHECK_EQ(rig.toasts.items()[0].text, std::string("Freed 12.3 GB"));
-	CHECK(rig.toasts.items()[0].kind == ToastKind::Success);
-	// nothing but that one request was sent: it never uninstalls, never asks for anything else
+	CHECK_EQ(rig.count("installs/delete"), 3u);
+	CHECK_EQ(rig.form_of("installs/delete", 2), std::string("path=%2Fdata%2Fdebrid-manager%2Fdownloads%2FEmber.Frontier%2FEmber.Frontier.pkg&token=9f3a51c0d2b7e481"));
+	CHECK(rig.flow->take_accepted());              // the list is read again: the item says "Deleting..."
+	const std::vector<int> taken = rig.flow->take_deletes();
+	CHECK_EQ(taken.size(), (size_t)1);
+	CHECK_EQ(taken[0], 7);                          // the id the result is followed by
+	CHECK(rig.toasts.empty());                      // the answer is not a result: no "Freed" yet
+	// nothing but that route was used: it never uninstalls, never asks for anything else
 	for (const Request &r : rig.source->submitted)
 		CHECK(r.path == "installs/delete");
 }
 
-TEST(deleting_the_files_of_an_item_that_is_not_installed_says_it_would_have_to_be_downloaded_again) {
+TEST(the_question_of_a_download_that_shares_its_folder_says_so) {
 	Rig rig;
+	serve_delete(rig, preview_body("\"kind\":\"item\",\"bytes\":90194313216,\"files\":20,\"folders\":1,\"unpacked\":true,\"installed\":false,\"job_count\":20,\"item_count\":1"), kAccepted, 202);
 	const Installs in = ready();
 	CHECK(rig.flow->ask_delete_files(*find(in, "Lantern.Keeper.pkg")));
+	rig.settle();
 	CHECK_EQ(rig.flow->prompt().body,
-	         std::string("Delete the downloaded files of Lantern Keeper (18.6 GB)? It is not installed, so you would need to download it again."));
+	         std::string("Delete the downloaded files of Lantern Keeper: 20 files and the unpacked game, 84.0 GB, shared by 20 downloads? "
+	                     "It is not installed, so you would need to download it again."));
 	CHECK(rig.flow->prompt().danger && rig.flow->prompt().no_first);
-	// a failed one is not installed either; a game folder is asked about by its title too
-	CHECK(rig.flow->ask_delete_files(*find(in, "Hollow.Crown.pkg")));
-	CHECK(rig.flow->prompt().body.find("It is not installed, so you would need to download it again.") != std::string::npos);
-	CHECK(rig.flow->ask_delete_files(*find(in, "Tidal.Vault")));
-	CHECK(rig.flow->prompt().body.compare(0, 51, "Delete the downloaded files of Tidal Vault (36.5 GB") == 0);
 	rig.flow->answer(false);
-	CHECK_EQ(rig.count("installs/delete"), 0u);
+	CHECK_EQ(rig.count("installs/delete"), 1u);
 }
 
-TEST(a_refused_delete_comes_back_as_the_services_reason_and_the_item_stays) {
+TEST(a_refusal_to_say_what_a_delete_would_take_is_a_toast_and_no_question) {
 	Rig rig;
-	rig.service->body("installs/delete",
-	                  "{\"ok\":false,\"error\":\"The console runs this game from these files, so they stay.\",\"code\":\"in_place\"}", 409);
+	// (the service answers a refusal to the question itself)
+	rig.service->body("installs/delete", "{\"ok\":false,\"error\":\"The console runs this game from these files, so they stay.\",\"code\":\"in_place\"}", 409);
 	const Installs in = ready();
 	CHECK(rig.flow->ask_delete_files(*find(in, "Lantern.Keeper.pkg")));
-	rig.flow->answer(true);
 	rig.settle();
-	CHECK_EQ(rig.count("installs/delete"), 1u);
-	CHECK(!rig.flow->take_accepted());   // the list is not read as if something had gone
+	CHECK(!rig.flow->prompt().open);
+	CHECK_EQ(rig.count("installs/delete"), 1u);   // asked once, and nothing was sent to delete
+	CHECK(!rig.flow->take_accepted());
 	CHECK_EQ(rig.toasts.items().size(), (size_t)1);
 	CHECK_EQ(rig.toasts.items()[0].text, std::string("The console runs this game from these files, so they stay."));
 	CHECK(rig.toasts.items()[0].kind == ToastKind::Error);
+	// doubt is said in the service's own words too (it may not know whether the console runs a game from there)
+	Rig doubt;
+	doubt.service->body("installs/delete",
+	                    "{\"ok\":false,\"error\":\"Debrid Manager can't check that the console doesn't run a game from these files, so they stay. Try again once ShadowMountPlus is running.\",\"code\":\"unchecked\"}", 409);
+	CHECK(doubt.flow->ask_delete_files(*find(in, "Lantern.Keeper.pkg")));
+	doubt.settle();
+	CHECK(!doubt.flow->prompt().open);
+	CHECK_EQ(doubt.toasts.items().size(), (size_t)1);
+	CHECK_EQ(doubt.toasts.items()[0].text,
+	         std::string("Debrid Manager can't check that the console doesn't run a game from these files, so they stay. Try again once ShadowMountPlus is running."));
 	// the service not answering at all is said in plain words too
 	Rig down;
 	down.source->respond([](const Request &) {
@@ -838,11 +900,44 @@ TEST(a_refused_delete_comes_back_as_the_services_reason_and_the_item_stays) {
 		return std::optional<FixedSource::Answer>(FixedSource::Answer{nothing, 0.0});
 	});
 	CHECK(down.flow->ask_delete_files(*find(in, "Lantern.Keeper.pkg")));
-	down.flow->answer(true);
 	down.settle();
-	CHECK(!down.flow->take_accepted());
+	CHECK(!down.flow->prompt().open);
 	CHECK_EQ(down.toasts.items().size(), (size_t)1);
 	CHECK_EQ(down.toasts.items()[0].text, std::string("The Debrid Manager service did not answer."));
+}
+
+TEST(a_delete_the_service_refuses_after_the_question_is_a_toast_and_the_item_stays) {
+	// the files changed between the question and the answer (409 changed), or something started working on them
+	Rig rig;
+	serve_delete(rig, preview_body(kEmberScope),
+	             "{\"ok\":false,\"error\":\"What would be deleted has changed since you were asked. Ask again.\",\"code\":\"changed\"}", 409);
+	const Installs in = ready();
+	CHECK(rig.flow->ask_delete_files(*find(in, "Ember.Frontier.pkg")));
+	rig.settle();
+	CHECK(rig.flow->prompt().open);
+	rig.flow->answer(true);
+	rig.settle();
+	CHECK_EQ(rig.count("installs/delete"), 2u);
+	CHECK(!rig.flow->take_accepted());   // the list is not read as if something had gone
+	CHECK(rig.flow->take_deletes().empty());
+	CHECK_EQ(rig.toasts.items().size(), (size_t)1);
+	CHECK_EQ(rig.toasts.items()[0].text, std::string("What would be deleted has changed since you were asked. Ask again."));
+	CHECK(rig.toasts.items()[0].kind == ToastKind::Error);
+	// a token is only used once: a second yes (a double press) sends nothing
+	rig.flow->answer(true);
+	rig.settle();
+	CHECK_EQ(rig.count("installs/delete"), 2u);
+}
+
+TEST(a_second_question_waits_for_the_first_to_be_measured) {
+	Rig rig;
+	serve_delete(rig, preview_body(kEmberScope), kAccepted, 202);
+	const Installs in = ready();
+	CHECK(rig.flow->ask_delete_files(*find(in, "Ember.Frontier.pkg")));
+	CHECK(!rig.flow->ask_delete_files(*find(in, "Lantern.Keeper.pkg")));   // the service is still measuring the first
+	CHECK_EQ(rig.count("installs/delete"), 1u);
+	rig.settle();
+	CHECK(rig.flow->prompt().open);
 }
 
 TEST(an_item_being_installed_or_already_cleaned_up_is_not_asked_about_deleting) {
@@ -865,6 +960,127 @@ TEST(an_item_being_installed_or_already_cleaned_up_is_not_asked_about_deleting) 
 	// the ordinary removal is still asked for an item that rests
 	CHECK(rig.flow->ask_dismiss(*find(in, "Nightfall.Loop.pkg")));
 	CHECK(rig.flow->prompt().open);
+}
+
+TEST(an_item_whose_files_are_being_deleted_says_so_and_offers_nothing) {
+	const Installs in = ready();
+	Item it = *find(in, "Lantern.Keeper.pkg");
+	CHECK(!it.deleting);
+	it.deleting = true;
+	const Words w = words_of(it, -1.0);
+	CHECK_EQ(w.chip, std::string("Deleting..."));
+	CHECK(w.tone == Tone::Busy);
+	CHECK(!w.detail.empty());
+	const Action a = action_for(it);
+	CHECK(a.kind == ActionKind::None);
+	CHECK(!a.reason.empty());
+	for (const Tidy &t : tidy_for(it)) {
+		CHECK(!t.enabled);   // not asked twice, not taken off the list under the deletion
+		CHECK_EQ(t.reason, std::string("The downloaded files are being deleted."));
+	}
+	// ... and an installed one is not cleared from the list while it goes
+	Item installed = *find(in, "Ember.Frontier.pkg");
+	std::vector<Item> items{installed};
+	CHECK_EQ(clearable_installed(items).size(), (size_t)1);
+	items[0].deleting = true;
+	CHECK(clearable_installed(items).empty());
+	// the service's answer says it: "deleting" on an item, and the list of deletions
+	json::Value doc = parse("{\"revision\":3,\"items\":[{\"path\":\"/d/a.pkg\",\"name\":\"a.pkg\",\"state\":\"ready\",\"deleting\":true},{\"path\":\"/d/b.pkg\",\"name\":\"b.pkg\",\"state\":\"ready\"}],"
+	                       "\"deletes\":[{\"id\":7,\"state\":\"deleting\",\"kind\":\"job\",\"name\":\"a.zip\",\"path\":\"\",\"jobs\":[4,5],\"freed\":0,\"removed_jobs\":0,\"error\":\"\",\"code\":\"\"},"
+	                       "{\"id\":6,\"state\":\"failed\",\"kind\":\"item\",\"name\":\"c.pkg\",\"path\":\"/d/c.pkg\",\"jobs\":[],\"freed\":0,\"removed_jobs\":0,\"error\":\"Another install still needs these files.\",\"code\":\"busy\"}]}");
+	const Installs parsed = parse_installs(doc);
+	CHECK(parsed.items[0].deleting && !parsed.items[1].deleting);
+	CHECK_EQ(parsed.deletes.size(), (size_t)2);
+	CHECK_EQ(parsed.deletes[0].id, 7);
+	CHECK_EQ(parsed.deletes[0].state, std::string("deleting"));
+	CHECK_EQ(parsed.deletes[0].jobs.size(), (size_t)2);
+	CHECK_EQ(parsed.deletes[1].error, std::string("Another install still needs these files."));
+}
+
+TEST(an_item_a_deletion_only_partly_took_cannot_be_installed_but_can_be_deleted_again) {
+	const Installs in = parse_installs(parse("{\"revision\":1,\"items\":[{\"path\":\"/d/g\",\"name\":\"g\",\"source_type\":\"folder\",\"state\":\"failed\","
+	                                         "\"error\":\"Some of its files could not be deleted, so it is not complete any more. Delete the downloaded files again to remove the rest.\","
+	                                         "\"can_install\":false,\"partial\":true}]}"));
+	const Item &it = in.items[0];
+	CHECK(it.partial);
+	const Action a = action_for(it);
+	CHECK(!a.enabled);
+	CHECK_EQ(a.reason, std::string("Some of its files were deleted, so it is not complete. Delete the downloaded files, then download it again."));
+	// deleting what is left is still offered
+	for (const Tidy &t : tidy_for(it))
+		CHECK(t.enabled);
+}
+
+namespace {
+Snapshot installs_answer(const std::string &deletes, uint32_t answers, int64_t at_ms) {
+	Snapshot s;
+	s.installs.value = parse("{\"revision\":" + std::to_string(answers) + ",\"items\":[],\"deletes\":" + deletes + "}");
+	s.installs.at_ms = at_ms;
+	s.installs_answers = answers;
+	return s;
+}
+std::string delete_entry(int id, const std::string &state, int64_t freed = 0, const std::string &error = "", const std::string &jobs = "[]") {
+	return "{\"id\":" + std::to_string(id) + ",\"state\":\"" + state + "\",\"kind\":\"item\",\"name\":\"x\",\"path\":\"/d/x.pkg\",\"jobs\":" + jobs + ",\"freed\":" + std::to_string(freed) +
+	       ",\"removed_jobs\":0,\"error\":\"" + error + "\",\"code\":\"\"}";
+}
+} // namespace
+
+TEST(a_deletion_is_followed_in_the_list_until_it_says_how_it_went) {
+	InstallsMonitor m;
+	CHECK(!m.deletes_waiting());
+	m.expect_delete(7);
+	CHECK(m.deletes_waiting());   // the title keeps asking for the list
+	// running: the download is "being deleted", no result yet
+	CHECK(m.observe(installs_answer("[" + delete_entry(7, "deleting", 0, "", "[22]") + "]", 1, 1000)));
+	CHECK(m.job_deleting(22));
+	CHECK(!m.job_deleting(23));
+	CHECK(m.deletes_waiting());
+	CHECK(m.take_delete_notes().empty());
+	// done: one note, "Freed 12.3 GB", once, and the title stops asking
+	CHECK(m.observe(installs_answer("[" + delete_entry(7, "done", 13207024435) + "]", 2, 2000)));
+	CHECK(!m.job_deleting(22));
+	CHECK(!m.deletes_waiting());
+	std::vector<InstallsMonitor::DeleteNote> notes = m.take_delete_notes();
+	CHECK_EQ(notes.size(), (size_t)1);
+	CHECK_EQ(notes[0].text, std::string("Freed 12.3 GB"));
+	CHECK(notes[0].ok);
+	CHECK(m.take_delete_notes().empty());
+	// the result stays in the service's list for a while: the same answer again says nothing more
+	CHECK(m.observe(installs_answer("[" + delete_entry(7, "done", 13207024435) + "]", 3, 3000)));
+	CHECK(m.take_delete_notes().empty());
+	// failed: the service's reason
+	m.expect_delete(8);
+	CHECK(m.observe(installs_answer("[" + delete_entry(8, "failed", 0, "Another install still needs these files.") + "]", 4, 4000)));
+	notes = m.take_delete_notes();
+	CHECK_EQ(notes.size(), (size_t)1);
+	CHECK_EQ(notes[0].text, std::string("Another install still needs these files."));
+	CHECK(!notes[0].ok);
+	CHECK(!m.deletes_waiting());
+	// a failure with no reason still says something in plain words
+	m.expect_delete(9);
+	CHECK(m.observe(installs_answer("[" + delete_entry(9, "failed") + "]", 5, 5000)));
+	notes = m.take_delete_notes();
+	CHECK_EQ(notes.size(), (size_t)1);
+	CHECK_EQ(notes[0].text, std::string("The downloaded files could not be deleted."));
+	// two at once are told in order, each once
+	m.expect_delete(10);
+	m.expect_delete(11);
+	CHECK(m.observe(installs_answer("[" + delete_entry(10, "done", 1048576) + "," + delete_entry(11, "deleting") + "]", 6, 6000)));
+	CHECK_EQ(m.take_delete_notes().size(), (size_t)1);
+	CHECK(m.deletes_waiting());
+	CHECK(m.observe(installs_answer("[" + delete_entry(10, "done", 1048576) + "," + delete_entry(11, "done", 2097152) + "]", 7, 7000)));
+	notes = m.take_delete_notes();
+	CHECK_EQ(notes.size(), (size_t)1);
+	CHECK_EQ(notes[0].text, std::string("Freed 2.0 MB"));
+	CHECK(!m.deletes_waiting());
+	// a service that restarted forgets its deletions: the title gives up after a few answers without it, saying nothing it does not know
+	m.expect_delete(12);
+	for (uint32_t i = 0; i < 6; i++) {
+		CHECK(m.deletes_waiting());
+		CHECK(m.observe(installs_answer("[]", 8 + i, 8000 + i * 1000)));
+	}
+	CHECK(!m.deletes_waiting());
+	CHECK(m.take_delete_notes().empty());
 }
 
 TEST(clear_installed_takes_every_installed_item_off_the_list_and_deletes_nothing) {
@@ -1067,17 +1283,27 @@ TEST(install_requests_are_what_the_service_takes) {
 	CHECK(r.post);
 	CHECK_EQ(r.path, "installs/dismiss");
 	CHECK_EQ(encode_form(r.form), "path=%2Fdata%2Fa+b%2Fx.pkg");
-	// deleting the files: one route for an item and for a whole download, with room to wait while the service deletes
-	r = api::installs_delete("/data/a b/x.pkg");
+	// deleting the files: one route for an item and for a whole download, in two steps (what it would take, then the deletion with the
+	// token of that), both answered at once: the service deletes in the background
+	r = api::installs_delete_preview("/data/a b/x.pkg");
 	CHECK(r.post);
 	CHECK_EQ(r.path, "installs/delete");
-	CHECK_EQ(encode_form(r.form), "path=%2Fdata%2Fa+b%2Fx.pkg");
-	CHECK(r.total_ms > kLongTotalMs);
-	r = api::installs_delete_job(41);
+	CHECK_EQ(encode_form(r.form), "path=%2Fdata%2Fa+b%2Fx.pkg&preview=1");
+	CHECK_EQ(r.total_ms, kLongTotalMs);
+	r = api::installs_delete("/data/a b/x.pkg", "9f3a51c0d2b7e481");
 	CHECK(r.post);
 	CHECK_EQ(r.path, "installs/delete");
-	CHECK_EQ(encode_form(r.form), "job=41");
-	CHECK(r.total_ms > kLongTotalMs);
+	CHECK_EQ(encode_form(r.form), "path=%2Fdata%2Fa+b%2Fx.pkg&token=9f3a51c0d2b7e481");
+	CHECK_EQ(r.total_ms, kLongTotalMs);
+	r = api::installs_delete_job_preview(41);
+	CHECK(r.post);
+	CHECK_EQ(r.path, "installs/delete");
+	CHECK_EQ(encode_form(r.form), "job=41&preview=1");
+	r = api::installs_delete_job(41, "0a1b2c3d4e5f6071");
+	CHECK(r.post);
+	CHECK_EQ(r.path, "installs/delete");
+	CHECK_EQ(encode_form(r.form), "job=41&token=0a1b2c3d4e5f6071");
+	CHECK_EQ(r.total_ms, kLongTotalMs);
 }
 
 TEST(a_file_answer_is_bytes_a_404_is_a_sentence) {
