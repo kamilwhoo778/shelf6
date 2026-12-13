@@ -160,5 +160,57 @@ case_dir; cp "$fx"/old.part*.rar "$c/"
 run "$c" old.part1.rar 1 20111
 check "rar, three parts: the room of its real size (20111) is enough, though the parts weigh more (rc $rc $out)" test $rc -eq 0
 
+# FAT32 does not hold a file of 4 GiB or more, however much room there is. The biggest file is read from the headers, so the set is
+# refused in the FAT32 words before anything is written, and the archive stays. A real zip holding a 4 GiB file (a few MB packed):
+case_dir
+python3 -I - "$c/huge.zip" <<'PY'
+import sys, zipfile
+chunk = b"\0" * (1 << 20)
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+    with z.open("huge.bin", "w", force_zip64=True) as f:
+        for _ in range(4100):
+            f.write(chunk)
+PY
+export UNPACK_FAT32=1
+run "$c" huge.zip 1 900000000000
+check "FAT32: a zip holding a file over 4 GiB is refused before anything is written, in the FAT32 words (rc $rc $out)" \
+    bash -c "[[ $rc == 2 && '$out' == *FAT32* ]] && [[ -f $c/huge.zip && \$(ls $c | wc -l) -eq 1 ]]"
+unset UNPACK_FAT32
+rm -f "$c/huge.zip"
+# the same rule with a lowered limit, so both formats can be tried with small files: the limit is the size from which it does not fit
+case_dir; head -c 5000000 /dev/zero > "$work/zeros.bin"; mkzip "$c/zeros.zip" "zeros.bin=$work/zeros.bin"; rm -f "$work/zeros.bin"
+export UNPACK_FAT32=1 UNPACK_FAT32_LIMIT=5000000
+run "$c" zeros.zip 1 100000000
+check "FAT32: a zip file of exactly the limit does not fit (rc $rc $out)" \
+    bash -c "[[ $rc == 2 && '$out' == *FAT32* ]] && [[ -f $c/zeros.zip && ! -e $c/zeros.bin ]]"
+export UNPACK_FAT32_LIMIT=5000001
+run "$c" zeros.zip 1 100000000
+check "FAT32: one byte under the limit it unpacks (rc $rc $out)" bash -c "[[ $rc == 0 && -s $c/zeros.bin ]]"
+unset UNPACK_FAT32 UNPACK_FAT32_LIMIT
+case_dir; head -c 5000000 /dev/zero > "$work/zeros.bin"; mkzip "$c/zeros.zip" "zeros.bin=$work/zeros.bin"; rm -f "$work/zeros.bin"
+export UNPACK_FAT32_LIMIT=5000000
+run "$c" zeros.zip 1 100000000
+check "FAT32: on a drive that is not FAT32 the same file unpacks (rc $rc $out)" bash -c "[[ $rc == 0 && -s $c/zeros.bin ]]"
+unset UNPACK_FAT32_LIMIT
+case_dir; cp "$fx"/new.part*.rar "$c/"
+run "$c" new.part01.rar 0 100000000
+big=$(find "$c" -type f ! -name '*.rar' -exec wc -c {} + | grep -v total | awk '{ if ($1 > m) m = $1 } END { print m }')
+rm -rf "$c"; mkdir -p "$c"; cp "$fx"/new.part*.rar "$c/"
+export UNPACK_FAT32=1 UNPACK_FAT32_LIMIT=$big
+run "$c" new.part01.rar 1 100000000
+check "FAT32: a rar set whose biggest file ($big) is at the limit is refused, the parts stay (rc $rc $out)" \
+    bash -c "[[ $rc == 2 && '$out' == *FAT32* ]] && [[ \$(ls $c | wc -l) -eq 8 ]]"
+export UNPACK_FAT32_LIMIT=$((big + 1))
+run "$c" new.part01.rar 1 100000000
+check "FAT32: a rar set one byte under the limit unpacks (rc $rc $out)" test $rc -eq 0
+unset UNPACK_FAT32 UNPACK_FAT32_LIMIT
+
+# A write that fails with "file too large" (FAT32 stopping at 4 GiB; here a size limit on the process) is the same answer as no room:
+# another drive, not a failure
+case_dir; head -c 5000000 /dev/zero > "$work/zeros.bin"; mkzip "$c/zeros.zip" "zeros.bin=$work/zeros.bin"; rm -f "$work/zeros.bin"
+out=$( (ulimit -f 4000; trap '' XFSZ; "$work/unpack" "$c" zeros.zip 1 100000000) 2>&1); rc=$?
+check "a file too large for the drive while writing is ARC_NOSPACE, with a reason (rc $rc $out)" \
+    bash -c "[[ $rc == 2 && '$out' == *'cannot hold a file this large'* ]]"
+
 echo "$fails failure(s)"
 exit "$fails"

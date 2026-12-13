@@ -556,7 +556,7 @@ void DownloadsSection::choose_drive(const dl::Item &item, hui::ui::Feedback &fb)
 	const std::string folder = !item.folder.empty() ? item.folder : context_.source.snapshot()->status.value.str("default_folder");
 	const std::string key = item.key;
 	// what it takes is the service's own figure for the job (it counts the unpacking, the clusters and the files already in place)
-	space_asked_ = context_.results.submit(api::space(folder, item.need, 0, 0, item.total, true),
+	space_asked_ = context_.results.submit(api::space(folder, item.need, 0, 0, std::max(item.total, item.largest), true),
 	                                       [this, key](const ActionResult &r) { drives_answered(key, r.id, r); });
 	fb.play(Cue::select);
 }

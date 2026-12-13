@@ -103,7 +103,8 @@ int explain(const session &s, int code, bool encrypted, char *err, size_t errlen
 
 } // namespace
 
-extern "C" long long rar_unpacked_size(const char *first, const char *password) {
+extern "C" long long rar_unpacked_size(const char *first, const char *password, long long *largest) {
+    if (largest) *largest = 0;
     session s = {password, nullptr, false, false, false};
     static thread_local wchar_t name_w[2048];
     to_wide(first, name_w, sizeof name_w / sizeof *name_w);
@@ -129,6 +130,7 @@ extern "C" long long rar_unpacked_size(const char *first, const char *password) 
             !sanitize_relpath(name, clean, sizeof clean) && clean[0]) {
             if (size > static_cast<unsigned long long>(LLONG_MAX - total)) { code = -1; break; }
             total += static_cast<long long>(size);
+            if (largest && static_cast<long long>(size) > *largest) *largest = static_cast<long long>(size);
         }
         code = RARProcessFileW(h, RAR_SKIP, nullptr, nullptr);
         if (code) break;

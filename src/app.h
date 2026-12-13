@@ -224,6 +224,7 @@ long long plat_free_space(const char *path); // free bytes where path is, or wou
 // The drive's allocation unit (4096 when unknown) and whether it is FAT32 (a file of 4 GiB or more cannot go there).
 void plat_fs_info(const char *path, long long *cluster, int *fat32);
 long long plat_space_reserve(void); // bytes a drive keeps free for the console
+long long plat_fat32_limit(void);   // a file of this size or more does not fit a FAT32 drive (4 GiB)
 // The drives the service may write to: "/data" first, then the USB and extended ones that are there. Returns how many.
 int plat_roots(char (*out)[300], int max);
 
@@ -234,7 +235,10 @@ typedef struct {
     void (*progress)(void *ctx, long long done, long long total); // bytes of the archive read
     int (*stop)(void *ctx);                                       // 1 = give up
     void *ctx;
-    void (*need)(void *ctx, long long bytes); // optional: the room unpacking a set takes, when the archive says it
+    // optional: the room unpacking a set takes (bytes), and the biggest file in it (largest), when the archive says it
+    void (*need)(void *ctx, long long bytes, long long largest);
+    // optional: what the other downloads on this drive still have to write: unpacking must leave that room to them
+    long long (*others)(void *ctx);
 } arc_cb;
 // PASSWORD: one is needed, or is wrong. MISSING: not all parts of the set are there (yet).
 enum { ARC_OK, ARC_FAILED, ARC_NOSPACE, ARC_STOPPED, ARC_PASSWORD, ARC_MISSING };

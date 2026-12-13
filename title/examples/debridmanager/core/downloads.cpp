@@ -65,6 +65,7 @@ Item job_item(const json::Value &j) {
 	it.path = j.str("path");
 	it.folder = j.str("folder");
 	it.need = j.integer("need");
+	it.largest = j.integer("largest");
 	const std::string &s = it.raw;
 	it.post = s == "unpacking" || s == "moving";
 	it.busy = one_of(s, {"queued", "starting", "downloading", "unpacking", "moving"});

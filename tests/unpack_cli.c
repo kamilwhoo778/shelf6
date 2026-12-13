@@ -11,6 +11,16 @@ long long plat_free_space(const char *path) {
     return g_free;
 }
 long long plat_space_reserve(void) { return 0; } // the numbers given on the command line are what is left
+// $UNPACK_FAT32=1: the drive is FAT32; $UNPACK_FAT32_LIMIT: a file of this many bytes does not fit it (4 GiB by default)
+void plat_fs_info(const char *path, long long *cluster, int *fat32) {
+    (void)path;
+    *cluster = 4096;
+    *fat32 = getenv("UNPACK_FAT32") != NULL;
+}
+long long plat_fat32_limit(void) {
+    const char *v = getenv("UNPACK_FAT32_LIMIT");
+    return v ? atoll(v) : 4ll * 1024 * 1024 * 1024;
+}
 void plat_log(const char *fmt, ...) { (void)fmt; }
 
 int main(int argc, char **argv) {

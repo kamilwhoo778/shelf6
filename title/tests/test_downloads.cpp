@@ -654,10 +654,11 @@ TEST(a_job_stopped_for_space_offers_another_drive_as_its_main_action) {
 
 TEST(a_job_stopped_for_space_carries_its_folder_and_what_moving_it_takes) {
 	const dl::Item it = dl::job_item(parse("{\"id\":7,\"kind\":\"url\",\"state\":\"failed\",\"name\":\"Game/a.zip\",\"path\":\"/data/dl/Game/a.zip\","
-	                                       "\"folder\":\"/data/dl\",\"total\":1000,\"done\":0,\"nospace\":true,\"need\":2500000000}"));
+	                                       "\"folder\":\"/data/dl\",\"total\":1000,\"done\":0,\"nospace\":true,\"need\":2500000000,\"largest\":4400000000}"));
 	CHECK(it.nospace);
 	CHECK_EQ(it.folder, std::string("/data/dl"));
 	CHECK_EQ(it.need, int64_t(2500000000));
+	CHECK_EQ(it.largest, int64_t(4400000000));   // the archive weighs 1000 bytes and holds a file of 4.4 GB
 	// the request that moves it is the service's move, to the folder of the chosen drive
 	const Request r = dl::request_for(it, dl::ActionKind::Move, "/mnt/usb0/dl");
 	CHECK(r.post && r.path == "jobs/move");

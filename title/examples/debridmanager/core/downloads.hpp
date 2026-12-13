@@ -49,6 +49,7 @@ struct Item {
 	std::string path;       // where the file goes
 	std::string folder;     // the download folder it is in (jobs): where the same folder on another drive is worked out from
 	int64_t need = 0;       // jobs stopped for space: what putting it on another drive takes (the service counts it)
+	int64_t largest = 0;    // ... and the biggest file it holds (an archive's biggest file may be more than it weighs: FAT32 stops at 4 GiB)
 	std::string details;    // connections and so on, for the side panel
 	bool needpass = false, nospace = false, waiting_parts = false, complete = false;
 	bool post = false;      // unpacking or moving

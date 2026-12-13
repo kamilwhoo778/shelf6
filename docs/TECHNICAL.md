@@ -134,20 +134,27 @@ The service decides whether something fits, and says so before anything is queue
 shows the answer. The same arithmetic serves the header figure, the queue check, the check at the start of a download, a move
 to another folder, unpacking and the offer of another drive (`src/dl.c`, `src/extract.c`, `src/platform.c`).
 
-- **What a download needs.** `need_of()`: its size rounded up to the drive's allocation unit (`statvfs` `f_bsize`, 4096
-  when the drive does not say; `plat_fs_info()`), plus the size again when it is an archive that will be unpacked
-  (the packed size is the estimate until the archive can be read). Queued and running jobs on the same drive count
-  against the room (`pending_locked()`: per drive, what each still has to write); the free figure is
-  `statvfs` minus those minus a reserve of 256 MiB (`plat_space_reserve()`, `DEBRID_SPACE_RESERVE` on the PC build).
+- **What a download needs.** `need_of()`: its size rounded up to the drive's allocation unit (`statvfs` `f_frsize`, the
+  fundamental block; `f_bsize` is only the preferred I/O size on FreeBSD and macOS, 1 MiB on APFS; 4096 when the drive
+  does not say; `plat_fs_info()`), plus the size again when it is an archive that will be unpacked (the packed size is
+  the estimate until the archive can be read). Queued and running jobs on the same drive count against the room
+  (`pending_locked()`: per drive, what each still has to write; an archive that is unpacking, or that is waiting to be
+  unpacked, counts what its headers said comes out of it, less what is out already); the free figure is `statvfs` minus
+  those minus a reserve of 256 MiB (`plat_space_reserve()`, `DEBRID_SPACE_RESERVE` on the PC build).
 - **FAT32.** `msdosfs` (`f_fstypename`; on Linux the `f_type` of vfat) holds files up to 4 GiB minus one byte. A single download of
   4 GiB or more is refused whatever the room: at queueing (`507`, and `why: "fat32"` in the `space` answer) and again when
-  the size becomes known ("this drive is FAT32 and cannot hold a file of 4 GB or more"). Only whole downloads are
-  checked, not the files inside an archive.
+  the size becomes known ("this drive is FAT32 and cannot hold a file of 4 GB or more"). The same goes for a file
+  inside an archive: the ZIP and RAR headers give the biggest one, and unpacking onto a FAT32 drive stops before it writes
+  anything (the same words, the archive kept); `POST jobs/move` to a FAT32 drive checks it too, and `GET jobs` gives
+  the job's `largest` so that the title can ask the other drives about it. A write that still fails with "file too
+  large" (`EFBIG`) is the same answer as no room.
 - **Unpacking.** `unpack_set()` in `src/extract.c` reads the real unpacked size without extracting: RAR through
   `rar_unpacked_size()`, ZIP from libarchive's headers (a size that is not set means "unknown", and the packed size
-  rule is used). It checks it against `plat_free_space()` minus the reserve. A refusal ends as `ARC_NOSPACE`: the job is
-  flagged `nospace`, the archive is kept, and its `need` (the size plus what comes out) is in `GET jobs`. 7z is not an
-  unpack format of the service, so no 7z header is read.
+  rule is used). It checks it against `plat_free_space()` minus the reserve minus what the other downloads running on that
+  drive still have to write (the same sums as for a download, through the `others` callback), so an unpack does not eat
+  the room a running download was promised, and the download that comes next sees the unpack's room as taken. A refusal
+  ends as `ARC_NOSPACE`: the job is flagged `nospace`, the archive is kept, and its `need` (the size plus what comes out)
+  is in `GET jobs`. 7z is not an unpack format of the service, so no 7z header is read.
 - **Moving.** `POST jobs/move` re-checks against the new folder with the same rules (what is already written moves
   with it, so only the rest counts; a job stopped by unpacking is counted with its unpacked size) and answers `507` when it
   does not fit. A race, such as another download taking the room first, fails safely at the next check and the title
@@ -169,9 +176,12 @@ to another folder, unpacking and the offer of another drive (`src/dl.c`, `src/ex
   (both in `GET jobs`) and the chosen drive's folder goes to `POST jobs/move`. The dialog is `kit/space_dialog.cpp`.
   The header text is `strip_space()` and the Downloads line `downloads_space_line()`.
 - **Tests.** `DEBRID_TEST_FREE_FILE` (lines of `<folder> <free bytes>`), `DEBRID_TEST_FS_FILE` (`<folder> <fstype> <allocation
-  unit>`; a PC reports its own allocation unit, 1 MiB on APFS) and `DEBRID_TEST_OTHER_DRIVE` (a folder prefix counted as
-  another device) stand in for the console's drives in `tests/test_host.sh`; the archives for the unpack cases are made
-  by `tests/test_unpack.sh`.
+  unit>`; a folder it does not list is asked for real, so a test can check the drive's own allocation unit),
+  `DEBRID_TEST_OTHER_DRIVE` (a folder prefix counted as another device), `DEBRID_TEST_FAT32_LIMIT` (the size from which a
+  file does not fit FAT32, lowered so that small files can show the rule) and `DEBRID_TEST_UNPACK_HOLD_MS` (an unpack waits
+  that long, with its room claimed and nothing written, so that what the others see can be looked at) stand in for the
+  console's drives in `tests/test_host.sh`; `tests/test_unpack.sh` does the archives (a real zip holding a file of
+  4 GiB, packed to a few MB, and a RAR set, against `unpack_cli`'s own stand-ins).
 
 ## Files on the console
 

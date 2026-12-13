@@ -1028,6 +1028,13 @@ check "smart space: ten files add half a cluster each to the need ($r)" test "$r
 r=$(sq "folder=$spc/a&need=100000&files=10" 'd["need"] < 200000')
 check "smart space: ... and on a drive with small clusters hardly anything ($r)" test "$r" = True
 
+# The allocation unit is what the drive says it is (statvfs f_frsize), not its preferred I/O size (f_bsize: a Mac's 1 MiB on APFS). A
+# folder the hook says nothing about is asked for real:
+mkdir -p "$spc/real"
+want=$(python3 -I -c 'import os, sys; print(os.statvfs(sys.argv[1]).f_frsize)' "$spc/real")
+r=$(sq "folder=$spc/real&need=1" 'd["cluster"]')
+check "smart space: with no hook the cluster is the drive's own allocation unit, f_frsize ($r, wanted $want)" test "$r" = "$want"
+
 # Unpacking: the archive says how much comes out of it. A few KB of zeros that unpack to 5 MB do not fit 1 MB free;
 # the download stays, and moved to a drive with room it unpacks there.
 space_free 1000000
@@ -1087,6 +1094,82 @@ r=$(dq "folder=$spc/ra/debrid-downloads&need=0&drives=1" '[d["pending"] > 0, d["
 check "smart space: drives: a queued download counts against its own drive ($code $r)" test "$code $r" = "200 [True, True, 9000000, True]"
 kill "$drives_pid" 2>/dev/null || true
 rm -f "$work/free2" "$work/fs2"
+
+# What an archive will unpack to is room spoken for, and room that the other downloads of the drive were promised is not its to
+# take. A third copy of the service holds an unpack for a few seconds (nothing is written in that time) so that it can be looked at:
+# the drive has 20 MB, a 12 MB zip of zeros is in it, packed it weighs nothing. FAT32 files of 8 MB or more do not fit (the 4 GiB
+# of the real thing, lowered so that small files can show it).
+mkdir -p "$spc/h" "$spc/hf" "$spc/hf2"
+printf '%s 20000000\n%s 100000000000\n%s 100000000000\n' "$spc/h" "$spc/hf" "$spc/hf2" > "$work/free3"
+printf '%s ufs 4096\n%s msdosfs 4096\n%s msdosfs 4096\n' "$spc/h" "$spc/hf" "$spc/hf2" > "$work/fs3"
+python3 -I - "$work/served" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1] + "/z12.zip", "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("z12.bin", b"\0" * 12000000)
+PY
+hport=18096
+env "${app_env[@]}" TORBOX_APP_DIR="$work/app-hold" TORBOX_PORT=$hport TORBOX_DOWNLOADS="$spc/h" TORBOX_ROOTS="$spc/h:$spc/hf:$spc/hf2" \
+    DEBRID_TEST_FREE_FILE="$work/free3" \
+    DEBRID_TEST_FS_FILE="$work/fs3" DEBRID_TEST_UNPACK_HOLD_MS=3000 DEBRID_TEST_FAT32_LIMIT=8000000 "$bin" >> "$work/app-hold.log" 2>&1 &
+hold_pid=$!
+pids+=($hold_pid)
+for _ in $(seq 50); do curl -s "http://127.0.0.1:$hport/api/status" > /dev/null && break; sleep 0.1; done
+hp() { local p=$1; shift; curl -s -H 'X-Debrid-Manager: 1' "$@" "http://127.0.0.1:$hport/api/$p"; }
+hg() { curl -s "http://127.0.0.1:$hport/api/$1"; }
+hjob() { hg jobs | jq_ "([j for j in d['jobs'] if j['id']==$1] or [{}])[0].get('$2')"; }
+hwait() { for _ in $(seq $(($3 * 10))); do [[ $(hjob "$1" state) == "$2" ]] && return 0; sleep 0.1; done; echo "     job $1 is $(hjob "$1" state): $(hjob "$1" err)"; return 1; }
+hfetch() { local folder=$1 name=$2; shift 2
+    hp download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/local/$name" -d "name=$name" --data-urlencode "folder=$folder" "$@" | jq_ 'd.get("id", d.get("error"))'; }
+hp settings -d parallel=2 > /dev/null
+
+# A download still to come on the drive takes room from the unpack: of 16 MB the first 4 are in (the mock sends a burst, then goes
+# slow), 12 are to come, and the zip needs 12 of the 20.
+slow=$(hp download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/16000000?rate=10000" -d name=slow16.bin -d size=16000000 \
+    --data-urlencode "folder=$spc/h" | jq_ 'd["id"]')
+sleep 1
+z=$(hfetch "$spc/h" z12.zip)
+check "smart space: an unpack leaves the room a download of the drive still has to fill: refused beside it" hwait "$z" failed 20
+r=$(hjob "$z" err)
+check "smart space: ... in words, with the room that is left for it ($r)" bash -c "[[ '$r' == *'needs 12 MB, '[0-9]*' MB free'* && '$(hjob "$z" nospace)' == True ]] && [[ -f $spc/h/z12.zip && ! -e $spc/h/z12.bin ]]"
+hp jobs/cancel -d "id=$slow" > /dev/null
+sleep 0.5
+# Retried with the room clear it unpacks, and while it does (held) its 12 MB are not free any more: what would fit alone is refused.
+hp jobs/resume -d "id=$z" > /dev/null
+check "smart space: retried with nothing else on the drive it unpacks" hwait "$z" unpacking 20
+r=$(hg "space?folder=$spc/h&need=0" | jq_ '[d["pending"], d["free"], d["free_now"]]')
+check "smart space: while it unpacks the drive counts what comes out of it, not the 20 KB of the zip: pending, free after, free now ($r)" \
+    test "$r" = "[12000000, 8000000, 20000000]"
+code=$(hp download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/10000000?rate=100000" -d name=beside.bin -d size=10000000 \
+    --data-urlencode "folder=$spc/h" -o "$work/spc-beside.json" -w '%{http_code}')
+check "smart space: a 10 MB download that fits the 20 MB alone is refused beside the unpack ($code)" bash -c \
+    "[[ $code == 507 ]] && grep -q 'not enough space' $work/spc-beside.json"
+check "smart space: the unpack finishes" hwait "$z" done 30
+check "smart space: ... whole" test "$(wc -c < "$spc/h/z12.bin" | tr -d ' ')" = 12000000
+r=$(hg "space?folder=$spc/h&need=0" | jq_ '[d["pending"]]')
+check "smart space: ... and its room is let go ($r)" test "$r" = "[0]"
+rm -f "$spc/h/z12.bin"
+hp jobs/clear > /dev/null
+
+# FAT32: a file of the limit or more inside an archive, found in its headers: refused before anything is written, the archive kept, and
+# no other FAT32 drive will do either; the drive that is not FAT32 takes it.
+z=$(hfetch "$spc/hf" z12.zip)
+check "smart space: a zip with a file over the FAT32 limit on a FAT32 drive is refused when it comes to unpacking" hwait "$z" failed 20
+r=$(hjob "$z" err)
+check "smart space: ... in the FAT32 words, flagged as space, nothing written ($r)" bash -c \
+    "[[ '$r' == *'FAT32 and cannot hold a file of 4 GB or more'* && '$(hjob "$z" nospace)' == True ]] && [[ -f $spc/hf/z12.zip && ! -e $spc/hf/z12.bin ]]"
+r=$(hjob "$z" largest)
+check "smart space: the jobs list gives the biggest file, for asking the other drives ($r)" test "$r" = 12000000
+r=$(hg "space?folder=$spc/hf&need=12000000&largest=$r&drives=1" | jq_ '[d["fits"], d["why"], [(x["root"].split("/")[-1], x["fits"]) for x in d["drives"]]]')
+check "smart space: ... which says the FAT32 drive is out and the other is in ($r)" test "$r" = "[False, 'fat32', [('h', True), ('hf2', False)]]"
+code=$(hp jobs/move -d "id=$z" --data-urlencode "folder=$spc/hf2" -o "$work/spc-hf2.json" -w '%{http_code}')
+check "smart space: moved to another FAT32 drive it is refused for the file inside ($code)" bash -c \
+    "[[ $code == 507 ]] && grep -q FAT32 $work/spc-hf2.json"
+hp jobs/move -d "id=$z" --data-urlencode "folder=$spc/h" > /dev/null
+check "smart space: moved to a drive that is not FAT32 it unpacks there" hwait "$z" done 30
+check "smart space: ... whole" test "$(wc -c < "$spc/h/z12.bin" | tr -d ' ')" = 12000000
+rm -f "$spc/h/z12.bin" "$work/served/z12.zip"
+kill "$hold_pid" 2>/dev/null || true
+rm -f "$work/free3" "$work/fs3"
 # smart-space: end
 
 check "unpacking on real zip and rar files (tests/test_unpack.sh)" bash -c "'$BASH' '$here/tests/test_unpack.sh' > $work/unpack.log 2>&1"

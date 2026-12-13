@@ -124,7 +124,9 @@ void plat_fs_info(const char *path, long long *cluster, int *fat32) {
         if (!slash || slash == p) return;
         *slash = 0;
     }
-    if (vs.f_bsize > 0) *cluster = (long long)vs.f_bsize;
+    // f_frsize is the fundamental block (the allocation unit); on FreeBSD's libc and macOS f_bsize is the preferred I/O size
+    if (vs.f_frsize > 0) *cluster = (long long)vs.f_frsize;
+    else if (vs.f_bsize > 0) *cluster = (long long)vs.f_bsize;
     struct statfs sf;
     if (statfs(p, &sf) != 0) return;
 #if defined(__linux__)
@@ -132,6 +134,15 @@ void plat_fs_info(const char *path, long long *cluster, int *fat32) {
 #else
     *fat32 = !strcmp(sf.f_fstypename, "msdosfs") || !strcmp(sf.f_fstypename, "msdos");
 #endif
+}
+
+// The size from which a file does not fit a FAT32 drive: 4 GiB. A host test can lower it to try the rule with small files.
+long long plat_fat32_limit(void) {
+#ifndef __PROSPERO__
+    const char *v = getenv("DEBRID_TEST_FAT32_LIMIT");
+    if (v && atoll(v) > 0) return atoll(v);
+#endif
+    return 4ll * 1024 * 1024 * 1024;
 }
 
 // What a drive keeps free for the console itself. A host test can set it (even to 0).

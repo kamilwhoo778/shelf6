@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -189,7 +190,8 @@ typedef struct {
     long long done, total;
 } progress;
 
-static int out_of_space(int e) { return e == ENOSPC || e == EDQUOT; }
+// EFBIG: the file is larger than the drive can hold (FAT32 stops at 4 GiB): the same answer, another drive
+static int out_of_space(int e) { return e == ENOSPC || e == EDQUOT || e == EFBIG; }
 
 // ---------- writing, on its own thread ----------
 // Unpacking and writing each take about as long as the other on the console. Done in turn, one waits for the
@@ -354,6 +356,7 @@ static int entry_begin(void *ctx, const char *name, long long packed, long long 
 }
 
 static int write_failed(writer_to *w, int e) {
+    if (e == EFBIG) return fail(w, ARC_NOSPACE, w->rel, "this drive cannot hold a file this large (FAT32 holds files under 4 GB)");
     return fail(w, out_of_space(e) ? ARC_NOSPACE : ARC_FAILED, w->rel, strerror(e));
 }
 
@@ -465,7 +468,8 @@ static void read_zip(const volumes *set, const char *password, writer_to *w) {
 
 // What a zip holds once unpacked, from its headers: nothing is unpacked. -1 = it cannot be told (an entry that does not
 // say its size, a damaged archive).
-static long long zip_unpacked_size(const char *path) {
+static long long zip_unpacked_size(const char *path, long long *largest) {
+    *largest = 0;
     struct archive *a = archive_read_new();
     if (!a) return -1;
     archive_read_support_format_zip(a);
@@ -486,6 +490,7 @@ static long long zip_unpacked_size(const char *path) {
             break;
         }
         total += (long long)archive_entry_size(e);
+        if ((long long)archive_entry_size(e) > *largest) *largest = (long long)archive_entry_size(e);
         archive_read_data_skip(a);
     }
     archive_read_free(a);
@@ -501,11 +506,28 @@ static int unpack_set(const volumes *set, int rar, const char *out, const char *
         if (stat(set->v[i].path, &st) == 0) packed += st.st_size;
     }
     // The archive says how much comes out of it (RAR and zip headers); else it is taken to be about as large as what goes in.
-    long long unpacked = rar ? rar_unpacked_size(set->v[0].path, password) : zip_unpacked_size(set->v[0].path);
+    long long largest = 0;
+    long long unpacked = rar ? rar_unpacked_size(set->v[0].path, password, &largest) : zip_unpacked_size(set->v[0].path, &largest);
     long long need = unpacked > 0 ? unpacked : packed;
-    if (pg->cb && pg->cb->need) pg->cb->need(pg->cb->ctx, need);
+    if (pg->cb && pg->cb->need) pg->cb->need(pg->cb->ctx, need, largest);
+    // A file of 4 GiB or more does not fit a FAT32 drive however much room there is: say so before anything is written
+    long long cluster;
+    int fat32;
+    plat_fs_info(out, &cluster, &fat32);
+    if (fat32 && largest >= plat_fat32_limit()) {
+        char big[32];
+        fmt_size(largest, big, sizeof big);
+        snprintf(err, errlen, "this drive is FAT32 and cannot hold a file of 4 GB or more (the archive holds one of %s)", big);
+        return ARC_NOSPACE;
+    }
+    // The room is what is free, less what the console keeps and less what the other downloads on this drive still have to
+    // write (the same sums as for a download): the unpacking must not eat what a running download was promised
     long long space = plat_free_space(out);
-    if (space >= 0) space = space > plat_space_reserve() ? space - plat_space_reserve() : 0;
+    if (space >= 0) {
+        long long others = pg->cb && pg->cb->others ? pg->cb->others(pg->cb->ctx) : 0;
+        long long keep = plat_space_reserve() + (others > 0 ? others : 0);
+        space = space > keep ? space - keep : 0;
+    }
     if (space >= 0 && space < need) {
         char a[32], b[32];
         fmt_size(need, a, sizeof a);
@@ -513,6 +535,14 @@ static int unpack_set(const volumes *set, int rar, const char *out, const char *
         snprintf(err, errlen, "not enough space to unpack: needs %s, %s free", a, b);
         return ARC_NOSPACE;
     }
+#ifndef __PROSPERO__
+    // tests: stay a while with the room claimed and nothing written yet, so that what the others see can be looked at
+    const char *hold = getenv("DEBRID_TEST_UNPACK_HOLD_MS");
+    if (hold && atoi(hold) > 0) {
+        struct timespec ts = {atoi(hold) / 1000, (atoi(hold) % 1000) * 1000000L};
+        nanosleep(&ts, NULL);
+    }
+#endif
     long long total = rar ? unpacked : packed;
     pg->done = 0, pg->total = total > 0 ? total : 0;
     writer_to w = {.out = out, .pg = pg, .fd = -1, .rc = ARC_OK, .rar_progress = rar, .err = err, .errlen = errlen};
