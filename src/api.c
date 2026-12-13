@@ -539,7 +539,8 @@ static void route_job_action(http_req *r, const char *action) {
         json_err(r->fd, 404, "unknown action");
         return;
     }
-    if (rc) json_err(r->fd, 409, "not possible in the job's current state");
+    if (rc == -2) json_err(r->fd, 409, "The downloaded files are being deleted.");
+    else if (rc) json_err(r->fd, 409, "not possible in the job's current state");
     else json_ok(r->fd);
 }
 

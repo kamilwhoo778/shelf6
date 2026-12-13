@@ -121,6 +121,9 @@ static int inside(const char *root, const char *p) {
     return p[n] == 0 || p[n] == '/' || (n == 1 && root[0] == '/');
 }
 
+// Do a and b touch: are they the same, or is one inside the other?
+static int overlaps(const char *a, const char *b) { return inside(a, b) || inside(b, a); }
+
 static const char *base_name(const char *path) {
     const char *s = strrchr(path, '/');
     return s ? s + 1 : path;
@@ -140,11 +143,11 @@ static void strip_slash(char *s) {
 // ---------- the SMP client ----------
 
 // The only endpoints this service may call. A path that is not here is a programming error: it is refused and logged.
-// Only what is called is listed. `scan` asks it to look again (after a title update) and games/info, storage and
+// Only what is called is listed, and only read and install endpoints: nothing here deletes, uninstalls or ejects anything, and
+// nothing may ever be added that does. `scan` asks it to look again (after a title update) and games/info, storage and
 // files/mkdir are read or create-a-folder calls the install needs (drives and their space, the homebrew folder, the check
 // that an install shows). games, images and manual/list only read: the games, images and manual sources it has registered,
-// which are asked before downloaded files are deleted (they must not be a game it runs). None of them can delete or
-// uninstall anything.
+// which are asked before downloaded files are deleted (they must not be a game it runs).
 static const struct {
     const char *name;
     int get; // 1: GET with a query, 0: POST with a JSON body
@@ -385,7 +388,8 @@ static int g_rescan_pending;    // one came sooner than RESCAN_MIN_MS after that
 enum { DS_QUEUED, DS_RUNNING, DS_DONE, DS_FAILED };
 typedef struct {
     int id, state, kind, job_id, njobs, removed_jobs;
-    char name[256], key[1100], path[1800], real[1100], token[24], error[300], code[16];
+    int pend_new;              // bit 0: path, bit 1: real: this deletion wrote the note that it may not end (see g_pend)
+    char name[256], key[1100], path[1800], real[1800], token[24], error[300], code[16];
     int jobs[DEL_JOBS];
     long long freed;
     int64_t done_ms;
@@ -806,6 +810,13 @@ static known_t g_known[MAX_KNOWN];
 static int g_nknown;
 static char g_dismissed[MAX_DISMISSED][1024];
 static int g_ndismissed;
+// The deletions that were asked for and did not end cleanly: the paths whose files may be only partly there (see "deleting the
+// downloaded files the user chose"). Written to installs.txt before anything is removed and cleared when it is all gone, so a
+// restart in the middle of one is still known afterwards.
+#define MAX_PEND 32
+static char g_pend[MAX_PEND][1800];
+static int g_pend_ended[MAX_PEND]; // 0: it may still be running (or the service stopped in it), 1: it ended with some files left
+static int g_npend;
 static int g_known_dirty;
 static pthread_mutex_t g_known_file_lock = PTHREAD_MUTEX_INITIALIZER; // taken before g_lock, never inside it
 
@@ -840,6 +851,54 @@ static void known_remove_locked(const char *root) {
     g_known_dirty = 1;
 }
 
+static int pend_overlaps_locked(const char *path) {
+    for (int i = 0; i < g_npend; i++)
+        if (overlaps(path, g_pend[i])) return i;
+    return -1;
+}
+
+// 1 when the note is new, 0 when there was one, -1 when it could not be kept.
+static int pend_add_locked(const char *path) {
+    for (int i = 0; i < g_npend; i++)
+        if (!strcmp(g_pend[i], path)) {
+            g_pend_ended[i] = 0;
+            return 0;
+        }
+    if (g_npend >= MAX_PEND || !plain_path(path) || strlen(path) >= sizeof g_pend[0]) return -1;
+    snprintf(g_pend[g_npend], sizeof g_pend[0], "%s", path);
+    g_pend_ended[g_npend++] = 0;
+    g_known_dirty = 1;
+    return 1;
+}
+
+static void pend_drop_locked(int i) {
+    memmove(g_pend[i], g_pend[i + 1], (size_t)(g_npend - i - 1) * sizeof g_pend[0]);
+    memmove(&g_pend_ended[i], &g_pend_ended[i + 1], (size_t)(g_npend - i - 1) * sizeof g_pend_ended[0]);
+    g_npend--;
+    g_known_dirty = 1;
+}
+
+// The note for exactly this path goes (the deletion that wrote it did not take anything).
+static void pend_forget_locked(const char *path) {
+    for (int i = g_npend - 1; i >= 0; i--)
+        if (!strcmp(g_pend[i], path)) pend_drop_locked(i);
+}
+
+// path is gone for good: it and every note inside it are no longer in doubt.
+static void pend_remove_locked(const char *path) {
+    for (int i = g_npend - 1; i >= 0; i--)
+        if (inside(path, g_pend[i])) pend_drop_locked(i);
+}
+
+// The deletion of path ended with some of its files left: it is not what it was, and a restart does not make it so again.
+static void pend_ended_locked(const char *path) {
+    for (int i = 0; i < g_npend; i++)
+        if (!strcmp(g_pend[i], path) && !g_pend_ended[i]) {
+            g_pend_ended[i] = 1;
+            g_known_dirty = 1;
+        }
+}
+
 static int dismissed_find_locked(const char *path) {
     for (int i = 0; i < g_ndismissed; i++)
         if (!strcmp(g_dismissed[i], path)) return i;
@@ -856,17 +915,20 @@ static void dismissed_add_locked(const char *path) {
     g_known_dirty = 1;
 }
 
-// Writes the list if it changed. Called without g_lock.
-static void known_flush(void) {
+// Writes the list if it changed. Called without g_lock. 0 when what is in the file is what is in memory, -1 when it could not be
+// written (it is tried again with the next change).
+static int known_flush(void) {
     pthread_mutex_lock(&g_known_file_lock);
     sbuf b;
     sb_init(&b);
+    int saved = 0;
     pthread_mutex_lock(&g_lock);
     int dirty = g_known_dirty;
     g_known_dirty = 0;
     if (dirty) {
         for (int i = 0; i < g_nknown; i++) sb_printf(&b, "R\t%d\t%s\t%s\n", g_known[i].root_is_file, g_known[i].folder, g_known[i].root);
         for (int i = 0; i < g_ndismissed; i++) sb_printf(&b, "D\t%s\n", g_dismissed[i]);
+        for (int i = 0; i < g_npend; i++) sb_printf(&b, "%c\t%s\n", g_pend_ended[i] ? 'P' : 'X', g_pend[i]);
     }
     pthread_mutex_unlock(&g_lock);
     if (dirty) {
@@ -890,10 +952,12 @@ static void known_flush(void) {
             pthread_mutex_lock(&g_lock);
             g_known_dirty = 1; // tried again with the next change
             pthread_mutex_unlock(&g_lock);
+            saved = -1;
         }
     }
     sb_free(&b);
     pthread_mutex_unlock(&g_known_file_lock);
+    return saved;
 }
 
 // At start: what was kept. Each line is checked; one that is not what it should be is ignored.
@@ -901,6 +965,7 @@ static void known_load(void) {
     FILE *f = fopen(known_file(), "rb");
     if (!f) return;
     char line[4000];
+    int stale = 0; // a note of a deletion that had ended: the file is written again without it
     pthread_mutex_lock(&g_lock);
     while (fgets(line, sizeof line, f)) {
         size_t n = strlen(line);
@@ -915,10 +980,57 @@ static void known_load(void) {
             if (plain_path(folder) && plain_path(root) && strcmp(folder, root) && inside(folder, root) && plat_path_allowed(folder))
                 known_add_locked(root, folder, file[0] == '1');
         } else if (line[0] == 'D' && line[1] == '\t' && plain_path(line + 2)) dismissed_add_locked(line + 2);
+        else if ((line[0] == 'X' || line[0] == 'P') && line[1] == '\t' && plain_path(line + 2) && plat_path_allowed(line + 2)) {
+            // A deletion that had not ended when it stopped (X), or one that ended with files left (P). What is left of it is not
+            // what it was: it is marked as partly deleted when it is listed, and for X the title is told. When nothing is left the
+            // deletion had ended and only its note stayed.
+            struct stat st;
+            if (lstat(line + 2, &st)) {
+                stale = 1;
+                continue;
+            }
+            if (pend_add_locked(line + 2) < 0) continue;
+            if (line[0] == 'P') {
+                pend_ended_locked(line + 2);
+                continue;
+            }
+            if (g_ndels >= MAX_DELS) continue;
+            del_t *d = &g_dels[g_ndels++];
+            memset(d, 0, sizeof *d);
+            d->id = ++g_del_seq;
+            d->state = DS_FAILED;
+            d->done_ms = now_ms();
+            snprintf(d->name, sizeof d->name, "%s", base_name(line + 2));
+            snprintf(d->key, sizeof d->key, "%.*s", (int)sizeof d->key - 1, line + 2);
+            snprintf(d->path, sizeof d->path, "%s", line + 2);
+            snprintf(d->error, sizeof d->error, "The deletion of %s did not finish, so part of its files may be left. Delete the downloaded files again to remove the rest.", d->name);
+            snprintf(d->code, sizeof d->code, "interrupted");
+            plat_log("installs: a deletion of %s did not finish before the service stopped", line + 2);
+        }
     }
-    g_known_dirty = 0;
+    g_known_dirty = stale;
     pthread_mutex_unlock(&g_lock);
     fclose(f);
+}
+
+#define PARTIAL_TEXT "Some of its files could not be deleted, so it is not complete any more. Delete the downloaded files again to remove the rest."
+
+// What was only partly deleted is not what it was: it must not be installed from, so it fails with the reason (deleting it again is
+// still possible).
+static void item_partial_locked(item *it) {
+    if (item_busy(it)) return;
+    it->state = IS_FAILED;
+    it->partial = 1;
+    it->queued_in_smp = 0;
+    snprintf(it->error, sizeof it->error, "%s", PARTIAL_TEXT);
+}
+
+// Is a deletion the user asked for (queued or running) going to take files at or around path? Called with g_lock held.
+static int del_overlaps_locked(const char *path) {
+    for (int i = 0; i < g_ndels; i++)
+        if ((g_dels[i].state == DS_QUEUED || g_dels[i].state == DS_RUNNING) && (overlaps(path, g_dels[i].path) || overlaps(path, g_dels[i].real)))
+            return 1;
+    return 0;
 }
 
 // Lists a root again and brings the table up to date; what an install has recorded about an item is kept.
@@ -991,6 +1103,9 @@ static void classify_root(int ri) {
         it->base_queued = f[i].base_queued;
         it->has_icon = f[i].has_icon;
         it->replaceable = f[i].replaceable;
+        // Found while files are being deleted (or after a deletion that did not end): it is not to be installed from.
+        if (del_overlaps_locked(it->path)) it->deleting = 1;
+        if (pend_overlaps_locked(it->path) >= 0) item_partial_locked(it);
     }
     // What is no longer there goes, unless an install is using it or it records a clean-up that removed it.
     for (int i = g_nitems - 1; i >= 0; i--) {
@@ -1616,6 +1731,38 @@ int smp_job_deleting(int job_id) {
     for (int i = 0; i < g_ndels && !yes; i++)
         if (g_dels[i].state == DS_QUEUED || g_dels[i].state == DS_RUNNING)
             for (int k = 0; k < g_dels[i].njobs && !yes; k++) yes = g_dels[i].jobs[k] == job_id;
+    pthread_mutex_unlock(&g_lock);
+    return yes;
+}
+
+// 1 while a deletion the user asked for is going to take files at or around path (it is queued or running): nothing may be
+// downloaded, resumed, moved or unpacked into them meanwhile, or the deletion would take files nobody was asked about. The
+// folder of a path that does not exist yet is resolved as far as it exists, so a link to the folder is not a way round.
+int smp_path_deleting(const char *path) {
+    if (!path || path[0] != '/') return 0;
+    char tail[PATH_MAX] = "", resolved[PATH_MAX] = "";
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof dir, "%s", path);
+    for (int up = 0; up < 8 && strcmp(dir, "/"); up++) {
+        char real[PATH_MAX];
+        if (realpath(dir, real)) {
+            snprintf(resolved, sizeof resolved, "%s%s", strcmp(real, "/") ? real : "", tail);
+            break;
+        }
+        char parent[PATH_MAX];
+        dir_name(dir, parent, sizeof parent);
+        char keep[PATH_MAX];
+        snprintf(keep, sizeof keep, "/%s%s", base_name(dir), tail);
+        snprintf(tail, sizeof tail, "%s", keep);
+        snprintf(dir, sizeof dir, "%s", parent);
+    }
+    int yes = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < g_ndels && !yes; i++) {
+        const del_t *d = &g_dels[i];
+        if (d->state != DS_QUEUED && d->state != DS_RUNNING) continue;
+        yes = overlaps(path, d->path) || overlaps(path, d->real) || (resolved[0] && (overlaps(resolved, d->path) || overlaps(resolved, d->real)));
+    }
     pthread_mutex_unlock(&g_lock);
     return yes;
 }
@@ -2666,8 +2813,6 @@ static void clean_up(const char *path) {
 // or running install, above or below the files), files that have changed or cannot be looked at completely (another drive
 // inside them, unreadable folders, too many entries), and a game the console may run from them (see prove_no_game).
 
-static int overlaps(const char *a, const char *b) { return inside(a, b) || inside(b, a); }
-
 // Is name the only thing in dir?
 static int only_entry(const char *dir, const char *name) {
     DIR *d = opendir(dir);
@@ -2766,17 +2911,60 @@ static int is_image_name(const char *name) {
            !strcasecmp(name, "pfs_image.dat");
 }
 
-// A game folder (as ShadowMountPlus tells one): sce_sys/param.json or param.sfo.
+// The entry of dir that is called name in any case (a drive that does not tell upper from lower case finds it by any spelling,
+// and ShadowMountPlus goes by the path): 1 when there is one, with its own spelling in out.
+static int entry_ci(const char *dir, const char *name, char *out, size_t len) {
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    int found = 0;
+    struct dirent *e;
+    while (!found && (e = readdir(d)))
+        if (!strcasecmp(e->d_name, name)) {
+            snprintf(out, len, "%s", e->d_name);
+            found = 1;
+        }
+    closedir(d);
+    return found;
+}
+
+// A game folder (as ShadowMountPlus tells one): sce_sys/param.json or param.sfo, in whatever case they are spelled.
 static int has_game_param(const char *dir) {
     static const char *const names[] = {"param.json", "param.sfo"};
+    char sys[300], sysdir[2200];
+    if (!entry_ci(dir, "sce_sys", sys, sizeof sys)) return 0;
+    snprintf(sysdir, sizeof sysdir, "%s/%s", dir, sys);
     for (int i = 0; i < 2; i++) {
-        char p[2200];
+        char file[300], p[2600];
         struct stat st;
-        snprintf(p, sizeof p, "%s/sce_sys/%s", dir, names[i]);
+        if (!entry_ci(sysdir, names[i], file, sizeof file)) continue;
+        snprintf(p, sizeof p, "%s/%s", sysdir, file);
         if (!stat(p, &st) && S_ISREG(st.st_mode)) return 1;
     }
     return 0;
 }
+
+static int is_fakelib_name(const char *name) { return !strcasecmp(name, "fakelib") || !strcasecmp(name, "fakelib2"); }
+
+// A backport folder: ShadowMountPlus lays one over a game's files (it reports its backport_path), and keeps them in a folder
+// called backports of a scan folder, one folder to a title, or has fakelib in them.
+static int in_backports(const char *dir) {
+    char parent[2200];
+    dir_name(dir, parent, sizeof parent);
+    return strcmp(parent, dir) && !strcasecmp(base_name(parent), "backports");
+}
+
+static int has_fakelib(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    int found = 0;
+    struct dirent *e;
+    while (!found && (e = readdir(d))) found = is_fakelib_name(e->d_name);
+    closedir(d);
+    return found;
+}
+
+// Could the console run something from this folder? A game folder or a backport folder.
+static int holds_game(const char *dir) { return has_game_param(dir) || in_backports(dir) || has_fakelib(dir); }
 
 // Adds up what is at path (links are counted, never followed) and notes the game folders and images in it.
 static void walk(const char *path, int depth, walk_t *w) {
@@ -2803,7 +2991,7 @@ static void walk(const char *path, int depth, walk_t *w) {
         return;
     }
     w->folders++;
-    int sce_sys = 0;
+    int sce_sys = 0, fakelib = 0;
     struct dirent *e;
     while (!w->incomplete && (e = readdir(d))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
@@ -2811,15 +2999,19 @@ static void walk(const char *path, int depth, walk_t *w) {
             w->incomplete = 1;
             break;
         }
-        if (!strcmp(e->d_name, "sce_sys")) sce_sys = 1;
+        if (!strcasecmp(e->d_name, "sce_sys")) sce_sys = 1;
+        if (is_fakelib_name(e->d_name)) fakelib = 1;
         char child[2100];
         snprintf(child, sizeof child, "%s/%s", path, e->d_name);
         walk(child, depth + 1, w);
     }
     closedir(d);
-    if (sce_sys && !w->incomplete && has_game_param(path)) {
+    if (w->incomplete) return;
+    if (sce_sys && has_game_param(path)) {
         game_found(w->sc, path);
         w->sc->folder_games++;
+    } else if (fakelib || in_backports(path)) {
+        game_found(w->sc, path);
     }
 }
 
@@ -2855,7 +3047,7 @@ static int scan_load(scan_cfg *c) {
     FILE *f = fopen(file, "r");
     if (!f && errno != ENOENT) return -1;
     char line[1300], section[40] = "";
-    int bad = 0;
+    int bad = 0, rec = 0;
     while (f && fgets(line, sizeof line, f)) {
         size_t n = strlen(line);
         if (n && line[n - 1] != '\n' && !feof(f)) {
@@ -2881,6 +3073,9 @@ static int scan_load(scan_cfg *c) {
         if ((in_scan && !strcasecmp(key, "path")) || !strcasecmp(key, "scanpath")) {
             if (scan_add(c, val)) bad = 1;
             c->custom = 1;
+        } else if (!strcasecmp(key, "recursive_scan")) { // the old way to say depth 2 (ShadowMountPlus converts it when it starts)
+            if (!strcasecmp(val, "on") || !strcasecmp(val, "true") || !strcasecmp(val, "yes") || !strcasecmp(val, "ro") || !strcmp(val, "1")) rec = 1;
+            else if (strcasecmp(val, "off") && strcasecmp(val, "false") && strcasecmp(val, "no") && strcasecmp(val, "rw") && strcmp(val, "0")) bad = 1;
         } else if ((in_scan && !strcasecmp(key, "depth")) || !strcasecmp(key, "scan_depth")) {
             int v = atoi(val);
             c->depth = v < 1 ? 1 : v > 2 ? 2 : v;
@@ -2889,6 +3084,7 @@ static int scan_load(scan_cfg *c) {
     }
     if (f) fclose(f);
     if (bad) return -1;
+    if (rec) c->depth = 2;
     if (!c->custom) {
         char p[1100];
         snprintf(p, sizeof p, "%s/homebrew", DATA_ROOT), scan_add(c, p);
@@ -2942,7 +3138,8 @@ static int listed_around(const scope_t *sc, const char *body, const char *array,
 static int smp_list_call(const char *endpoint, const char *req, const char *array, smp_resp *r, int *old) {
     smp_post(endpoint, req, r);
     *old = r->http == 404;
-    return r->ok && r->body.data && json_find(r->body.data, array) ? 0 : -1;
+    const char *v = r->ok && r->body.data ? json_find(r->body.data, array) : NULL;
+    return v && *v == '[' ? 0 : -1; // a list, not something else under its name (that would look like an empty one)
 }
 
 // Is there a game ShadowMountPlus runs, or will run, from the files? Only a game folder (sce_sys/param.json or param.sfo) or
@@ -3001,9 +3198,11 @@ static int prove_no_game(const scope_t *sc, refusal *r) {
     while (f && !rc && fgets(line, sizeof line, f)) {
         size_t n = strlen(line);
         while (n && (line[n - 1] == '\n' || line[n - 1] == '\r' || line[n - 1] == ' ' || line[n - 1] == '\t')) line[--n] = 0;
-        if (line[0] != '/') continue;
-        strip_slash(line);
-        if (scope_touches(sc, line)) {
+        char *path = line;
+        while (*path == ' ' || *path == '\t') path++; // ShadowMountPlus trims a line
+        if (path[0] != '/') continue;
+        strip_slash(path);
+        if (scope_touches(sc, path)) {
             refuse(r, 409, "in_place", "The console runs this game from these files, so they stay.");
             rc = 1;
         }
@@ -3135,26 +3334,29 @@ static void items_mark_locked(const char *path, int on) {
         if (inside(path, g_items[i].path)) g_items[i].deleting = on;
 }
 
-// Measures what a deletion of sc->kind/key/job_id would take, and checks that it may. 0 when it may (sc says what it takes and
-// has the token); -1 when not (r says why). SC_COMMIT also takes it: nothing may start from the files from then on, and the
-// deletion is queued (sc->del_id). SC_RECHECK is the deletion's own last look: the files are marked already.
-static int scope_build(scope_t *sc, int mode, refusal *r) {
-    if (sc->kind ? scope_front_job(sc, r) : scope_front_item(sc, mode, r)) return -1;
-    if (!sc->nt) {
-        refuse(r, 404, "missing", "The files are no longer there.");
-        return -1;
-    }
-    caps_t caps;
-    caps_copy(&caps);
+// 1 when a token is the shape of one this service gave: sixteen hexadecimal digits.
+static int token_shaped(const char *t) {
+    if (strlen(t) != 16) return 0;
+    for (; *t; t++)
+        if (!isxdigit((unsigned char)*t)) return 0;
+    return 1;
+}
 
-    // Anything that works on files at or around these: downloads, unpacking and moving (the Downloads list), installs (above
-    // or below), and what ShadowMountPlus itself is doing.
+// What works on files at or around these, as far as this service knows without asking anyone: downloads, unpacking and moving
+// (the Downloads list), installs (above or below), another deletion. Also fills in the downloads that go with the files and the
+// items in them. 0 when nothing does; else -1 and r says what.
+static int scope_busy(scope_t *sc, int mode, refusal *r) {
+    sc->njobs = sc->nitems = 0;
     int n = 0, rc = 0;
     dl_output *o = dl_outputs(&n);
     for (int k = 0; o && k < n && !rc; k++) {
         int mine = sc->kind && (o[k].id == sc->job_id || inside(sc->root, o[k].path));
         if (o[k].active && (scope_touches(sc, o[k].root) || scope_touches(sc, o[k].path))) {
             refuse(r, 409, "busy", "Another download into the same folder is still working.");
+            rc = -1;
+        } else if (!mine && o[k].resumable && scope_touches(sc, o[k].path)) {
+            // paused or failed: its half-written file is in the files, and resuming it would put it back
+            refuse(r, 409, "busy", "A download that is paused or failed keeps its files here (%s). Cancel it first, or let it finish.", base_name(o[k].path));
             rc = -1;
         } else if (mine) {
             if (sc->njobs == DEL_JOBS) {
@@ -3193,35 +3395,47 @@ static int scope_build(scope_t *sc, int mode, refusal *r) {
             rc = -1;
         }
     pthread_mutex_unlock(&g_lock);
-    if (rc) return -1;
+    return rc ? -1 : 0;
+}
 
-    // What ShadowMountPlus has queued and is doing now (its queue and its current storage job).
-    if (caps_usable(&caps)) {
-        curjob cur;
-        if (!fetch_queue()) {
-            refuse(r, 409, "unchecked", "ShadowMountPlus could not be asked about its queue, so nothing was deleted.");
-            return -1;
-        }
-        pthread_mutex_lock(&g_lock);
-        self = sc->kind ? NULL : find_item_locked(sc->key);
-        for (int i = 0; i < sc->nt && !rc; i++)
-            if (path_in_use_locked(sc->t[i].path, self) || path_in_use_locked(sc->t[i].real, self)) rc = -1;
-        pthread_mutex_unlock(&g_lock);
-        if (rc) refuse(r, 409, "busy", "Another install still needs these files.");
-        else if (fetch_job(0, &cur) && cur.active && (scope_touches(sc, cur.source) || scope_touches(sc, cur.destination))) {
-            refuse(r, 409, "busy", "ShadowMountPlus is working on these files.");
-            rc = -1;
-        }
-        if (rc) return -1;
+// What ShadowMountPlus has queued and is doing now (its queue and its current storage job). Asks it, so it takes a moment.
+static int scope_smp_busy(scope_t *sc, refusal *r) {
+    caps_t caps;
+    caps_copy(&caps);
+    if (!caps_usable(&caps)) return 0;
+    curjob cur;
+    if (!fetch_queue()) {
+        refuse(r, 409, "unchecked", "ShadowMountPlus could not be asked about its queue, so nothing was deleted.");
+        return -1;
     }
+    int rc = 0;
+    pthread_mutex_lock(&g_lock);
+    const item *self = sc->kind ? NULL : find_item_locked(sc->key);
+    for (int i = 0; i < sc->nt && !rc; i++)
+        if (path_in_use_locked(sc->t[i].path, self) || path_in_use_locked(sc->t[i].real, self)) rc = -1;
+    pthread_mutex_unlock(&g_lock);
+    if (rc) refuse(r, 409, "busy", "Another install still needs these files.");
+    else if (fetch_job(0, &cur) && cur.active && (scope_touches(sc, cur.source) || scope_touches(sc, cur.destination))) {
+        refuse(r, 409, "busy", "ShadowMountPlus is working on these files.");
+        rc = -1;
+    }
+    return rc;
+}
 
-    // Measure them, and find the games in them and around them.
+// Measures the files: how many, how big, and which game folders and images are in them and around them. Starts from nothing, so
+// it can be done again.
+static int scope_measure(scope_t *sc, refusal *r) {
+    sc->bytes = 0;
+    sc->files = sc->folders = 0;
+    sc->ngames = sc->games_over = sc->folder_games = 0;
     for (int i = 0; i < sc->nt; i++) {
         struct stat st;
         walk_t w;
         memset(&w, 0, sizeof w);
         w.sc = sc;
         w.budget = WALK_BUDGET;
+        sc->t[i].bytes = 0;
+        sc->t[i].files = sc->t[i].folders = 0;
         if (lstat(sc->t[i].real, &st)) {
             if (!i) {
                 refuse(r, 404, "missing", "The files are no longer there.");
@@ -3243,34 +3457,45 @@ static int scope_build(scope_t *sc, int mode, refusal *r) {
         sc->folders += w.folders;
     }
     if (sc->folder_games) sc->unpacked = 1;
-    {
-        char rf[PATH_MAX], up[PATH_MAX];
-        if (!realpath(sc->folder, rf)) snprintf(rf, sizeof rf, "%s", sc->folder);
-        snprintf(up, sizeof up, "%s", sc->t[0].real);
-        while (strcmp(up, "/") && inside(rf, up) && strcmp(up, rf)) { // each folder from the files up to the download folder
-            char parent[PATH_MAX];
-            dir_name(up, parent, sizeof parent);
-            if (!strcmp(parent, up)) break;
-            snprintf(up, sizeof up, "%s", parent);
-            if (inside(rf, up) && has_game_param(up)) game_found(sc, up);
-        }
+    char rf[PATH_MAX], up[PATH_MAX];
+    if (!realpath(sc->folder, rf)) snprintf(rf, sizeof rf, "%s", sc->folder);
+    snprintf(up, sizeof up, "%s", sc->t[0].real);
+    while (strcmp(up, "/") && inside(rf, up) && strcmp(up, rf)) { // each folder from the files up to the download folder
+        char parent[PATH_MAX];
+        dir_name(up, parent, sizeof parent);
+        if (!strcmp(parent, up)) break;
+        snprintf(up, sizeof up, "%s", parent);
+        if (inside(rf, up) && holds_game(up)) game_found(sc, up);
     }
-    {
-        int p = prove_no_game(sc, r);
-        if (p) return -1;
-    }
-    scope_token(sc);
-    if (mode == SC_PREVIEW) return 0;
-    if (mode == SC_COMMIT && strcmp(sc->want, sc->token)) {
-        refuse(r, 409, "changed", CHANGED_TEXT);
-        return -1;
-    }
-    if (mode != SC_COMMIT) return 0;
+    return 0;
+}
 
-    // The last look, and from now on nothing starts from these files.
+// Takes the deletion back (its note, its marks, its place in the list) when it cannot go on after it was queued.
+static void scope_unqueue(scope_t *sc) {
     pthread_mutex_lock(&g_lock);
-    self = sc->kind ? NULL : find_item_locked(sc->key);
-    rc = 0;
+    for (int i = 0; i < g_ndels; i++)
+        if (g_dels[i].id == sc->del_id) {
+            const del_t *d = &g_dels[i];
+            if (d->pend_new & 1) pend_forget_locked(d->path);
+            if (d->pend_new & 2) pend_forget_locked(d->real);
+            memmove(&g_dels[i], &g_dels[i + 1], (size_t)(g_ndels - i - 1) * sizeof g_dels[0]);
+            g_ndels--;
+            break;
+        }
+    items_mark_locked(sc->t[0].path, 0);
+    if (strcmp(sc->t[0].path, sc->t[0].real)) items_mark_locked(sc->t[0].real, 0);
+    g_revision++;
+    pthread_mutex_unlock(&g_lock);
+    known_flush();
+}
+
+// The confirming request: nothing is busy with the files, so the deletion is written down, the files are marked and it is queued.
+// It does not measure, and it does not ask ShadowMountPlus: the deletion does both just before it removes anything, and what it
+// finds there (against the token the user was shown) is what counts.
+static int scope_queue(scope_t *sc, refusal *r) {
+    pthread_mutex_lock(&g_lock);
+    const item *self = sc->kind ? NULL : find_item_locked(sc->key);
+    int rc = 0, pend[2] = {-1, -1};
     for (int i = 0; i < g_ndels && !rc; i++)
         if ((g_dels[i].state == DS_QUEUED || g_dels[i].state == DS_RUNNING) &&
             (scope_touches(sc, g_dels[i].path) || scope_touches(sc, g_dels[i].real)))
@@ -3283,18 +3508,23 @@ static int scope_build(scope_t *sc, int mode, refusal *r) {
     if (!rc && !sc->kind && (!self || item_busy(self) || self->verifying || self->deleting)) rc = -1;
     for (int i = 0; i < sc->nt && !rc; i++)
         if (path_in_use_locked(sc->t[i].path, self) || path_in_use_locked(sc->t[i].real, self)) rc = -1;
-    if (!rc) { // a place in the list of deletions: the oldest finished one goes when it is full
-        if (g_ndels == MAX_DELS) {
-            int old = -1;
-            for (int i = 0; i < g_ndels; i++)
-                if (g_dels[i].state >= DS_DONE) {
-                    old = i;
-                    break;
-                }
-            if (old < 0) rc = -3;
-            else {
-                memmove(&g_dels[old], &g_dels[old + 1], (size_t)(--g_ndels - old) * sizeof g_dels[0]);
+    if (!rc && g_ndels == MAX_DELS) { // a place in the list of deletions: the oldest finished one goes when it is full
+        int old = -1;
+        for (int i = 0; i < g_ndels; i++)
+            if (g_dels[i].state >= DS_DONE) {
+                old = i;
+                break;
             }
+        if (old < 0) rc = -3;
+        else memmove(&g_dels[old], &g_dels[old + 1], (size_t)(--g_ndels - old) * sizeof g_dels[0]);
+    }
+    if (!rc) { // written down before anything is removed (see g_pend)
+        pend[0] = pend_add_locked(sc->t[0].path);
+        pend[1] = strcmp(sc->t[0].path, sc->t[0].real) ? pend_add_locked(sc->t[0].real) : 0;
+        if (pend[0] < 0 || pend[1] < 0) {
+            if (pend[0] > 0) pend_forget_locked(sc->t[0].path);
+            if (pend[1] > 0) pend_forget_locked(sc->t[0].real);
+            rc = -4;
         }
     }
     if (!rc) {
@@ -3305,12 +3535,13 @@ static int scope_build(scope_t *sc, int mode, refusal *r) {
         d->kind = sc->kind;
         d->job_id = sc->job_id;
         d->njobs = sc->njobs;
+        d->pend_new = (pend[0] > 0 ? 1 : 0) | (pend[1] > 0 ? 2 : 0);
         memcpy(d->jobs, sc->jobs, sizeof(int) * (size_t)sc->njobs);
         snprintf(d->name, sizeof d->name, "%s", sc->name);
         snprintf(d->key, sizeof d->key, "%s", sc->key);
         snprintf(d->path, sizeof d->path, "%s", sc->t[0].path);
         snprintf(d->real, sizeof d->real, "%s", sc->t[0].real);
-        snprintf(d->token, sizeof d->token, "%s", sc->token);
+        snprintf(d->token, sizeof d->token, "%s", sc->want);
         sc->del_id = d->id;
         items_mark_locked(sc->t[0].path, 1);
         if (strcmp(sc->t[0].path, sc->t[0].real)) items_mark_locked(sc->t[0].real, 1);
@@ -3319,14 +3550,76 @@ static int scope_build(scope_t *sc, int mode, refusal *r) {
     pthread_mutex_unlock(&g_lock);
     if (rc == -2) refuse(r, 409, "busy", "These files are already being deleted.");
     else if (rc == -3) refuse(r, 409, "busy", "Too many deletions are waiting. Try again when some have finished.");
+    else if (rc == -4) refuse(r, 409, "busy", "Too many deletions have not ended cleanly. Delete the downloaded files that are left first.");
     else if (rc) refuse(r, 409, "busy", "Another install still needs these files.");
-    return rc ? -1 : 0;
+    if (rc) return -1;
+    if (known_flush()) { // without the note a restart in the middle of it would leave no trace
+        scope_unqueue(sc);
+        refuse(r, 500, "record", "Debrid Manager could not write down that it was going to delete these files, so nothing was deleted.");
+        return -1;
+    }
+    // From now on a new download into these files is refused (smp_path_deleting). One that was made before it was refused is
+    // looked for now, so it does not get its files deleted under it.
+    int n = 0;
+    dl_output *o = dl_outputs(&n);
+    int late = 0;
+    for (int k = 0; o && k < n && !late; k++)
+        late = o[k].active && (scope_touches(sc, o[k].root) || scope_touches(sc, o[k].path));
+    free(o);
+    if (late) {
+        scope_unqueue(sc);
+        refuse(r, 409, "busy", "Another download into the same folder is still working.");
+        return -1;
+    }
+    return 0;
+}
+
+// Measures what a deletion of sc->kind/key/job_id would take, and checks that it may. 0 when it may (sc says what it takes and
+// has the token); -1 when not (r says why). SC_COMMIT is the confirming request: it only checks that nothing is busy with the
+// files, writes the deletion down, marks the files and queues it (sc->del_id). SC_RECHECK is the deletion's own last look: the
+// files are marked already, and it measures them once more after everything else it asked, just before it removes them.
+static int scope_build(scope_t *sc, int mode, refusal *r) {
+    if (mode == SC_COMMIT && !token_shaped(sc->want)) {
+        refuse(r, 409, "changed", CHANGED_TEXT);
+        return -1;
+    }
+    if (sc->kind ? scope_front_job(sc, r) : scope_front_item(sc, mode, r)) return -1;
+    if (!sc->nt) {
+        refuse(r, 404, "missing", "The files are no longer there.");
+        return -1;
+    }
+    if (scope_busy(sc, mode, r)) return -1;
+    if (mode == SC_COMMIT) return scope_queue(sc, r);
+    if (scope_smp_busy(sc, r) || scope_measure(sc, r) || prove_no_game(sc, r)) return -1;
+    if (mode == SC_RECHECK) {
+        // The last look, after the questions to ShadowMountPlus: what is measured now is what goes. The games must be the ones it
+        // was asked about.
+        char (*asked)[1800] = malloc(sizeof sc->games);
+        if (!asked) {
+            refuse(r, 500, "memory", "Out of memory.");
+            return -1;
+        }
+        int nasked = sc->ngames;
+        memcpy(asked, sc->games, sizeof sc->games);
+        int bad = scope_measure(sc, r);
+        for (int i = 0; !bad && i < sc->ngames; i++) {
+            int known = 0;
+            for (int k = 0; k < nasked && !known; k++) known = !strcmp(asked[k], sc->games[i]);
+            if (!known) bad = 1, refuse(r, 409, "changed", CHANGED_TEXT);
+        }
+        if (!bad && sc->ngames != nasked) bad = 1, refuse(r, 409, "changed", CHANGED_TEXT);
+        free(asked);
+        if (bad || scope_busy(sc, mode, r)) return -1;
+    }
+    scope_token(sc);
+    return 0;
 }
 
 // ----- deleting -----
 
-// Removes what sc says, as the user was told. 0 when it is all gone. *freed: the bytes that went.
-static int remove_scope(scope_t *sc, long long *freed, refusal *r) {
+// Removes what sc says, as the user was told. 0 when it is all gone. *freed: the bytes that went. *touched: something went, or part
+// of something did.
+static int remove_scope(scope_t *sc, long long *freed, int *touched, refusal *r) {
     int removed = 0, failed = 0;
     char why[240] = "";
     char gone[SC_PATHS][1800], partly[SC_PATHS][1800];
@@ -3373,13 +3666,9 @@ static int remove_scope(scope_t *sc, long long *freed, refusal *r) {
         // still possible)
         for (int g = 0; g < npartly; g++)
             for (int i = 0; i < g_nitems; i++)
-                if (inside(partly[g], g_items[i].path) && !item_busy(&g_items[i])) {
-                    g_items[i].state = IS_FAILED;
-                    g_items[i].partial = 1;
-                    g_items[i].queued_in_smp = 0;
-                    snprintf(g_items[i].error, sizeof g_items[i].error, "%s", "Some of its files could not be deleted, so it is not complete any more. Delete the downloaded files again to remove the rest.");
-                }
+                if (inside(partly[g], g_items[i].path)) item_partial_locked(&g_items[i]);
     }
+    *touched = removed;
     roots_dirty_locked(sc->root);
     g_revision++;
     pthread_mutex_unlock(&g_lock);
@@ -3432,7 +3721,7 @@ static void run_delete(int id) {
     memset(&r, 0, sizeof r);
     scope_t *sc = calloc(1, sizeof *sc);
     long long freed = 0;
-    int removed_jobs = 0, rc = -1;
+    int removed_jobs = 0, rc = -1, touched = 0;
     if (!sc) refuse(&r, 500, "memory", "Out of memory.");
     else {
         sc->kind = d.kind;
@@ -3440,7 +3729,7 @@ static void run_delete(int id) {
         snprintf(sc->key, sizeof sc->key, "%s", d.key);
         if (scope_build(sc, SC_RECHECK, &r)) {}
         else if (strcmp(sc->token, d.token)) refuse(&r, 409, "changed", CHANGED_TEXT);
-        else if (!remove_scope(sc, &freed, &r)) {
+        else if (!remove_scope(sc, &freed, &touched, &r)) {
             for (int k = 0; k < sc->njobs; k++) removed_jobs += dl_remove(sc->jobs[k]) == 0;
             rc = 0;
             plat_log("installs: deleted %s at the user's request (%lld bytes, %d downloads)", sc->kind ? sc->root : sc->key, freed, removed_jobs);
@@ -3456,6 +3745,21 @@ static void run_delete(int id) {
         plat_log("installs: not deleted: %s (%s)", d.name, r.error);
     }
     if (rc == 1) plat_log("installs: not all of %s was deleted: %s", d.name, r.error);
+    // The note that it might not end (written when it was queued): gone when the files are, gone with the deletion when it took
+    // nothing, and kept (as ended with files left) when part of them is still there.
+    pthread_mutex_lock(&g_lock);
+    if (rc == 0) {
+        pend_remove_locked(d.path);
+        pend_remove_locked(d.real);
+    } else if (rc == 1 && touched) {
+        pend_ended_locked(d.path);
+        if (strcmp(d.path, d.real)) pend_ended_locked(d.real);
+    } else {
+        if (d.pend_new & 1) pend_forget_locked(d.path);
+        if (d.pend_new & 2) pend_forget_locked(d.real);
+    }
+    pthread_mutex_unlock(&g_lock);
+    known_flush();
     del_record(id, rc == 0 ? DS_DONE : DS_FAILED, freed, removed_jobs, rc == 0 ? NULL : &r);
     free(sc);
 }
@@ -3525,7 +3829,7 @@ int smp_delete_files(const char *path, int job_id, int preview, const char *toke
     } else {
         sb_printf(out, "{\"ok\":true,\"deleting\":true,\"id\":%d,\"name\":", sc->del_id);
         sb_json_str(out, sc->name);
-        sb_printf(out, ",\"bytes\":%lld}", sc->bytes);
+        sb_puts(out, "}");
         status = 202;
         pthread_mutex_lock(&g_lock);
         int start = !g_del_running;

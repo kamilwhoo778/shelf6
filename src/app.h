@@ -285,6 +285,7 @@ void dl_install_settings_get(int *auto_install, int *delete_after_install, char 
 typedef struct {
     int id, ready, root_is_file, is_archive, unpacked;
     int active; // queued, downloading, unpacking or moving, or a worker still holds it: nothing of it may be deleted
+    int resumable; // paused or failed: it may be resumed, and its half-written .part files (if any) are in its folder
     char folder[1024], root[1800], path[1800], busy[64];
 } dl_output;
 dl_output *dl_outputs(int *count); // free() it
@@ -366,11 +367,13 @@ void smp_rescan(void);                        // POST /api/installs/rescan
 int smp_dismiss(const char *path, sbuf *out);  // POST /api/installs/dismiss: off the Install screen; the files are never touched
 // POST /api/installs/delete: the downloaded files of one Install item (path) or of one finished download (job id > 0), in two
 // steps. preview: answers what a deletion would take (paths, files, bytes, downloads) with a token (HTTP 200). Without preview,
-// token (from that answer) asks for the deletion: it is refused when what it would take has changed, and otherwise queued and
-// run through the one safe remover (HTTP 202); the result is in smp_installs_json ("deletes"). Out gets the answer or the plain
-// reason nothing will be deleted; returns the HTTP status.
+// token (from that answer) asks for the deletion: nothing is busy with the files, it is marked and queued (HTTP 202), and the
+// deletion measures the files again just before it removes them, and removes them through the one safe remover only when they
+// are what the token says (otherwise it fails with "changed"); the result is in smp_installs_json ("deletes"). Out gets the
+// answer or the plain reason nothing will be deleted; returns the HTTP status.
 int smp_delete_files(const char *path, int job_id, int preview, const char *token, sbuf *out);
 int smp_job_deleting(int job_id);              // 1 while a deletion the user asked for is going to take this download's files
+int smp_path_deleting(const char *path);          // 1 while a deletion the user asked for is going to take files at or around this path
 int smp_scan(void);                           // asks ShadowMountPlus to scan again (after a title update): 1 when it answered
 int smp_game_path(const char *title_id, char *path, size_t len); // where it lists a title from: 1 when it answered, path "" if not listed
 void smp_icon(http_req *r);                   // GET /api/installs/icon?path=

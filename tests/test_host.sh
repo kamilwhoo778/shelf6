@@ -2484,6 +2484,16 @@ cask() { # the same, then the deletion with the token, and a wait for its result
 cdel() { cask --data-urlencode "path=$(cpath "$1")"; } # path-suffix: asks, then deletes that item
 cdelp() { cask --data-urlencode "path=$1"; }           # a path as the client gives it
 cdelj() { cask -d "job=$1"; }
+ctoken() { # token, form args naming what: asks for the deletion with that token (not the one a question gave), waits for the result
+    local r id tok=$1
+    shift
+    r=$(cpost installs/delete -w ' %{http_code}' -d "token=$tok" "$@")
+    if [[ $(rp "$r" 'd["ok"], d.get("deleting")') != "202 True True" ]]; then echo "$r"; return; fi
+    id=$(rp "$r" 'd["id"]'); id=${id#* }
+    cwait_delete "$id" 30 || echo "     deletion $id did not finish" >&2
+    cresult "$id"
+}
+cnodeleting() { cget installs | jq_ 'len([x for x in d["deletes"] if x["state"] == "deleting"])'; } # the deletions that have not ended
 rp() { # "<json> <code>" expression: prints the code and the expression over the JSON d (a tuple: its parts)
     python3 -I -c 'import json,sys
 body, code = sys.argv[1].rsplit(" ", 1)
@@ -2510,7 +2520,7 @@ import os, sys
 p = sys.argv[1]
 print(os.path.getsize(p) if os.path.isfile(p) else sum(os.lstat(os.path.join(r, f)).st_size for r, _, fs in os.walk(p) for f in fs if not os.path.islink(os.path.join(r, f))))' "$1"
 }
-export -f cget cpost cfield cpath cjob cdelstate cwait_item treehash treebytes rp
+export -f cget cpost cfield cpath cjob cdelstate cwait_item treehash treebytes rp cnodeleting
 export cbase cdl cout cmockurl
 cstorage() { # the drives the stand-in lists: the internal one with its homebrew folder
     python3 -I - "$cdata" "$cmnt" <<'PY' | curl -s --data-binary @- "$cmockurl/control/storage" > /dev/null
@@ -2597,15 +2607,18 @@ c4_tok_again=$(rp "$(cquery -d "job=$c4a")" 'd["token"]'); c4_tok_again=${c4_tok
 check "scope: a token is a fingerprint (the same question gives the same one, another thing another one)" test -n "$c4_tok" -a "$c4_tok" = "$c4_tok_again" -a "$c4_tok" != "$c4_tok_b"
 r=$(cpost installs/delete -w ' %{http_code}' -d "job=$c4a")
 check "scope: a deletion without the token is refused (400, no_token)" test "$(rp "$r" 'd["ok"], d["code"]')" = "400 False no_token"
-r=$(cpost installs/delete -w ' %{http_code}' -d "job=$c4a" -d "token=0000000000000000")
-check "scope: a token that does not fit is refused (409, changed, the plain words)" test "$(rp "$r" 'd["ok"], d["code"], d["error"]')" = "409 False changed What would be deleted has changed since you were asked. Ask again."
-r=$(cpost installs/delete -w ' %{http_code}' -d "job=$c4a" -d "token=$c4_tok_b")
-check "scope: so is the token of another question (409, changed)" test "$(rp "$r" 'd["code"]')" = "409 changed"
+r=$(cpost installs/delete -w ' %{http_code}' -d "job=$c4a" -d "token=not-a-token")
+check "scope: a token that is not the shape of one is refused at once (409, changed, the plain words)" test "$(rp "$r" 'd["ok"], d["code"], d["error"]')" = "409 False changed What would be deleted has changed since you were asked. Ask again."
+r=$(ctoken 0000000000000000 -d "job=$c4a")
+check "scope: a token that does not fit: the deletion fails when it measures (changed, the plain words), nothing is taken" test "$(rp "$r" 'd["ok"], d["code"], d["error"], d["state"]')" = "200 False changed What would be deleted has changed since you were asked. Ask again. failed"
+r=$(ctoken "$c4_tok_b" -d "job=$c4a")
+check "scope: so is the token of another question (changed)" test "$(rp "$r" 'd["code"], d["state"]')" = "200 changed failed"
 echo more > "$cdl/clean4/added-after-the-question.txt"
-r=$(cpost installs/delete -w ' %{http_code}' -d "job=$c4a" -d "token=$c4_tok")
-check "scope: a file that came after the question changes the scope: nothing is deleted (409, changed)" test "$(rp "$r" 'd["code"]')" = "409 changed"
+r=$(ctoken "$c4_tok" -d "job=$c4a")
+check "scope: a file that came after the question changes the scope: nothing is deleted (changed)" test "$(rp "$r" 'd["code"], d["state"]')" = "200 changed failed"
+check "scope: ... the file is still there" test -s "$cdl/clean4/added-after-the-question.txt"
 rm -f "$cdl/clean4/added-after-the-question.txt"
-check "scope: ... nothing was touched and nothing is marked" bash -c "[[ \$(treehash $cdl/clean4) == $c4_before && \$(cfield CLEAN4-A.pkg deleting) == False && \$(cjob $c4b state) == done && \$(cget installs | jq_ 'len(d[\"deletes\"])') == $c4_ndel ]]"
+check "scope: ... nothing was touched and nothing is marked" bash -c "[[ \$(treehash $cdl/clean4) == $c4_before && \$(cfield CLEAN4-A.pkg deleting) == False && \$(cjob $c4b state) == done && \$(cnodeleting) == 0 ]]"
 r=$(cdelj "$c4a")
 check "scope: asked again, the deletion takes the folder and both downloads off the list (2 jobs, all bytes)" test "$(rp "$r" 'd["ok"], d["removed_jobs"], d["freed"]')" = "200 True 2 $c4_bytes"
 check "scope: the folder and both jobs are gone" bash -c "test ! -e '$cdl/clean4' && [[ \$(cjob $c4a state) == None && \$(cjob $c4b state) == None ]]"
@@ -2854,28 +2867,190 @@ r=$(cdelj "$c15job")
 check "nested: ... as does the one with an empty folder left inside it" test "$(rp "$r" 'd["ok"], d["removed_jobs"]')" = "200 True 1"
 check "nested: both are gone" bash -c "test ! -e $cdl/nest15/CLEAN15-A.pkg && test ! -e $cdl/nest16/inner/CLEAN16-A.pkg"
 
-# --- a deletion that can only take part of the files (a file the system will not let go): the rest stays, and what is left is not installed from
-if [[ $(uname -s) == Darwin ]]; then
+# --- a deletion that can only take part of the files (a folder the system will not let go of what is in it): the rest stays, and
+# what is left is not installed from. The game folder and its sce_sys cannot be written to, so eboot.bin and param.json stay (and with
+# them what makes the folder a game) while the files in a writable folder of its own go. (Not as root: it can delete anyway.)
+if [[ $(id -u) != 0 ]]; then
     cmkpack clean17.zip "game,CleanPart,PPSA9CG01,01.000.000"
     c17job=$(cfetch clean17.zip clean17)
     check "partial: (a game folder to delete)" cwait_item CleanPart 15
     c17=$(cpath CleanPart)
-    chflags uchg "$c17/eboot.bin" "$c17/sce_sys/param.json"   # files that cannot be unlinked (and the two that make the folder a game)
+    mkdir -p "$c17/media"; echo "media" > "$c17/media/a.bin"; echo "media" > "$c17/media/b.bin"
+    chmod 555 "$c17" "$c17/sce_sys"   # nothing can be removed from them: eboot.bin and param.json stay
     r=$(cdelp "$c17")
     check "partial: what cannot go keeps the rest from being taken either: the answer is a failure (409 kept)" test "$(rp "$r" 'd["ok"], d["code"], d["state"]')" = "200 False kept failed"
-    check "partial: ... what could go went, the file that could not stays" bash -c "test ! -e '$c17/data.bin' && test -e '$c17/eboot.bin'"
+    check "partial: ... what could go went (the files in the folder of its own), what could not stays" bash -c "test ! -e '$c17/media/a.bin' && test -e '$c17/eboot.bin' && test -e '$c17/sce_sys/param.json'"
     cexpect "partial: ... the item says it is not complete, cannot be installed, and is not being deleted" "True failed False False" \
         "$(cfield CleanPart partial) $(cfield CleanPart state) $(cfield CleanPart can_install) $(cfield CleanPart deleting)"
     r=$(cpost installs/add -w ' %{http_code}' --data-urlencode "path=$c17")
     cexpect "partial: ... it is refused if someone tries to install it (409, partial)" "409 partial" "$(rp "$r" 'd["code"]')"
     check "partial: ... the service says that it deleted part of it" grep -q "could only be deleted in part" "$work/app-clean/log.txt"
-    chflags nouchg "$c17/eboot.bin" "$c17/sce_sys/param.json"
+    check "partial: ... and wrote down that it is not whole (it stays in installs.txt for a restart)" grep -q "^P	$c17\$" "$work/app-clean/installs.txt"
+    chmod 755 "$c17" "$c17/sce_sys"
     r=$(cdelp "$c17")
-    cexpect "partial: once the file can go, deleting again takes the rest" "200 True -" "$(rp "$r" 'd["ok"], d["error"] or "-"')"
-    check "partial: ... and the folder is gone" test ! -e "$c17"
+    cexpect "partial: once the folder can be written to, deleting again takes the rest" "200 True -" "$(rp "$r" 'd["ok"], d["error"] or "-"')"
+    check "partial: ... and the folder is gone, and nothing is written down about it any more" bash -c "test ! -e '$c17' && ! grep -q 'CleanPart' '$work/app-clean/installs.txt'"
 else
-    echo "skip partial: a file that cannot be removed is made with chflags on a Mac"
+    echo "skip partial: as root every file can be removed"
 fi
+
+# --- a download that is paused, with its half file inside an item: it is named, and the files stay until it is dealt with
+cmkpack clean18.zip "game,CleanPaused,PPSA9CH01,01.000.000"
+c18job=$(cfetch clean18.zip clean18)
+check "paused inside: (a game folder to delete)" cwait_item CleanPaused 15
+c18=$(cpath CleanPaused)
+c18half=$(cpost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((40 * 1048576))?rate=2000000" \
+    --data-urlencode "folder=$cdl" -d subdir=clean18/CleanPaused/extra -d name=half.bin | jq_ 'd["id"]')
+sleep 2
+cpost jobs/pause -d "id=$c18half" > /dev/null
+check "paused inside: (it is paused)" cwait_job "$c18half" paused 20
+check "paused inside: (its .part is inside the game folder)" ls "$c18/extra/half.bin.part"
+c18_before=$(treehash "$cdl/clean18")
+r=$(cdelp "$c18")
+check "paused inside: the game folder stays, and the reason names the download (409, busy)" test "$(rp "$r" 'd["code"], d["error"]')" = "409 busy A download that is paused or failed keeps its files here (half.bin). Cancel it first, or let it finish."
+r=$(cquery -d "job=$c18job")
+check "paused inside: asked for the whole download, the question names both downloads (the paused one goes with the folder)" test "$(rp "$r" 'd["ok"], d["job_count"]')" = "200 True 2"
+check "paused inside: nothing of it changed" test "$(treehash "$cdl/clean18")" = "$c18_before"
+cpost jobs/cancel -d id="$c18half" > /dev/null
+check "paused inside: (it is cancelled)" cwait_job "$c18half" cancelled 20
+cpost jobs/remove -d id="$c18half" > /dev/null
+r=$(cdelp "$c18")
+check "paused inside: once it is dealt with the game folder goes" test "$(rp "$r" 'd["ok"]')" = "200 True"
+cdelj "$c18job" > /dev/null
+
+# --- while a deletion is queued or running nothing may start into its files, and what it takes is measured again when it runs
+cmkpack clean19.zip "pkg,CLEAN19-A.pkg,PPSA9CJ01,base,01.000.000"
+c19job=$(cfetch clean19.zip clean19)
+check "during: (a download to delete)" cwait_item CLEAN19-A.pkg 15
+true > "$work/clean-hold"
+r=$(cquery -d "job=$c19job"); c19_tok=$(rp "$r" 'd["token"]'); c19_tok=${c19_tok#* }
+r=$(cpost installs/delete -w ' %{http_code}' -d "job=$c19job" -d "token=$c19_tok")
+c19_id=$(rp "$r" 'd["id"]'); c19_id=${c19_id#* }
+check "during: the deletion is accepted (202) and waits" test "$(rp "$r" 'd["deleting"]')" = "202 True"
+r=$(cpost download -w ' %{http_code}' -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/2048" \
+    --data-urlencode "folder=$cdl" -d subdir=clean19 -d name=late.bin)
+check "during: a new download into its folder is refused with the reason (400, being deleted)" test "$(rp "$r" 'd["ok"], d["error"]')" = "400 False The downloaded files in that place are being deleted. Download it again once that has finished."
+r=$(cpost download -w ' %{http_code}' -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/2048" \
+    --data-urlencode "folder=$cdl" -d subdir=clean19 -d name=CLEAN19-A.pkg)
+check "during: ... so is one that would be written where one of its files is (400)" test "$(rp "$r" 'd["ok"]')" = "400 False"
+r=$(cpost download -w ' %{http_code}' -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/2048" \
+    --data-urlencode "folder=$cdl" -d subdir=clean19b -d name=elsewhere.bin)
+check "during: a download into another folder is not in its way (200)" test "$(rp "$r" 'd["ok"]')" = "200 True"
+c19b=$(rp "$r" 'd["id"]'); c19b=${c19b#* }
+check "during: (it finishes)" cwait_job "$c19b" done 30
+r=$(cpost installs/add -w ' %{http_code}' --data-urlencode "path=$(cpath CLEAN19-A.pkg)")
+check "during: its package cannot be installed (409, deleting)" test "$(rp "$r" 'd["code"]')" = "409 deleting"
+echo late > "$cdl/clean19/arrived-meanwhile.txt"
+rm -f "$work/clean-hold"
+check "during: (the deletion ends)" cwait_delete "$c19_id" 20
+r=$(cresult "$c19_id")
+check "during: a file that arrived while it waited: it measured again, found another scope and took nothing (failed, changed)" test "$(rp "$r" 'd["code"], d["state"]')" = "200 changed failed"
+check "during: ... everything is still there, and the new download never came" bash -c "test -s $cdl/clean19/CLEAN19-A.pkg && test -s $cdl/clean19/arrived-meanwhile.txt && ! ls $cdl/clean19/late.bin* 2>/dev/null | grep -q . && [[ \$(cjob $c19job state) == done ]]"
+check "during: ... and nothing is marked or written down any more" bash -c "[[ \$(cfield CLEAN19-A.pkg deleting) == False && \$(cnodeleting) == 0 ]] && ! grep -q '^X' '$work/app-clean/installs.txt'"
+rm -f "$cdl/clean19/arrived-meanwhile.txt"
+cpost jobs/remove -d id="$c19b" > /dev/null
+r=$(cdelj "$c19job")
+check "during: asked again, with nothing in the way, it goes" test "$(rp "$r" 'd["ok"]')" = "200 True"
+
+# a link put where a file was, after the question: what the deletion would take is not what it was asked, so nothing is taken
+cmkpack clean20.zip "pkg,CLEAN20-A.pkg,PPSA9CK01,base,01.000.000"
+c20job=$(cfetch clean20.zip clean20)
+echo "some bytes in a plain file" > "$cdl/clean20/swap.txt"
+r=$(cquery -d "job=$c20job"); c20_tok=$(rp "$r" 'd["token"]'); c20_tok=${c20_tok#* }
+rm -f "$cdl/clean20/swap.txt"; ln -s "$cout/secret" "$cdl/clean20/swap.txt"
+r=$(ctoken "$c20_tok" -d "job=$c20job")
+check "swapped: a file that became a link after the question: nothing is deleted (changed)" test "$(rp "$r" 'd["code"], d["state"]')" = "200 changed failed"
+check "swapped: ... the link's target is untouched, and so is everything else" bash -c "test -f $cout/secret && test -L $cdl/clean20/swap.txt && test -s $cdl/clean20/CLEAN20-A.pkg"
+rm -f "$cdl/clean20/swap.txt"
+cdelj "$c20job" > /dev/null
+
+# a game that ShadowMountPlus registered between the confirmation and the deletion: the deletion looks again and stops
+cmkpack clean21.zip "game,CleanLate,PPSA9CL01,01.000.000"
+c21job=$(cfetch clean21.zip clean21)
+check "registered: (a game folder to delete)" cwait_item CleanLate 15
+c21=$(cpath CleanLate); c21_before=$(treehash "$cdl/clean21")
+true > "$work/clean-hold"
+r=$(cquery --data-urlencode "path=$c21"); c21_tok=$(rp "$r" 'd["token"]'); c21_tok=${c21_tok#* }
+check "registered: (the question is asked while none runs from it: 200)" test "$(rp "$r" 'd["ok"]')" = "200 True"
+r=$(cpost installs/delete -w ' %{http_code}' --data-urlencode "path=$c21" -d "token=$c21_tok")
+c21_id=$(rp "$r" 'd["id"]'); c21_id=${c21_id#* }
+curl -s -m 5 --data-binary "{\"title_id\":\"PPSA9CL01\",\"title_name\":\"Registered late\",\"source_type\":\"folder\",\"path\":\"$c21\"}" "$cmockurl/control/game" > /dev/null
+rm -f "$work/clean-hold"
+check "registered: (the deletion ends)" cwait_delete "$c21_id" 20
+r=$(cresult "$c21_id")
+check "registered: it was refused when it ran (failed, in_place, the console runs this game from these files)" \
+    test "$(rp "$r" 'd["code"], d["state"], d["error"]')" = "200 in_place failed The console runs this game from these files, so they stay."
+check "registered: ... nothing of it changed, and nothing is marked" bash -c "[[ \$(treehash $cdl/clean21) == $c21_before && \$(cfield CleanLate deleting) == False ]]"
+curl -s -m 5 "$cmockurl/control/reset" > /dev/null; cstorage
+cdelj "$c21job" > /dev/null
+
+# what ShadowMountPlus runs from when nothing is set (its built-in scan folders), what a backport or an upper-case SCE_SYS is, and an old key
+c22job=$(cpost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/local/clean21.zip" -d name=clean22.zip \
+    --data-urlencode "folder=$cdata/homebrew" -d subdir=clean22 | jq_ 'd.get("id", d.get("error"))')
+check "default folders: (a download into the console's homebrew folder, with a game folder in it)" cwait_job "$c22job" done 30
+c22=$cdata/homebrew/clean22
+r=$(cquery -d "job=$c22job")
+check "default folders: with no settings file the built-in folders are scanned, one level deep: a game two levels down is not reached (200)" test "$(rp "$r" 'd["ok"], d["unpacked"]')" = "200 True True"
+printf '[config]\nrecursive_scan = 1\n' > "$cdata/shadowmount/config.ini" 2>/dev/null || { mkdir -p "$cdata/shadowmount"; printf '[config]\nrecursive_scan = 1\n' > "$cdata/shadowmount/config.ini"; }
+r=$(cquery -d "job=$c22job")
+check "default folders: the old recursive_scan key means two levels: now the game is within reach (409, in_place)" \
+    test "$(rp "$r" 'd["code"], d["error"]')" = "409 in_place ShadowMountPlus scans this folder for games, so it runs a game from these files. They stay."
+rm -f "$cdata/shadowmount/config.ini"
+cpost jobs/remove -d id="$c22job" > /dev/null; rm -rf "$c22"
+
+cmkpack clean23.zip "pkg,CLEAN23-A.pkg,PPSA9CM01,base,01.000.000"
+c23job=$(cfetch clean23.zip clean23)
+mkdir -p "$cdl/clean23/backports/PPSA9CM01/fakelib"; echo lib > "$cdl/clean23/backports/PPSA9CM01/fakelib/lib.prx"
+curl -s -m 5 --data-binary "{\"title_id\":\"PPSA9CM01\",\"title_name\":\"Has a backport\",\"source_type\":\"folder\",\"path\":\"$cout/G\",\"backport_path\":\"$cdl/clean23/backports/PPSA9CM01\"}" "$cmockurl/control/game" > /dev/null
+r=$(cquery -d "job=$c23job")
+check "backport: a backport folder that ShadowMountPlus lays over a game is something the console runs from: the download stays (409, in_place)" \
+    test "$(rp "$r" 'd["code"], d["error"]')" = "409 in_place The console runs this game from these files, so they stay."
+curl -s -m 5 "$cmockurl/control/reset" > /dev/null; cstorage
+r=$(cquery -d "job=$c23job")
+check "backport: ... and with none registered it may go (200)" test "$(rp "$r" 'd["ok"]')" = "200 True"
+cdelj "$c23job" > /dev/null
+
+cmkpack clean24.zip "game,CleanUpper,PPSA9CN01,01.000.000"
+c24job=$(cfetch clean24.zip clean24)
+check "upper case: (a game folder)" cwait_item CleanUpper 15
+mv "$cdl/clean24/CleanUpper/sce_sys" "$cdl/clean24/CleanUpper/SCE_SYS.tmp" && mv "$cdl/clean24/CleanUpper/SCE_SYS.tmp" "$cdl/clean24/CleanUpper/SCE_SYS"
+curl -s -m 5 --data-binary "{\"title_id\":\"PPSA9CN01\",\"title_name\":\"Upper\",\"source_type\":\"folder\",\"path\":\"$cdl/clean24/CleanUpper\"}" "$cmockurl/control/game" > /dev/null
+r=$(cquery -d "job=$c24job")
+check "upper case: a game folder whose sce_sys is spelled in capitals is still one the console runs (409, in_place)" \
+    test "$(rp "$r" 'd["code"], d["error"]')" = "409 in_place The console runs this game from these files, so they stay."
+curl -s -m 5 "$cmockurl/control/reset" > /dev/null; cstorage
+cdelj "$c24job" > /dev/null
+
+# --- the service stops in the middle of a deletion: it was written down first, so what is left is known afterwards
+cmkpack clean25.zip "pkg,CLEAN25-A.pkg,PPSA9CP01,base,01.000.000" "pkg,CLEAN25-B.pkg,PPSA9CP02,base,01.000.000"
+c25job=$(cfetch clean25.zip clean25)
+check "restart: (two packages)" bash -c "cwait_item CLEAN25-A.pkg 15 && cwait_item CLEAN25-B.pkg 15"
+c25a=$(cpath CLEAN25-A.pkg)
+true > "$work/clean-hold"
+r=$(cquery --data-urlencode "path=$c25a"); c25_tok=$(rp "$r" 'd["token"]'); c25_tok=${c25_tok#* }
+r=$(cpost installs/delete -w ' %{http_code}' --data-urlencode "path=$c25a" -d "token=$c25_tok")
+check "restart: (the deletion is accepted and waits)" test "$(rp "$r" 'd["deleting"]')" = "202 True"
+check "restart: it was written down before anything was removed (installs.txt, X and the path)" grep -q "^X	$c25a\$" "$work/app-clean/installs.txt"
+kill -9 "$cpid" 2>/dev/null || true
+wait "$cpid" 2>/dev/null || true
+rm -f "$work/clean-hold"
+env "${cenv[@]}" "$bin" >> "$work/app-clean.log" 2>&1 &
+cpid=$!
+pids+=($cpid)
+for _ in $(seq 50); do curl -s "$cbase/api/status" > /dev/null && break; sleep 0.1; done
+check "restart: (the files are as the crash left them, the package is listed again)" bash -c "cwait_item CLEAN25-A.pkg 20 && test -s '$c25a'"
+cexpect "restart: what was being deleted is marked as only partly there: not installable, not being deleted" "True failed False False" \
+    "$(cfield CLEAN25-A.pkg partial) $(cfield CLEAN25-A.pkg state) $(cfield CLEAN25-A.pkg can_install) $(cfield CLEAN25-A.pkg deleting)"
+cexpect "restart: the other package is not" "False False" "$(cfield CLEAN25-B.pkg partial) $(cfield CLEAN25-B.pkg deleting)"
+cexpect "restart: the list says a deletion did not finish (failed, interrupted), for the title to tell" "[('failed', 'interrupted', 'CLEAN25-A.pkg')]" \
+    "$(cget installs | jq_ "[(x['state'], x['code'], x['name']) for x in d['deletes'] if x['code'] == 'interrupted']")"
+r=$(cpost installs/add -w ' %{http_code}' --data-urlencode "path=$c25a")
+cexpect "restart: it is refused if someone tries to install it (409, partial)" "409 partial" "$(rp "$r" 'd["code"]')"
+r=$(cdelp "$c25a")
+cexpect "restart: it can still be deleted" "200 True" "$(rp "$r" 'd["ok"]')"
+check "restart: ... and then nothing is written down about it" bash -c "! grep -q 'CLEAN25-A' '$work/app-clean/installs.txt'"
+r=$(cdel CLEAN25-B.pkg)
+cexpect "restart: (the other package goes too)" "200 True" "$(rp "$r" 'd["ok"]')"
 
 # --- refused: what is not a download's file (a path outside, a link, the download folder itself, '..'), nothing changes
 cmkpack clean8.zip "game,CleanSwap,PPSA9C801,01.000.000"

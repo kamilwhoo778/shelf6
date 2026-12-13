@@ -1942,6 +1942,13 @@ static int hoster_resolve(job *j, char *url, size_t urllen, char *err, size_t er
         sanitize_name(name);
         snprintf(j->name, sizeof j->name, "%s", name[0] ? name : "download");
         build_path(j);
+        if (smp_path_deleting(j->path)) { // the name it was given is a file that is being deleted at the user's request
+            j->name[0] = 0;
+            build_path(j);
+            pthread_mutex_unlock(&g_lock);
+            snprintf(err, errlen, "The downloaded files in that place are being deleted. Resume it once that has finished.");
+            return -1;
+        }
         save_queue_locked();
     }
     pthread_mutex_unlock(&g_lock);
@@ -2265,6 +2272,23 @@ static long long move_need_locked(const job *j, long long bytes, const char *fol
     return j->total > 0 ? need_of(cluster, j->total, j->name) : round_up(bytes, cluster);
 }
 
+// Is a deletion the user asked for going to take this job's files? A job whose name is not known yet is where it will be put.
+static int job_deleting_locked(const job *j) {
+    char at[1900];
+    snprintf(at, sizeof at, "%s", j->name[0] ? j->path : "");
+    if (!j->name[0] && j->subdir[0]) snprintf(at, sizeof at, "%s/%s", j->folder, j->subdir);
+    return smp_path_deleting(at);
+}
+
+// The same for the place a move would put them.
+static int move_deleting_locked(const job *j, const char *to_folder) {
+    char at[1900];
+    size_t base = strlen(j->folder);
+    if (!j->name[0] || strncmp(j->path, j->folder, base)) return 0;
+    snprintf(at, sizeof at, "%s%s", to_folder, j->path + base);
+    return smp_path_deleting(at);
+}
+
 // What it takes to move job j to another drive, as dl_move counts it. Called with g_lock held.
 static long long move_need_of_job_locked(const job *j) {
     int n = job_files(j, g_files, MAX_MOVE);
@@ -2294,6 +2318,8 @@ int dl_move(int id, const char *folder, char *err, size_t errlen) {
         snprintf(err, errlen, "only a waiting, paused or failed download can be moved");
     } else if (!strcmp(j->folder, clean)) {
         snprintf(err, errlen, "it is in that folder already");
+    } else if (job_deleting_locked(j) || move_deleting_locked(j, clean)) {
+        snprintf(err, errlen, "The downloaded files are being deleted. Move it once that has finished.");
     } else {
         int n = job_files(j, files, MAX_MOVE);
         long long bytes = 0, have = 0;
@@ -2351,6 +2377,10 @@ int dl_password(int id, const char *password) {
     for (int i = 0; i < g_njobs; i++) {
         job *j = g_jobs[i];
         if (j->id != id || j->state != J_FAILED || !(j->flags & F_PASSWORD)) continue;
+        if (job_deleting_locked(j)) {
+            rc = -2; // its files are being deleted at the user's request
+            continue;
+        }
         free(j->password);
         j->password = strdup(password);
         j->state = J_UNPACKING;
@@ -2613,6 +2643,16 @@ int dl_add(const char *kind, long long item_id, long long file_id, const char *u
     snprintf(tmp.subdir, sizeof tmp.subdir, "%s", clean_sub);
     snprintf(tmp.name, sizeof tmp.name, "%s", clean_name);
     build_path(&tmp);
+    {   // nothing may start into files that are being deleted at the user's request (a link whose name is not known yet: its folder)
+        char at[1900];
+        snprintf(at, sizeof at, "%s", tmp.name[0] ? tmp.path : "");
+        if (!tmp.name[0] && tmp.subdir[0]) snprintf(at, sizeof at, "%s/%s", tmp.folder, tmp.subdir);
+        if (smp_path_deleting(at)) {
+            pthread_mutex_unlock(&g_lock);
+            snprintf(err, errlen, "The downloaded files in that place are being deleted. Download it again once that has finished.");
+            return -1;
+        }
+    }
     for (int i = 0; i < g_njobs; i++) {
         job *o = g_jobs[i];
         if ((o->state == J_DONE || o->state == J_CANCELLED) || !tmp.name[0] || strcmp(o->path, tmp.path)) continue;
@@ -2692,7 +2732,9 @@ int dl_retry(int id) {
     pthread_mutex_lock(&g_lock);
     job *j = find_locked(id);
     int rc = -1;
-    if (j && (j->state == J_FAILED || j->state == J_PAUSED || j->state == J_CANCELLED)) {
+    if (j && (j->state == J_FAILED || j->state == J_PAUSED || j->state == J_CANCELLED) && job_deleting_locked(j)) {
+        rc = -2; // its files are being deleted at the user's request
+    } else if (j && (j->state == J_FAILED || j->state == J_PAUSED || j->state == J_CANCELLED)) {
         j->state = J_QUEUED;
         j->flags = 0;
         j->err[0] = j->note[0] = 0;
@@ -2821,6 +2863,7 @@ dl_output *dl_outputs(int *count) {
         o->is_archive = arc_kind(j->name, key, sizeof key);
         o->unpacked = j->unpacked;
         o->active = j->owners != 0 || busy(j);
+        o->resumable = j->state == J_PAUSED || j->state == J_FAILED;
         o->ready = j->state == J_DONE && j->complete && !j->waiting_parts && !j->owners;
         const char *why = "";
         switch (j->state) {
