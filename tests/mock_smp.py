@@ -25,6 +25,10 @@ Test control (not part of the real API):
                                   their own mode instead of copy_file_mode)
     POST /control/queue           put an entry into the queue as another client would: {"path", "title_id", ...}
     POST /control/storage         the "mounts" and "destinations" of the storage listing, as JSON
+    POST /control/image           an image file the images listing shows: {"path"}
+    POST /control/manual          the manual list: {"paths": [...]}
+                                  (GET /control also takes route_404 and route_500: comma lists of API routes, such as games,
+                                  images or manual/list, that answer 404 "unknown API route" / 500)
     GET  /control/state           the games, the queue, the jobs started
     GET  /control/reset           forget everything
 """
@@ -42,7 +46,7 @@ LOCK = threading.RLock()
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8cfc0f01f0005000201a5f64ad60000000049454e44ae426082")
 ALL_CAPS = ["web_ui", "storage_space", "list_images", "list_games", "game_info", "game_data_sizes", "pkg_install",
             "pkg_browser_stream", "game_icon", "install_game_source", "storage_job_status", "storage_job_cancel",
-            "add_manual_source", "rescan"]
+            "add_manual_source", "list_manual_sources", "rescan"]
 
 
 class State:
@@ -62,6 +66,8 @@ class State:
         self.started = []        # job_ids started, with what
         self.cancel = False
         self.storage = {"mounts": [], "destinations": []}
+        self.images = []         # image files it lists on top of the games' own (as another client's would be)
+        self.manual = []         # manual.lst
 
 
 S = State()
@@ -315,10 +321,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         name = path[len("/api/v1/"):]
         fn = {"version": self.version, "storage": self.storage, "packages": self.packages, "packages/queue": self.pqueue,
               "sources/install": self.sources_install, "games/info": self.games_info, "games/storage/status": self.job_status,
-              "games/storage/cancel": self.job_cancel, "files/mkdir": self.mkdir, "scan": self.scan, "manual/add": self.manual_add}.get(name)
+              "games/storage/cancel": self.job_cancel, "files/mkdir": self.mkdir, "scan": self.scan, "manual/add": self.manual_add,
+              "games": self.games_list, "images": self.images_list, "manual/list": self.manual_list}.get(name)
         if not fn:
             log("REFUSED %s" % path)
             return self.err(404, 2, "not found")
+        if name in S.cfg.get("route_404", "").split(","):  # an older ShadowMountPlus that does not know this call
+            return self.err(404, 2, "unknown API route")
+        if name in S.cfg.get("route_500", "").split(","):
+            return self.err(500, 5, "mock failure")
         if int(S.cfg.get("delay_ms", 0)):
             time.sleep(int(S.cfg["delay_ms"]) / 1000.0)
         with LOCK:
@@ -465,6 +476,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_json(0, dict(g, status=0, size_status=0, size_bytes=1, patch_info_status=0, dlc_info_status=0,
                                dlc_info_truncated=False, system_content_size_status=0, patch_size_status=0))
 
+    def games_list(self, body):
+        games = [{"title_id": g["title_id"], "title_name": g.get("title_name", ""), "path": g.get("path", ""),
+                  "runtime_path": "/system_ex/app/%s" % g["title_id"], "source_type": g.get("source_type", "folder"),
+                  "backport_path": g.get("backport_path", ""), "version": g.get("version", "")} for g in S.games.values()]
+        self.send_json(0, {"status": 0, "count": len(games), "games": games})
+
+    def images_list(self, body):
+        paths = list(S.images) + [g["path"] for g in S.games.values() if g.get("source_type") == "image" and g.get("path")]
+        self.send_json(0, {"status": 0, "count": len(paths), "images": [{"path": p, "mounted": False} for p in paths]})
+
+    def manual_list(self, body):
+        self.send_json(0, {"status": 0, "count": len(S.manual), "paths": list(S.manual)})
+
     def job_status(self, body):
         jid = body.get("job_id")
         if jid is not None:
@@ -521,6 +545,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 e.setdefault("icon_revision", "r1")
                 S.queue.append(e)
                 S.total += 1
+        if path == "/control/image":  # an image file it lists: {"path"}
+            with LOCK:
+                S.images.append(json.loads(raw)["path"])
+        if path == "/control/manual":  # manual.lst: {"paths": [...]}
+            with LOCK:
+                S.manual = list(json.loads(raw)["paths"])
         if path == "/control/game":  # a title that is installed already
             with LOCK:
                 g = json.loads(raw)

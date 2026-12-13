@@ -364,10 +364,13 @@ int smp_add(const char *path, const char *dest, int confirm, int base_first, sbu
 int smp_cancel(const char *path, sbuf *out); // POST /api/installs/cancel ("" = everything)
 void smp_rescan(void);                        // POST /api/installs/rescan
 int smp_dismiss(const char *path, sbuf *out);  // POST /api/installs/dismiss: off the Install screen; the files are never touched
-// POST /api/installs/delete: deletes the downloaded files of one Install item (path) or of one finished download (job id > 0)
-// through the one safe remover, and takes them off their lists. Returns the HTTP status; out gets the answer (the bytes freed,
-// or the plain reason nothing was deleted).
-int smp_delete_files(const char *path, int job_id, sbuf *out);
+// POST /api/installs/delete: the downloaded files of one Install item (path) or of one finished download (job id > 0), in two
+// steps. preview: answers what a deletion would take (paths, files, bytes, downloads) with a token (HTTP 200). Without preview,
+// token (from that answer) asks for the deletion: it is refused when what it would take has changed, and otherwise queued and
+// run through the one safe remover (HTTP 202); the result is in smp_installs_json ("deletes"). Out gets the answer or the plain
+// reason nothing will be deleted; returns the HTTP status.
+int smp_delete_files(const char *path, int job_id, int preview, const char *token, sbuf *out);
+int smp_job_deleting(int job_id);              // 1 while a deletion the user asked for is going to take this download's files
 int smp_scan(void);                           // asks ShadowMountPlus to scan again (after a title update): 1 when it answered
 int smp_game_path(const char *title_id, char *path, size_t len); // where it lists a title from: 1 when it answered, path "" if not listed
 void smp_icon(http_req *r);                   // GET /api/installs/icon?path=

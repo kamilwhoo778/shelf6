@@ -514,6 +514,10 @@ static void route_job_action(http_req *r, const char *action) {
     char id[32];
     form_get(r->body, "id", id, sizeof id);
     int jid = atoi(id), rc = 0;
+    if ((!strcmp(action, "resume") || !strcmp(action, "move") || !strcmp(action, "password")) && smp_job_deleting(jid)) {
+        json_err(r->fd, 409, "The downloaded files are being deleted.");
+        return;
+    }
     if (!strcmp(action, "cancel")) rc = dl_cancel(jid);
     else if (!strcmp(action, "pause")) rc = dl_pause(jid);
     else if (!strcmp(action, "resume")) rc = dl_retry(jid);
@@ -570,20 +574,27 @@ static void route_installs_dismiss(http_req *r) {
     sb_free(&b);
 }
 
-// POST installs/delete: path = an Install item, or job = a finished download: deletes its downloaded files (smp.c).
+// POST installs/delete: path = an Install item, or job = a finished download. preview=1 answers what deleting its downloaded
+// files would take, with a token; token= (from that answer) asks for the deletion, which runs in the background (smp.c).
 static void route_installs_delete(http_req *r) {
-    char *path = malloc(1100), job[16] = "";
+    char *path = malloc(1100), job[16] = "", preview[8] = "", token[40] = "";
     if (!path) {
         json_err(r->fd, 500, "Out of memory.");
         return;
     }
     form_get(r->body, "path", path, 1100);
     form_get(r->body, "job", job, sizeof job);
-    int job_id = job[0] ? atoi(job) : 0;
+    form_get(r->body, "preview", preview, sizeof preview);
+    form_get(r->body, "token", token, sizeof token);
+    int job_id = 0, digits = job[0] != 0;
+    for (const char *c = job; *c; c++) digits &= *c >= '0' && *c <= '9';
+    if (digits) job_id = atoi(job);
     sbuf b;
     sb_init(&b);
     int status = 400;
-    if (path[0] || job_id > 0) status = smp_delete_files(path, job_id, &b);
+    if (path[0] && job[0]) sb_puts(&b, "{\"ok\":false,\"error\":\"Choose one thing to delete.\",\"code\":\"bad_request\"}");
+    else if (job[0] && job_id <= 0) sb_puts(&b, "{\"ok\":false,\"error\":\"That is not a download.\",\"code\":\"bad_request\"}");
+    else if (path[0] || job_id > 0) status = smp_delete_files(path, job_id, !strcmp(preview, "1"), token, &b);
     else sb_puts(&b, "{\"ok\":false,\"error\":\"Choose what to delete.\",\"code\":\"no_path\"}");
     http_send_json(r->fd, status, &b);
     sb_free(&b);

@@ -58,6 +58,7 @@ int http_send_raw(int fd, const void *data, size_t len) {
 static const char *status_text(int s) {
     switch (s) {
     case 200: return "OK";
+    case 202: return "Accepted";
     case 204: return "No Content";
     case 400: return "Bad Request";
     case 401: return "Unauthorized";

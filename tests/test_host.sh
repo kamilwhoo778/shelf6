@@ -2424,7 +2424,8 @@ for _ in $(seq 50); do curl -s -o /dev/null "$cmockurl/control/state" && break; 
 echo "/user 1000000000000" > "$work/clean-free"
 cenv=("${app_env[@]}" TORBOX_PORT=$cport TORBOX_APP_DIR=$work/app-clean TORBOX_DOWNLOADS=$cdl DEBRID_SMP_PORT=$cmock
     DEBRID_TEST_FREE_FILE=$work/clean-free DEBRID_TEST_DATA=$cdata DEBRID_TEST_MNT=$cmnt DEBRID_TEST_VERIFY_MS=3000 DEBRID_TEST_SETTLE_MS=2500
-    DEBRID_TEST_DESTS_TTL_MS=200 DEBRID_TEST_USER=$work/clean/user DEBRID_TEST_APP_DB=$work/clean/app.db DEBRID_HOMEBREW_DIR=$work/clean/brew)
+    DEBRID_TEST_DESTS_TTL_MS=200 DEBRID_TEST_USER=$work/clean/user DEBRID_TEST_APP_DB=$work/clean/app.db DEBRID_HOMEBREW_DIR=$work/clean/brew
+    DEBRID_TEST_DELETE_HOLD=$work/clean-hold)
 env "${cenv[@]}" "$bin" >> "$work/app-clean.log" 2>&1 &
 cpid=$!
 pids+=($cpid)
@@ -2453,11 +2454,36 @@ cfetch() { # zip subdir [more form args]: downloads a pack into $cdl/<subdir>, w
     sleep 0.3
     echo "$id"
 }
-cdel() { # path-suffix [more form args]: POST installs/delete for that item; prints "<json> <http code>"
-    cpost installs/delete -w ' %{http_code}' --data-urlencode "path=$(cpath "$1")" "${@:2}"
+cexpect() { # name, what it should be, what it is
+    if [[ $3 == "$2" ]]; then echo "ok   $1"; else echo "FAIL $1"; echo "     want: $2"; echo "     got:  $3"; fails=$((fails + 1)); fi
 }
-cdelp() { cpost installs/delete -w ' %{http_code}' --data-urlencode "path=$1"; } # a path as the client gives it
-cdelj() { cpost installs/delete -w ' %{http_code}' -d "job=$1"; }
+cquery() { # form args naming what (-d job=N, or --data-urlencode path=...): what a deletion would take, "<json> <code>"
+    cpost installs/delete -w ' %{http_code}' -d preview=1 "$@"
+}
+cdelstate() { # id: the state of a deletion in the list the title polls
+    cget installs | jq_ "([x for x in d['deletes'] if x['id']==$1] or [{}])[0].get('state')"
+}
+cwait_delete() { for _ in $(seq $(($2 * 10))); do [[ $(cdelstate "$1") == done || $(cdelstate "$1") == failed ]] && return 0; sleep 0.1; done; return 1; }
+cresult() { # id: the finished deletion in the shape of an answer: "<json> 200"
+    cget installs | python3 -I -c 'import json,sys
+d = json.load(sys.stdin)
+x = [x for x in d["deletes"] if x["id"] == int(sys.argv[1])][0]
+print(json.dumps({"ok": x["state"] == "done", "freed": x["freed"], "removed_jobs": x["removed_jobs"], "code": x["code"], "error": x["error"], "state": x["state"]}), 200)' "$1"
+}
+cask() { # the same, then the deletion with the token, and a wait for its result; a refusal is printed as it came
+    local r tok id
+    r=$(cquery "$@")
+    tok=$(rp "$r" 'd.get("token", "")'); tok=${tok#* }
+    if [[ -z $tok ]]; then echo "$r"; return; fi
+    r=$(cpost installs/delete -w ' %{http_code}' -d "token=$tok" "$@")
+    if [[ $(rp "$r" 'd["ok"], d.get("deleting")') != "202 True True" ]]; then echo "$r"; return; fi
+    id=$(rp "$r" 'd["id"]'); id=${id#* }
+    cwait_delete "$id" 30 || echo "     deletion $id did not finish" >&2
+    cresult "$id"
+}
+cdel() { cask --data-urlencode "path=$(cpath "$1")"; } # path-suffix: asks, then deletes that item
+cdelp() { cask --data-urlencode "path=$1"; }           # a path as the client gives it
+cdelj() { cask -d "job=$1"; }
 rp() { # "<json> <code>" expression: prints the code and the expression over the JSON d (a tuple: its parts)
     python3 -I -c 'import json,sys
 body, code = sys.argv[1].rsplit(" ", 1)
@@ -2484,7 +2510,7 @@ import os, sys
 p = sys.argv[1]
 print(os.path.getsize(p) if os.path.isfile(p) else sum(os.lstat(os.path.join(r, f)).st_size for r, _, fs in os.walk(p) for f in fs if not os.path.islink(os.path.join(r, f))))' "$1"
 }
-export -f cget cpost cfield cpath cjob treehash treebytes rp
+export -f cget cpost cfield cpath cjob cdelstate cwait_item treehash treebytes rp
 export cbase cdl cout cmockurl
 cstorage() { # the drives the stand-in lists: the internal one with its homebrew folder
     python3 -I - "$cdata" "$cmnt" <<'PY' | curl -s --data-binary @- "$cmockurl/control/storage" > /dev/null
@@ -2512,7 +2538,7 @@ check "delete files: a package goes, and the answer says the bytes freed (200, t
 check "delete files: its file is gone, the other two and the archive are not" bash -c "test ! -e '$c1a' && test -s '$cdl/clean1/CLEAN1-B.pkg' && test -s '$cdl/clean1/CLEAN1-C.pkg' && test -s '$cdl/clean1/clean1.zip'"
 check "delete files: it left the list, the others stayed, and the download is still on the Downloads list" bash -c \
     "[[ \$(cget installs | jq_ 'sorted(i[\"name\"] for i in d[\"items\"])') == \"['CLEAN1-B.pkg', 'CLEAN1-C.pkg']\" && \$(cjob $c1job state) == done ]]"
-check "delete files: it is logged with its path and bytes" grep -q "installs: deleted $c1a at the user's request (100000 bytes)" "$work/app-clean/log.txt"
+check "delete files: it is logged with its path and bytes" grep -q "installs: deleted $c1a at the user's request (100000 bytes, 0 downloads)" "$work/app-clean/log.txt"
 cpost installs/rescan -X POST > /dev/null; sleep 2.5
 check "delete files: a new listing does not bring it back" bash -c "[[ \$(cfield CLEAN1-A.pkg path) == None && \$(cfield CLEAN1-B.pkg path) != None ]]"
 r=$(cdelp "$c1a")
@@ -2547,15 +2573,86 @@ check "delete files: the output folder, the archive and the items are gone" bash
 check "delete files: another download and the download folder are untouched" bash -c "[[ \$(treehash $cdl/clean1) == $c1_after ]] && test -d '$cdl'"
 check "delete files: a download that is gone is not on the list (404)" test "$(rp "$(cdelj "$c3job")" 'd["code"]')" = "404 not_listed"
 
-# --- two jobs of one output folder: it goes once, and both leave the list
+# --- the question comes first, and only what it said is deleted (two downloads share one output folder)
 cmkpack clean4a.zip "pkg,CLEAN4-A.pkg,PPSA9C401,base,01.000.000"
 cmkpack clean4b.zip "pkg,CLEAN4-B.pkg,PPSA9C402,base,01.000.000"
 c4a=$(cfetch clean4a.zip clean4)
 c4b=$(cfetch clean4b.zip clean4)
-check "delete files: two downloads share one folder" bash -c "test -s $cdl/clean4/CLEAN4-A.pkg && test -s $cdl/clean4/CLEAN4-B.pkg"
+check "scope: two downloads share one folder" bash -c "test -s $cdl/clean4/CLEAN4-A.pkg && test -s $cdl/clean4/CLEAN4-B.pkg"
+check "scope: (the first package is listed)" cwait_item CLEAN4-A.pkg 15
+c4_bytes=$(treebytes "$cdl/clean4")
+c4_before=$(treehash "$cdl/clean4")
+c4_ndel=$(cget installs | jq_ 'len(d["deletes"])')   # the deletions of the tests before stay in the list for a while
+r=$(cquery -d "job=$c4a")
+check "scope: the question for one of them names the folder, its 4 files and bytes ($c4_bytes), unpacked, not installed" \
+    test "$(rp "$r" "d['ok'], d['preview'], d['kind'], d['paths'] == ['$cdl/clean4'], d['path_count'], d['files'], d['folders'], d['bytes'], d['unpacked'], d['installed']")" = "200 True True job True 1 4 1 $c4_bytes True False"
+check "scope: ... and both downloads that go with it, each with its name" \
+    test "$(rp "$r" "d['job_count'], [j['id'] for j in d['jobs']] == [$c4a, $c4b], sorted(j['name'] for j in d['jobs'])")" = "200 2 True ['clean4a.zip', 'clean4b.zip']"
+check "scope: asking deletes nothing and marks nothing" bash -c "[[ \$(treehash $cdl/clean4) == $c4_before && \$(cfield CLEAN4-A.pkg deleting) == False && \$(cjob $c4a state) == done && \$(cget installs | jq_ 'len(d[\"deletes\"])') == $c4_ndel ]]"
+r=$(cquery -d "job=$c4b")
+c4_tok_b=$(rp "$r" 'd["token"]'); c4_tok_b=${c4_tok_b#* }
+r=$(cquery -d "job=$c4a")
+c4_tok=$(rp "$r" 'd["token"]'); c4_tok=${c4_tok#* }
+c4_tok_again=$(rp "$(cquery -d "job=$c4a")" 'd["token"]'); c4_tok_again=${c4_tok_again#* }
+check "scope: a token is a fingerprint (the same question gives the same one, another thing another one)" test -n "$c4_tok" -a "$c4_tok" = "$c4_tok_again" -a "$c4_tok" != "$c4_tok_b"
+r=$(cpost installs/delete -w ' %{http_code}' -d "job=$c4a")
+check "scope: a deletion without the token is refused (400, no_token)" test "$(rp "$r" 'd["ok"], d["code"]')" = "400 False no_token"
+r=$(cpost installs/delete -w ' %{http_code}' -d "job=$c4a" -d "token=0000000000000000")
+check "scope: a token that does not fit is refused (409, changed, the plain words)" test "$(rp "$r" 'd["ok"], d["code"], d["error"]')" = "409 False changed What would be deleted has changed since you were asked. Ask again."
+r=$(cpost installs/delete -w ' %{http_code}' -d "job=$c4a" -d "token=$c4_tok_b")
+check "scope: so is the token of another question (409, changed)" test "$(rp "$r" 'd["code"]')" = "409 changed"
+echo more > "$cdl/clean4/added-after-the-question.txt"
+r=$(cpost installs/delete -w ' %{http_code}' -d "job=$c4a" -d "token=$c4_tok")
+check "scope: a file that came after the question changes the scope: nothing is deleted (409, changed)" test "$(rp "$r" 'd["code"]')" = "409 changed"
+rm -f "$cdl/clean4/added-after-the-question.txt"
+check "scope: ... nothing was touched and nothing is marked" bash -c "[[ \$(treehash $cdl/clean4) == $c4_before && \$(cfield CLEAN4-A.pkg deleting) == False && \$(cjob $c4b state) == done && \$(cget installs | jq_ 'len(d[\"deletes\"])') == $c4_ndel ]]"
 r=$(cdelj "$c4a")
-check "delete files: deleting one deletes the folder and takes both jobs off the list (2 jobs)" test "$(rp "$r" 'd["ok"], d["removed_jobs"]')" = "200 True 2"
-check "delete files: the folder and both jobs are gone" bash -c "test ! -e '$cdl/clean4' && [[ \$(cjob $c4a state) == None && \$(cjob $c4b state) == None ]]"
+check "scope: asked again, the deletion takes the folder and both downloads off the list (2 jobs, all bytes)" test "$(rp "$r" 'd["ok"], d["removed_jobs"], d["freed"]')" = "200 True 2 $c4_bytes"
+check "scope: the folder and both jobs are gone" bash -c "test ! -e '$cdl/clean4' && [[ \$(cjob $c4a state) == None && \$(cjob $c4b state) == None ]]"
+
+# --- the deletion runs in the background: the request is answered at once, the list says "deleting", then the result
+cmkpack cleanb.zip "pkg,CLEANB-A.pkg,PPSA9CB01,base,01.000.000" "pkg,CLEANB-B.pkg,PPSA9CB02,base,01.000.000"
+cbjob=$(cfetch cleanb.zip cleanb)
+check "async: (two packages to delete)" cwait_item CLEANB-B.pkg 15
+cbA=$(cpath CLEANB-A.pkg)
+true > "$work/clean-hold" # the deletion waits while this file exists
+r=$(cquery --data-urlencode "path=$cbA")
+cb_tok=$(rp "$r" 'd["token"]'); cb_tok=${cb_tok#* }
+check "async: the question for an item names its file: 1 file, no folder goes (the other package stays in it)" \
+    test "$(rp "$r" "d['kind'], d['paths'] == ['$cbA'], d['files'], d['folders'], d['job_count'], d['bytes'], d['unpacked']")" = "200 item True 1 0 0 100000 False"
+t0=$(python3 -I -c 'import time; print(time.time())')
+r=$(cpost installs/delete -w ' %{http_code}' --data-urlencode "path=$cbA" -d "token=$cb_tok")
+t1=$(python3 -I -c 'import time; print(time.time())')
+check "async: the request is answered at once with 202 and the deletion's id" test "$(rp "$r" 'd["ok"], d["deleting"], d["id"] > 0')" = "202 True True True"
+check "async: ... within a second, while the deletion has not begun" python3 -I -c "import sys; sys.exit(0 if $t1 - $t0 < 1.0 else 1)"
+cbid=$(rp "$r" 'd["id"]'); cbid=${cbid#* }
+sleep 0.5
+check "async: the file is still there; the list says the item is being deleted" bash -c "test -s '$cbA' && [[ \$(cfield CLEANB-A.pkg deleting) == True && \$(cdelstate $cbid) == deleting ]]"
+cexpect "async: ... with its name and path, for the title to follow" "[('item', True, 0, '')]" \
+    "$(cget installs | jq_ "[(x['kind'], x['path'] == '$cbA', x['freed'], x['error']) for x in d['deletes'] if x['id'] == $cbid]")"
+r=$(cpost installs/add -w ' %{http_code}' --data-urlencode "path=$cbA")
+check "async: it cannot be installed meanwhile (409, deleting)" test "$(rp "$r" 'd["code"]')" = "409 deleting"
+r=$(cquery --data-urlencode "path=$cbA")
+check "async: nor deleted twice (409, busy, 'already being deleted')" test "$(rp "$r" 'd["code"], d["error"]')" = "409 busy These files are already being deleted."
+r=$(cquery -d "job=$cbjob")
+check "async: nor is its whole download deleted from under it (409, busy)" test "$(rp "$r" 'd["code"]')" = "409 busy"
+rm -f "$work/clean-hold"
+check "async: it finishes: done, the bytes freed, the file is gone, the other package is not" bash -c \
+    "$(declare -f cwait_delete); cwait_delete $cbid 20 && [[ \$(cdelstate $cbid) == done ]] && [[ \$(cget installs | jq_ 'd[\"deletes\"][0][\"freed\"]') == 100000 ]] && test ! -e '$cbA' && test -s '$cdl/cleanb/CLEANB-B.pkg' && [[ \$(cfield CLEANB-A.pkg path) == None ]]"
+check "async: the result stays in the list for the title to read" bash -c "[[ \$(cget installs | jq_ '[x[\"state\"] for x in d[\"deletes\"] if x[\"id\"] == $cbid]') == \"['done']\" ]]"
+# a whole download being deleted cannot be started again, moved or unlocked meanwhile
+true > "$work/clean-hold"
+r=$(cquery -d "job=$cbjob"); cb_tok=$(rp "$r" 'd["token"]'); cb_tok=${cb_tok#* }
+r=$(cpost installs/delete -w ' %{http_code}' -d "job=$cbjob" -d "token=$cb_tok")
+check "async: a whole download is accepted (202)" test "$(rp "$r" 'd["ok"], d["deleting"]')" = "202 True True"
+cbid2=$(rp "$r" 'd["id"]'); cbid2=${cbid2#* }
+for act in resume move password; do
+    r=$(cpost jobs/$act -w ' %{http_code}' -d "id=$cbjob" -d folder="$cdl/elsewhere" -d password=x)
+    cexpect "async: ... meanwhile it cannot be asked to $act (409, being deleted)" "409 The downloaded files are being deleted." "$(rp "$r" 'd["error"]')"
+done
+rm -f "$work/clean-hold"
+check "async: (it finishes)" cwait_delete "$cbid2" 20
+cpost jobs/remove -d id="$cbjob" > /dev/null
 
 # --- a partly downloaded job (paused): its half file goes too, with or without a folder of its own
 for kind in file folder; do
@@ -2634,6 +2731,152 @@ r=$(cdelj "$c7job")
 check "in place: so is the whole download (409, in_place)" test "$(rp "$r" 'd["code"], d["error"]')" = "409 in_place The console runs this game from these files, so they stay."
 check "in place: nothing of it changed" test "$(treehash "$cdl/clean7")" = "$c7_before"
 
+# --- any doubt refuses: it must be shown that no game ShadowMountPlus registered runs from the files, or from inside them
+cunchecked="Debrid Manager can't check that the console doesn't run a game from these files, so they stay."
+cmkpack clean10.zip "game,CleanDoubt,PPSA9CA01,01.000.000" "image,clean10.exfat"
+cmkpack clean14.zip "pkg,CLEAN14-A.pkg,PPSA9CE01,base,01.000.000"
+c10job=$(cfetch clean10.zip clean10)
+c14job=$(cfetch clean14.zip clean14)
+check "doubt: (a game folder, an image and a package to delete)" bash -c "cwait_item CleanDoubt 15 && cwait_item clean10.exfat 15 && cwait_item CLEAN14-A.pkg 15"
+c10g=$(cpath CleanDoubt); c10i=$(cpath clean10.exfat); c14=$(cpath CLEAN14-A.pkg)
+c10_before=$(treehash "$cdl/clean10")
+cdoubt() { # "what" "args..." : the answers for the folder, the image and the whole download (what is refused is not marked or touched)
+    local r
+    for x in "path=$c10g" "path=$c10i" "job=$c10job"; do
+        r=$(cquery --data-urlencode "$x"); echo "$(rp "$r" 'd.get("code"), d.get("error")')"
+    done
+}
+cdoubt_all() { cdoubt | sort -u | tr '\n' '|'; }
+cctl version_status=500
+cexpect "doubt: ShadowMountPlus is not running: a game folder, an image and the download stay (409, unchecked, try again once it runs)" \
+    "409 unchecked $cunchecked Try again once ShadowMountPlus is running.|" "$(cdoubt_all)"
+r=$(cdel CLEAN14-A.pkg)
+check "doubt: ... but a package, which no game can run from, may go: nothing a game runs from is in it" test "$(rp "$r" 'd["ok"], d["freed"]')" = "200 True 100000"
+c10_ndel=$(cget installs | jq_ 'len(d["deletes"])')   # (the deletions of the tests before stay in the list for a while)
+cctl version_status=200
+# (the items of a game folder and an image are read again once ShadowMountPlus answers)
+check "doubt: (they are listed again once ShadowMountPlus answers)" bash -c "cwait_item CleanDoubt 20 && cwait_item clean10.exfat 20"
+cctl route_404=games
+cexpect "doubt: an older ShadowMountPlus that answers 404 'unknown API route' to games: they stay (409, unchecked, update it)" \
+    "409 unchecked $cunchecked This ShadowMountPlus does not report its games. Update ShadowMountPlus and try again.|" "$(cdoubt_all)"
+cctl route_404=
+cctl route_404=manual/list
+cexpect "doubt: ... the same for its manual list" \
+    "409 unchecked $cunchecked This ShadowMountPlus does not report its games. Update ShadowMountPlus and try again.|" "$(cdoubt_all)"
+cctl route_404=
+cctl route_500=images
+cexpect "doubt: its list of images fails (500): they stay (409, unchecked, try again)" \
+    "409 unchecked $cunchecked ShadowMountPlus did not give its list of games. Try again in a moment.|" "$(cdoubt_all)"
+cctl route_500=
+cctl route_500=games
+cexpect "doubt: ... the same for its list of games" \
+    "409 unchecked $cunchecked ShadowMountPlus did not give its list of games. Try again in a moment.|" "$(cdoubt_all)"
+cctl route_500=
+cctl caps=web_ui,storage_space,list_images,list_manual_sources,game_info,pkg_install,install_game_source,storage_job_status,storage_job_cancel
+cexpect "doubt: a ShadowMountPlus that does not say it can list its games: they stay (409, unchecked, update it)" \
+    "409 unchecked $cunchecked This ShadowMountPlus does not report its games. Update ShadowMountPlus and try again.|" "$(cdoubt_all)"
+cctl "caps=web_ui,storage_space,list_images,list_games,game_info,game_data_sizes,pkg_install,pkg_browser_stream,game_icon,install_game_source,storage_job_status,storage_job_cancel,add_manual_source,list_manual_sources,rescan"
+check "doubt: nothing was deleted or marked by any of them" bash -c "[[ \$(treehash $cdl/clean10) == $c10_before && \$(cfield CleanDoubt deleting) == False && \$(cget installs | jq_ 'len(d[\"deletes\"])') == $c10_ndel ]]"
+
+# a game it lists: from its games (a folder, an image), from its images alone (no title id), from its manual list
+curl -s -m 5 --data-binary "{\"title_id\":\"PPSA9CA02\",\"title_name\":\"Listed\",\"source_type\":\"image\",\"path\":\"$c10i\"}" "$cmockurl/control/game" > /dev/null
+cexpect "listed: an image that is one of its games: the image and the download stay (409, in_place), the game folder next to it may go" \
+    "200 None None|409 in_place The console runs this game from these files, so they stay.|409 in_place The console runs this game from these files, so they stay.|" "$(cdoubt | tr '\n' '|')"
+curl -s -m 5 "$cmockurl/control/reset" > /dev/null; cstorage
+curl -s -m 5 --data-binary "{\"path\":\"$c10i\"}" "$cmockurl/control/image" > /dev/null
+cexpect "listed: an image that only its list of images knows (no game, no title id): it stays all the same" \
+    "200 None None|409 in_place The console runs this game from these files, so they stay.|409 in_place The console runs this game from these files, so they stay.|" "$(cdoubt | tr '\n' '|')"
+curl -s -m 5 "$cmockurl/control/reset" > /dev/null; cstorage
+curl -s -m 5 --data-binary "{\"paths\":[\"$c10g\"]}" "$cmockurl/control/manual" > /dev/null
+cexpect "listed: a game folder on its manual list: the folder and the download stay, the image may go" \
+    "409 in_place The console runs this game from these files, so they stay.|200 None None|409 in_place The console runs this game from these files, so they stay.|" "$(cdoubt | tr '\n' '|')"
+curl -s -m 5 --data-binary "{\"paths\":[\"$cdl/clean10\"]}" "$cmockurl/control/manual" > /dev/null
+cexpect "listed: a manual entry that holds the files (their folder): all of them stay" \
+    "409 in_place The console runs this game from these files, so they stay.|" "$(cdoubt_all)"
+curl -s -m 5 --data-binary "{\"paths\":[\"$c10g/sce_sys\"]}" "$cmockurl/control/manual" > /dev/null
+cexpect "listed: a manual entry inside the files: the folder and the download stay" \
+    "409 in_place The console runs this game from these files, so they stay.|200 None None|409 in_place The console runs this game from these files, so they stay.|" "$(cdoubt | tr '\n' '|')"
+curl -s -m 5 "$cmockurl/control/reset" > /dev/null; cstorage
+mkdir -p "$cdata/shadowmount"
+printf '# games to run\n\n%s/\n' "$c10g" > "$cdata/shadowmount/manual.lst"
+cexpect "listed: its manual.lst on disk names the folder (with a slash behind it): it stays, the image may go" \
+    "409 in_place The console runs this game from these files, so they stay.|200 None None|409 in_place The console runs this game from these files, so they stay.|" "$(cdoubt | tr '\n' '|')"
+rm -f "$cdata/shadowmount/manual.lst"
+printf '[config]\nversion = 2\n\n[scan]\ndepth = 1\npath = %s\n' "$cdl/clean10" > "$cdata/shadowmount/config.ini"
+cexpect "scanned: a folder it scans holds the game folder and the image one level down: it will run them, they stay (409, in_place)" \
+    "409 in_place ShadowMountPlus scans this folder for games, so it runs a game from these files. They stay.|" "$(cdoubt_all)"
+printf '[scan]\ndepth = 1\npath = %s\n' "$cdl" > "$cdata/shadowmount/config.ini"
+cexpect "scanned: a scan folder with the downloads two levels down at depth 1: they are not reached, so they may go" \
+    "200 None None|200 None None|200 None None|" "$(cdoubt | tr '\n' '|')"
+printf '[scan]\ndepth = 2\npath = %s\n' "$cdl" > "$cdata/shadowmount/config.ini"
+cexpect "scanned: ... but at depth 2 they are: they stay" \
+    "409 in_place ShadowMountPlus scans this folder for games, so it runs a game from these files. They stay.|" "$(cdoubt_all)"
+printf '[scan]\npath = relative/folder\n' > "$cdata/shadowmount/config.ini"
+cexpect "scanned: a settings file that cannot be understood: they stay (409, unchecked)" \
+    "409 unchecked $cunchecked Its settings could not be read.|" "$(cdoubt_all)"
+printf '[scan]\npath = %s\n' "$cmnt/usb0" > "$cdata/shadowmount/config.ini"
+cexpect "scanned: a scan folder elsewhere (custom folders replace the built-in ones): the downloads may go" \
+    "200 None None|200 None None|200 None None|" "$(cdoubt | tr '\n' '|')"
+rm -f "$cdata/shadowmount/config.ini"
+check "doubt: after all that nothing was deleted, marked or changed" bash -c "[[ \$(treehash $cdl/clean10) == $c10_before && \$(cfield CleanDoubt deleting) == False && \$(cget installs | jq_ 'len(d[\"deletes\"])') == $c10_ndel ]]"
+r=$(cdelp "$c10g")
+check "doubt: with ShadowMountPlus answering and listing none of it, the game folder goes (the image stays in the folder)" \
+    test "$(rp "$r" 'd["ok"], d["freed"] > 0')" = "200 True True" 
+check "doubt: ... only the folder: the image and the archive are as they were" bash -c "test ! -e '$c10g' && test -s '$c10i' && test -s '$cdl/clean10/clean10.zip'"
+
+# --- other work around the files: above them and below them
+cmkpack clean15.zip "pkg,CLEAN15-A.pkg,PPSA9CF01,base,01.000.000"
+c15job=$(cfetch clean15.zip nest15)
+nest_below=$(cpost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((30 * 1048576))?rate=1000000" \
+    --data-urlencode "folder=$cdl" -d subdir=nest15/inner -d name=NEST-below.bin | jq_ 'd["id"]')
+sleep 1.5
+r=$(cdelj "$c15job")
+check "nested: a download is running into a folder inside the output: the output stays (409, busy)" test "$(rp "$r" 'd["code"], d["error"]')" = "409 busy Another download into the same folder is still working."
+cpost jobs/cancel -d id="$nest_below" > /dev/null
+check "nested: (it is cancelled)" cwait_job "$nest_below" cancelled 20
+cpost jobs/remove -d id="$nest_below" > /dev/null
+cmkpack clean16.zip "pkg,CLEAN16-A.pkg,PPSA9CF02,base,01.000.000"
+c16job=$(cfetch clean16.zip nest16/inner)
+nest_above=$(cpost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((30 * 1048576))?rate=1000000" \
+    --data-urlencode "folder=$cdl" -d subdir=nest16 -d name=NEST-above.bin | jq_ 'd["id"]')
+sleep 1.5
+r=$(cdelj "$c16job")
+check "nested: a download is running into the folder around the output: the output stays (409, busy)" test "$(rp "$r" 'd["code"]')" = "409 busy"
+r=$(cdelp "$(cpath CLEAN16-A.pkg)")
+check "nested: ... and its package (409, busy)" test "$(rp "$r" 'd["code"]')" = "409 busy"
+check "nested: nothing of it was deleted" bash -c "test -s $cdl/nest16/inner/CLEAN16-A.pkg"
+cpost jobs/cancel -d id="$nest_above" > /dev/null
+check "nested: (it is cancelled)" cwait_job "$nest_above" cancelled 20
+cpost jobs/remove -d id="$nest_above" > /dev/null
+r=$(cdelj "$c16job")
+check "nested: with nothing running around it the output goes, and its folder inside the other" test "$(rp "$r" 'd["ok"], d["removed_jobs"]')" = "200 True 1"
+r=$(cdelj "$c15job")
+check "nested: ... as does the one with an empty folder left inside it" test "$(rp "$r" 'd["ok"], d["removed_jobs"]')" = "200 True 1"
+check "nested: both are gone" bash -c "test ! -e $cdl/nest15/CLEAN15-A.pkg && test ! -e $cdl/nest16/inner/CLEAN16-A.pkg"
+
+# --- a deletion that can only take part of the files (a file the system will not let go): the rest stays, and what is left is not installed from
+if [[ $(uname -s) == Darwin ]]; then
+    cmkpack clean17.zip "game,CleanPart,PPSA9CG01,01.000.000"
+    c17job=$(cfetch clean17.zip clean17)
+    check "partial: (a game folder to delete)" cwait_item CleanPart 15
+    c17=$(cpath CleanPart)
+    chflags uchg "$c17/eboot.bin" "$c17/sce_sys/param.json"   # files that cannot be unlinked (and the two that make the folder a game)
+    r=$(cdelp "$c17")
+    check "partial: what cannot go keeps the rest from being taken either: the answer is a failure (409 kept)" test "$(rp "$r" 'd["ok"], d["code"], d["state"]')" = "200 False kept failed"
+    check "partial: ... what could go went, the file that could not stays" bash -c "test ! -e '$c17/data.bin' && test -e '$c17/eboot.bin'"
+    cexpect "partial: ... the item says it is not complete, cannot be installed, and is not being deleted" "True failed False False" \
+        "$(cfield CleanPart partial) $(cfield CleanPart state) $(cfield CleanPart can_install) $(cfield CleanPart deleting)"
+    r=$(cpost installs/add -w ' %{http_code}' --data-urlencode "path=$c17")
+    cexpect "partial: ... it is refused if someone tries to install it (409, partial)" "409 partial" "$(rp "$r" 'd["code"]')"
+    check "partial: ... the service says that it deleted part of it" grep -q "could only be deleted in part" "$work/app-clean/log.txt"
+    chflags nouchg "$c17/eboot.bin" "$c17/sce_sys/param.json"
+    r=$(cdelp "$c17")
+    cexpect "partial: once the file can go, deleting again takes the rest" "200 True -" "$(rp "$r" 'd["ok"], d["error"] or "-"')"
+    check "partial: ... and the folder is gone" test ! -e "$c17"
+else
+    echo "skip partial: a file that cannot be removed is made with chflags on a Mac"
+fi
+
 # --- refused: what is not a download's file (a path outside, a link, the download folder itself, '..'), nothing changes
 cmkpack clean8.zip "game,CleanSwap,PPSA9C801,01.000.000"
 cfetch clean8.zip clean8 > /dev/null
@@ -2646,7 +2889,7 @@ for bad in "/etc/passwd" "$cout/secret" "$cout/G" "$cdl" "$cdl/clean8" "$cdl/cle
 done
 check "refused: ... and nothing changed" bash -c "[[ \$(treehash $cout) == $out_before && \$(treehash $cdl) == $dl_before ]]"
 rm -rf "$swap"; ln -s "$cout/G" "$swap"
-r=$(cpost installs/delete -w ' %{http_code}' --data-urlencode "path=$swap")
+r=$(cdelp "$swap")
 check "refused: a game folder swapped for a link out of the download is refused (403)" test "$(rp "$r" 'd["ok"], d["code"]')" = "403 False not_a_download"
 check "refused: ... the link and what it points to are as they were" bash -c "test -L '$swap' && test -f '$cout/G/eboot.bin' && [[ \$(treehash $cout) == $out_before ]]"
 rm -f "$swap"
@@ -2660,6 +2903,8 @@ check "gone: a download whose files were removed by hand: 404 'no longer there',
 check "gone: ... it is still on the list until it is removed" test "$(cjob "$c9job" state)" = done
 cpost jobs/remove -d id="$c9job" > /dev/null
 check "request: neither path nor job is a 400" test "$(rp "$(cpost installs/delete -X POST -w ' %{http_code}')" 'd["code"]')" = "400 no_path"
+check "request: a path and a job together are a 400 (bad_request)" test "$(rp "$(cpost installs/delete -w ' %{http_code}' -d job=1 --data-urlencode "path=$cdl/x")" 'd["code"]')" = "400 bad_request"
+check "request: a job that is not a number is a 400 (bad_request)" test "$(rp "$(cpost installs/delete -w ' %{http_code}' -d job=12abc)" 'd["code"]')" = "400 bad_request"
 check "request: a job that does not exist is a 404" test "$(rp "$(cdelj 99999)" 'd["code"]')" = "404 not_listed"
 check "request: without the app header it is refused (403)" bash -c "[[ \$(curl -s -o /dev/null -w '%{http_code}' -d job=1 $cbase/api/installs/delete) == 403 ]]"
 

@@ -18,6 +18,7 @@
 // call into dl.c (which has a lock of its own).
 #include "app.h"
 
+#include <ctype.h>
 #include <curl/curl.h>
 #include <dirent.h>
 #include <errno.h>
@@ -141,14 +142,17 @@ static void strip_slash(char *s) {
 // The only endpoints this service may call. A path that is not here is a programming error: it is refused and logged.
 // Only what is called is listed. `scan` asks it to look again (after a title update) and games/info, storage and
 // files/mkdir are read or create-a-folder calls the install needs (drives and their space, the homebrew folder, the check
-// that an install shows). None of them can delete or uninstall anything.
+// that an install shows). games, images and manual/list only read: the games, images and manual sources it has registered,
+// which are asked before downloaded files are deleted (they must not be a game it runs). None of them can delete or
+// uninstall anything.
 static const struct {
     const char *name;
     int get; // 1: GET with a query, 0: POST with a JSON body
 } k_endpoints[] = {
     {"version", 0},           {"packages", 0},        {"packages/icon", 1},          {"packages/queue", 0},
     {"sources/install", 0},   {"games/storage/status", 0}, {"games/storage/cancel", 0}, {"scan", 0},
-    {"storage", 0},           {"files/mkdir", 0},     {"games/info", 0},
+    {"storage", 0},           {"files/mkdir", 0},     {"games/info", 0},             {"games", 0},
+    {"images", 0},            {"manual/list", 0},
 };
 
 static int endpoint_allowed(const char *name, int get) {
@@ -303,6 +307,7 @@ typedef struct {
     int verifying;
     int copy_runnable;         // a folder: the copy ShadowMountPlus made has been made runnable and read back
     int deleting;              // its downloaded files are being deleted at the user's request: nothing may start from them
+    int partial;               // a deletion took only some of its files: it is not complete, so it is not installed from (deleting it again is fine)
 } item;
 
 typedef struct {
@@ -341,6 +346,7 @@ typedef struct {
 typedef struct {
     int64_t checked_ms;
     int ok, pkg_install, install_source;
+    int list_games, list_images, list_manual; // what it reports of the games it runs (listing them is read-only)
     char version[32], error[200];
 } caps_t;
 
@@ -371,6 +377,22 @@ static int64_t g_roots_ms;      // when they were last made
 static int64_t g_rescan_ms;     // when a rescan was last applied
 static int g_rescan_pending;    // one came sooner than RESCAN_MIN_MS after that
 
+// The deletions the user confirmed (see "deleting the downloaded files the user chose"): each runs on a thread of its own,
+// one at a time, and its result stays here for a while so the title can read it from the list it polls anyway.
+#define MAX_DELS 16
+#define DEL_JOBS 256
+#define DEL_KEEP_MS (10 * 60 * 1000)
+enum { DS_QUEUED, DS_RUNNING, DS_DONE, DS_FAILED };
+typedef struct {
+    int id, state, kind, job_id, njobs, removed_jobs;
+    char name[256], key[1100], path[1800], real[1100], token[24], error[300], code[16];
+    int jobs[DEL_JOBS];
+    long long freed;
+    int64_t done_ms;
+} del_t;
+static del_t g_dels[MAX_DELS];
+static int g_ndels, g_del_seq, g_del_running;
+
 static int caps_usable(const caps_t *c) { return c->ok && c->pkg_install; }
 
 static void caps_copy(caps_t *c) {
@@ -399,6 +421,9 @@ static void caps_refresh(int force) {
             if (json_string(e, cap, sizeof cap)) continue;
             if (!strcmp(cap, "pkg_install")) c.pkg_install = 1;
             else if (!strcmp(cap, "install_game_source")) c.install_source = 1;
+            else if (!strcmp(cap, "list_games")) c.list_games = 1;
+            else if (!strcmp(cap, "list_images")) c.list_images = 1;
+            else if (!strcmp(cap, "list_manual_sources")) c.list_manual = 1;
         }
     } else if (r.http) snprintf(c.error, sizeof c.error, "ShadowMountPlus answered, but not with its version");
     else snprintf(c.error, sizeof c.error, "ShadowMountPlus is not running");
@@ -1535,7 +1560,7 @@ static int base_status_locked(const item *it, int *base) {
 static void item_json(sbuf *b, const item *it, const caps_t *caps) {
     int base = -1, bs = base_status_locked(it, &base);
     int is_pkg = !strcmp(it->source_type, "pkg");
-    int can = (it->state == IS_READY || it->state == IS_FAILED) && (is_pkg || caps->install_source);
+    int can = (it->state == IS_READY || it->state == IS_FAILED) && (is_pkg || caps->install_source) && !it->partial;
     sb_puts(b, "{\"path\":");
     sb_json_str(b, it->path);
     sb_puts(b, ",\"name\":");
@@ -1567,8 +1592,9 @@ static void item_json(sbuf *b, const item *it, const caps_t *caps) {
     sb_json_str(b, bs ? "The base game is not installed" : "");
     sb_printf(b, ",\"can_install\":%s,\"via\":\"%s\"", can ? "true" : "false",
               is_pkg && !caps_usable(caps) ? "shsrv" : "shadowmountplus");
-    sb_printf(b, ",\"cleanup\":\"%s\",\"deleted_after_install\":%s,\"confirmed\":%s,\"kept_reason\":", cleanup_names[it->cleanup],
-              it->cleanup == CL_DELETED ? "true" : "false", it->confirmed ? "true" : "false");
+    sb_printf(b, ",\"cleanup\":\"%s\",\"deleted_after_install\":%s,\"confirmed\":%s,\"deleting\":%s,\"partial\":%s,\"kept_reason\":", cleanup_names[it->cleanup],
+              it->cleanup == CL_DELETED ? "true" : "false", it->confirmed ? "true" : "false", it->deleting ? "true" : "false",
+              it->partial ? "true" : "false");
     sb_json_str(b, it->kept_reason);
     sb_puts(b, "}");
 }
@@ -1578,6 +1604,43 @@ static void smp_message(const caps_t *c, char *out, size_t len) {
     else if (!c->pkg_install) snprintf(out, len, "This ShadowMountPlus is too old to install packages. Update ShadowMountPlus.");
     else if (!c->install_source) snprintf(out, len, "This ShadowMountPlus cannot install game folders and images. Update ShadowMountPlus.");
     else out[0] = 0;
+}
+
+// The deletions asked for and not yet forgotten, oldest first: "deleting" while one waits or runs, then "done" or "failed" (with
+// the reason). jobs: the downloads whose files they are; path: the Install item. Called with g_lock held.
+// 1 while a deletion the user asked for is going to take this download's files (waiting or running): the download is not to be started
+// again, moved or unlocked meanwhile
+int smp_job_deleting(int job_id) {
+    int yes = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < g_ndels && !yes; i++)
+        if (g_dels[i].state == DS_QUEUED || g_dels[i].state == DS_RUNNING)
+            for (int k = 0; k < g_dels[i].njobs && !yes; k++) yes = g_dels[i].jobs[k] == job_id;
+    pthread_mutex_unlock(&g_lock);
+    return yes;
+}
+
+static void deletes_json_locked(sbuf *out) {
+    int64_t now = now_ms();
+    int first = 1;
+    sb_puts(out, "[");
+    for (int i = 0; i < g_ndels; i++) {
+        const del_t *d = &g_dels[i];
+        if ((d->state == DS_DONE || d->state == DS_FAILED) && now - d->done_ms > DEL_KEEP_MS) continue;
+        sb_puts(out, first ? "{\"id\":" : ",{\"id\":");
+        first = 0;
+        sb_printf(out, "%d,\"state\":\"%s\",\"kind\":\"%s\",\"name\":", d->id,
+                  d->state == DS_QUEUED || d->state == DS_RUNNING ? "deleting" : d->state == DS_DONE ? "done" : "failed", d->kind ? "job" : "item");
+        sb_json_str(out, d->name);
+        sb_puts(out, ",\"path\":");
+        sb_json_str(out, d->kind ? "" : d->key);
+        sb_printf(out, ",\"jobs\":[");
+        for (int k = 0; k < d->njobs; k++) sb_printf(out, k ? ",%d" : "%d", d->jobs[k]);
+        sb_printf(out, "],\"freed\":%lld,\"removed_jobs\":%d,\"error\":", d->freed, d->removed_jobs);
+        sb_json_str(out, d->error);
+        sb_printf(out, ",\"code\":\"%s\"}", d->code);
+    }
+    sb_puts(out, "]");
 }
 
 void smp_installs_json(sbuf *out) {
@@ -1645,6 +1708,8 @@ void smp_installs_json(sbuf *out) {
         sb_json_str(out, j->error);
         sb_puts(out, "}");
     }
+    sb_puts(out, ",\"deletes\":");
+    deletes_json_locked(out);
     sb_puts(out, "}");
     pthread_mutex_unlock(&g_lock);
 }
@@ -1821,6 +1886,7 @@ static int add_checked(const char *path, const char *dest_arg, int confirm, int 
     if (item_busy(it)) refuse(r, 409, "in_progress", "This is already being installed.");
     else if (it->cleanup == CL_DELETED) refuse(r, 409, "removed", "This was installed and its files were removed.");
     else if (it->deleting) refuse(r, 409, "deleting", "The downloaded files are being deleted.");
+    else if (it->partial) refuse(r, 409, "partial", "Some of its files were deleted, so it is not complete. Delete the downloaded files, then download it again.");
     else if (!is_pkg && !caps.ok) refuse(r, 409, "needs_smp", "Installing game folders and images needs ShadowMountPlus");
     else if (!is_pkg && !caps.install_source) refuse(r, 409, "needs_smp", "Installing game folders and images needs ShadowMountPlus. The version that runs cannot do it: update it.");
     else if (!confirm && (it->rel || it->state == IS_INSTALLED)) {
@@ -2585,89 +2651,386 @@ static void clean_up(const char *path) {
 // ---------- deleting the downloaded files the user chose ----------
 
 // The Install and Downloads screens can delete the downloaded files of one Install item (its .pkg, folder or image), or of
-// one finished download (its whole output, archives included). It is the same remover as after an install
-// (remove_download: lstat, no links, one device, inside the job's output, the output inside the download folder, never the
-// download folder itself) and nothing is uninstalled: ShadowMountPlus is only asked questions (its queue and games/info).
+// one finished download (its whole output, archives included). Games are never uninstalled: ShadowMountPlus is only asked
+// questions, and the files go through the one remover (remove_download: lstat, no links, one device, inside the job's
+// output, the output inside the download folder, never the download folder itself).
+//
+// What is deleted must be exactly what the user confirmed, and any doubt refuses. So it takes two requests:
+//   preview=1       measures what a deletion would remove (the paths, the files, the bytes on disk, the downloads that go with
+//                   it) and answers that with a token: a fingerprint of exactly that.
+//   token=<token>   asks for the deletion. What would be removed is measured again and the token must still fit, or nothing is
+//                   deleted ("changed"). The deletion is queued at once (HTTP 202) and runs on a thread of its own, which
+//                   measures it a third time before it removes anything; the title reads the result from GET /api/installs
+//                   ("deletes"), as it reads everything else.
 // Refused, with the reason and nothing deleted: anything that is busy (downloading, unpacking, moving, or used by a queued
-// or running install), and a game ShadowMountPlus runs from these very files (an in-place source), which would break it.
+// or running install, above or below the files), files that have changed or cannot be looked at completely (another drive
+// inside them, unreadable folders, too many entries), and a game the console may run from them (see prove_no_game).
 
 static int overlaps(const char *a, const char *b) { return inside(a, b) || inside(b, a); }
 
-static int dir_is_empty(const char *path) {
-    DIR *d = opendir(path);
-    if (!d) return 0;
-    int empty = 1;
-    struct dirent *e;
-    while (empty && (e = readdir(d)))
-        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) empty = 0;
-    closedir(d);
-    return empty;
-}
-
-// The games a set of files may hold: each is asked of ShadowMountPlus where it runs from.
-#define MAX_TITLES 24
-typedef struct {
-    char id[MAX_TITLES][16];
-    int n, overflow;
-} title_list;
-
-static void titles_add(title_list *t, const char *id) {
-    if (!id[0]) return;
-    for (int i = 0; i < t->n; i++)
-        if (!strcmp(t->id[i], id)) return;
-    if (t->n == MAX_TITLES) t->overflow = 1;
-    else snprintf(t->id[t->n++], sizeof t->id[0], "%s", id);
-}
-
-// The title of a game folder, and of the game folders directly inside it (an output holds its game one level down).
-static void titles_in_folder(title_list *t, const char *dir) {
-    char id[16], ver[24];
-    if (!read_param(dir, id, sizeof id, ver, sizeof ver)) titles_add(t, id);
+// Is name the only thing in dir?
+static int only_entry(const char *dir, const char *name) {
     DIR *d = opendir(dir);
-    if (!d) return;
+    if (!d) return 0;
+    int ok = 1, seen = 0;
     struct dirent *e;
-    while ((e = readdir(d))) {
+    while (ok && (e = readdir(d))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        char child[2100];
-        struct stat st;
-        snprintf(child, sizeof child, "%s/%s", dir, e->d_name);
-        if (!lstat(child, &st) && S_ISDIR(st.st_mode) && !read_param(child, id, sizeof id, ver, sizeof ver)) titles_add(t, id);
+        if (!strcmp(e->d_name, name)) seen = 1;
+        else ok = 0;
     }
     closedir(d);
+    return ok && seen;
 }
 
-// 0: the console runs none of these games from files at or around a or b (two spellings of the same place, b may be
-// empty); 1: it runs one from them; -1: that could not be told. r says why in both cases. Without ShadowMountPlus nothing
-// can run a game from a source in place.
-static int check_in_place(const title_list *t, const char *a, const char *b, refusal *r) {
-    caps_t caps;
-    caps_copy(&caps);
-    if (!caps.ok) return 0;
-    if (t->overflow) {
-        refuse(r, 409, "unchecked", "There are too many games in this download to check them all, so nothing was deleted.");
-        return -1;
+#define SC_PATHS 4
+#define SC_ITEMS 8
+#define SC_NAMES 24
+#define SC_GAMES 48
+#define WALK_BUDGET 2000000
+
+typedef struct {
+    char path[1800], real[PATH_MAX];
+    long long bytes;
+    long files, folders;
+} sc_target;
+
+// What one deletion would take.
+typedef struct {
+    int kind;                       // 0: the files of one Install item, 1: the whole output of one download
+    char key[1100];                 // kind 0: the item's path
+    int job_id;                     // kind 1: the download's id
+    char want[24];                  // the token the user was shown ("" for a preview)
+    char name[256];
+    char folder[1024], root[1800];  // the download folder; the output the files are in
+    int root_is_file, root_goes;    // root_goes: the output's folder goes too (kind 0: the item is all that is in it)
+    sc_target t[SC_PATHS];
+    int nt;
+    long long bytes;
+    long files, folders;
+    int unpacked;                   // it holds an unpacked game (or archives that were unpacked)
+    int njobs, jobs[DEL_JOBS];     // the downloads of the Downloads list that go with it
+    char job_name[SC_NAMES][160];
+    int nitems, installed;          // the Install items below it, and whether one of them is installed
+    char item_name[SC_ITEMS][160];
+    int item_installed[SC_ITEMS];
+    int ngames, games_over;         // game folders and images in it (and around it): what could run from it
+    char games[SC_GAMES][1800];
+    int folder_games;               // game folders (not images) inside it
+    char token[24];
+    int del_id;                     // SC_COMMIT: the record of the deletion that was queued
+} scope_t;
+
+enum { SC_PREVIEW, SC_COMMIT, SC_RECHECK };
+
+#define CHANGED_TEXT "What would be deleted has changed since you were asked. Ask again."
+#define CANT_CHECK "Debrid Manager can't check that the console doesn't run a game from these files, so they stay."
+
+static void scope_add_target(scope_t *sc, const char *path) {
+    if (sc->nt == SC_PATHS) return;
+    sc_target *t = &sc->t[sc->nt++];
+    memset(t, 0, sizeof *t);
+    snprintf(t->path, sizeof t->path, "%s", path);
+    if (!realpath(path, t->real)) snprintf(t->real, sizeof t->real, "%s", path);
+}
+
+// Do the files in scope touch p: are they p, inside it, or does p lie inside them?
+static int scope_touches(const scope_t *sc, const char *p) {
+    if (!p[0]) return 0;
+    for (int i = 0; i < sc->nt; i++)
+        if (overlaps(p, sc->t[i].path) || overlaps(p, sc->t[i].real)) return 1;
+    return 0;
+}
+
+// ----- walking the files -----
+
+typedef struct {
+    scope_t *sc;
+    long budget;
+    long long bytes;
+    long files, folders;
+    dev_t dev;
+    int incomplete; // something could not be looked at: another drive, an unreadable folder, too many entries
+} walk_t;
+
+static void game_found(scope_t *sc, const char *path) {
+    for (int i = 0; i < sc->ngames; i++)
+        if (!strcmp(sc->games[i], path)) return;
+    if (sc->ngames == SC_GAMES) sc->games_over = 1;
+    else snprintf(sc->games[sc->ngames++], sizeof sc->games[0], "%s", path);
+}
+
+// The files ShadowMountPlus runs a game from besides a game folder: an image.
+static int is_image_name(const char *name) {
+    return ends_with(name, ".ffpkg") || ends_with(name, ".exfat") || ends_with(name, ".ffpfs") || ends_with(name, ".ffpfsc") ||
+           !strcasecmp(name, "pfs_image.dat");
+}
+
+// A game folder (as ShadowMountPlus tells one): sce_sys/param.json or param.sfo.
+static int has_game_param(const char *dir) {
+    static const char *const names[] = {"param.json", "param.sfo"};
+    for (int i = 0; i < 2; i++) {
+        char p[2200];
+        struct stat st;
+        snprintf(p, sizeof p, "%s/sce_sys/%s", dir, names[i]);
+        if (!stat(p, &st) && S_ISREG(st.st_mode)) return 1;
     }
-    for (int i = 0; i < t->n; i++) {
-        smp_resp resp;
-        int ok = game_info(t->id[i], &resp);
-        char ipath[1100] = "";
-        if (ok) {
-            jstr(resp.body.data, "path", ipath, sizeof ipath);
-            strip_slash(ipath);
+    return 0;
+}
+
+// Adds up what is at path (links are counted, never followed) and notes the game folders and images in it.
+static void walk(const char *path, int depth, walk_t *w) {
+    struct stat st;
+    if (lstat(path, &st)) {
+        if (errno != ENOENT) w->incomplete = 1;
+        return;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        w->files++;
+        if (S_ISREG(st.st_mode)) {
+            w->bytes += st.st_size;
+            if (is_image_name(base_name(path))) game_found(w->sc, path);
         }
-        int answered = ok || resp.http == 404; // a 404 is "no such game"
-        resp_free(&resp);
-        if (!answered) {
-            refuse(r, 409, "unchecked", "ShadowMountPlus did not answer, so it could not be checked whether the console runs this game from these files. Nothing was deleted.");
-            return -1;
+        return;
+    }
+    if (depth > 40 || st.st_dev != w->dev) {
+        w->incomplete = 1;
+        return;
+    }
+    DIR *d = opendir(path);
+    if (!d) {
+        w->incomplete = 1;
+        return;
+    }
+    w->folders++;
+    int sce_sys = 0;
+    struct dirent *e;
+    while (!w->incomplete && (e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (--w->budget < 0) {
+            w->incomplete = 1;
+            break;
         }
-        if (ipath[0] && (overlaps(ipath, a) || (b[0] && overlaps(ipath, b)))) {
-            refuse(r, 409, "in_place", "The console runs this game from these files, so they stay.");
-            return 1;
+        if (!strcmp(e->d_name, "sce_sys")) sce_sys = 1;
+        char child[2100];
+        snprintf(child, sizeof child, "%s/%s", path, e->d_name);
+        walk(child, depth + 1, w);
+    }
+    closedir(d);
+    if (sce_sys && !w->incomplete && has_game_param(path)) {
+        game_found(w->sc, path);
+        w->sc->folder_games++;
+    }
+}
+
+// ----- the games the console may run from the files -----
+
+// ShadowMountPlus's scan folders (the console's own records of where games are come from its settings file; without custom
+// folders it looks in its built-in ones) and how deep it looks into each.
+typedef struct {
+    char root[64][1100];
+    int n, depth, custom;
+} scan_cfg;
+
+static const char *smp_dir(void) {
+    static char dir[700];
+    snprintf(dir, sizeof dir, "%s/shadowmount", DATA_ROOT);
+    return dir;
+}
+
+static int scan_add(scan_cfg *c, const char *path) {
+    if (path[0] != '/' || strlen(path) >= sizeof c->root[0] || c->n == 64) return -1;
+    snprintf(c->root[c->n], sizeof c->root[0], "%s", path);
+    strip_slash(c->root[c->n]);
+    c->n++;
+    return 0;
+}
+
+// 0 when its folders are known, -1 when its settings file could not be read completely.
+static int scan_load(scan_cfg *c) {
+    memset(c, 0, sizeof *c);
+    c->depth = 1;
+    char file[800];
+    snprintf(file, sizeof file, "%s/config.ini", smp_dir());
+    FILE *f = fopen(file, "r");
+    if (!f && errno != ENOENT) return -1;
+    char line[1300], section[40] = "";
+    int bad = 0;
+    while (f && fgets(line, sizeof line, f)) {
+        size_t n = strlen(line);
+        if (n && line[n - 1] != '\n' && !feof(f)) {
+            bad = 1; // a line longer than it can be read
+            break;
+        }
+        while (n && (line[n - 1] == '\n' || line[n - 1] == '\r' || line[n - 1] == ' ' || line[n - 1] == '\t')) line[--n] = 0;
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p || *p == '#' || *p == ';') continue;
+        if (*p == '[') {
+            char *q = strchr(p, ']');
+            snprintf(section, sizeof section, "%.*s", q ? (int)(q - p - 1) : 0, p + 1);
+            continue;
+        }
+        char *eq = strchr(p, '=');
+        if (!eq) continue;
+        char *key = p, *val = eq + 1;
+        while (eq > key && (eq[-1] == ' ' || eq[-1] == '\t')) eq--;
+        *eq = 0;
+        while (*val == ' ' || *val == '\t') val++;
+        int in_scan = !strcasecmp(section, "scan");
+        if ((in_scan && !strcasecmp(key, "path")) || !strcasecmp(key, "scanpath")) {
+            if (scan_add(c, val)) bad = 1;
+            c->custom = 1;
+        } else if ((in_scan && !strcasecmp(key, "depth")) || !strcasecmp(key, "scan_depth")) {
+            int v = atoi(val);
+            c->depth = v < 1 ? 1 : v > 2 ? 2 : v;
+            if (!isdigit((unsigned char)*val)) c->depth = 2; // not a number: look as deep as it ever does
+        }
+    }
+    if (f) fclose(f);
+    if (bad) return -1;
+    if (!c->custom) {
+        char p[1100];
+        snprintf(p, sizeof p, "%s/homebrew", DATA_ROOT), scan_add(c, p);
+        snprintf(p, sizeof p, "%s/etaHEN/games", DATA_ROOT), scan_add(c, p);
+        for (int i = 0; i < 10; i++) {
+            const char *kind = i < 8 ? "usb" : "ext";
+            int n = i < 8 ? i : i - 8;
+            snprintf(p, sizeof p, "%s/%s%d", MNT_ROOT, kind, n), scan_add(c, p);
+            snprintf(p, sizeof p, "%s/%s%d/homebrew", MNT_ROOT, kind, n), scan_add(c, p);
+            snprintf(p, sizeof p, "%s/%s%d/etaHEN/games", MNT_ROOT, kind, n), scan_add(c, p);
         }
     }
     return 0;
 }
+
+// How many parts below root is path: 0 for root itself, -1 when it is not inside it.
+static int parts_below(const char *root, const char *path) {
+    if (!inside(root, path)) return -1;
+    size_t n = strlen(root);
+    const char *s = path + n;
+    int parts = 0;
+    while (*s) {
+        while (*s == '/') s++;
+        if (!*s) break;
+        parts++;
+        while (*s && *s != '/') s++;
+    }
+    return parts;
+}
+
+// Does a list ShadowMountPlus gave show something at or around the files? array: the list in the answer; field: the path in
+// each entry (NULL when the entries are the paths); field2: another path an entry may hold (or NULL).
+static int listed_around(const scope_t *sc, const char *body, const char *array, const char *field, const char *field2) {
+    for (const char *e = json_array_first(json_find(body, array)); e; e = json_array_next(e)) {
+        char p[1800];
+        for (int k = 0; k < 2; k++) {
+            const char *f = k ? field2 : field;
+            p[0] = 0;
+            if (!field) {
+                if (k) break;
+                json_string(e, p, sizeof p);
+            } else if (f) jstr(e, f, p, sizeof p);
+            strip_slash(p);
+            if (p[0] && scope_touches(sc, p)) return 1;
+        }
+    }
+    return 0;
+}
+
+// Asks one of its lists. 0 when it answered with the list (the answer is in r), else -1 and *old says it does not know the call.
+static int smp_list_call(const char *endpoint, const char *req, const char *array, smp_resp *r, int *old) {
+    smp_post(endpoint, req, r);
+    *old = r->http == 404;
+    return r->ok && r->body.data && json_find(r->body.data, array) ? 0 : -1;
+}
+
+// Is there a game ShadowMountPlus runs, or will run, from the files? Only a game folder (sce_sys/param.json or param.sfo) or
+// an image can be one, and sc lists those in the files and around them. 0 when none is there, or when it is shown that none of
+// them is a game ShadowMountPlus has registered (its games, its images and its manual list all say so, and none lies in a
+// folder it scans); 1 when one is (r says which); -1 when that could not be told: ShadowMountPlus is not running, does not
+// report its games, or did not answer (an unknown route, an error, a title it has not scanned yet cannot be told apart from
+// one that is not there, so any of them refuses).
+static int prove_no_game(const scope_t *sc, refusal *r) {
+    if (sc->games_over) {
+        refuse(r, 409, "unchecked", "There are too many games in these files to check them all, so nothing was deleted.");
+        return -1;
+    }
+    if (!sc->ngames) return 0; // nothing a game can run from
+    caps_refresh(1);
+    caps_t caps;
+    caps_copy(&caps);
+    if (!caps.ok) {
+        refuse(r, 409, "unchecked", CANT_CHECK " Try again once ShadowMountPlus is running.");
+        return -1;
+    }
+    if (!caps.list_games || !caps.list_images || !caps.list_manual) {
+        refuse(r, 409, "unchecked", CANT_CHECK " This ShadowMountPlus does not report its games. Update ShadowMountPlus and try again.");
+        return -1;
+    }
+    static const struct {
+        const char *endpoint, *req, *array, *field, *field2;
+    } ask[3] = {{"games", "{\"include_size\":false}", "games", "path", "backport_path"},
+                {"images", "{}", "images", "path", NULL},
+                {"manual/list", "{}", "paths", NULL, NULL}};
+    int rc = 0;
+    for (int i = 0; i < 3 && !rc; i++) {
+        smp_resp resp;
+        int old = 0;
+        if (smp_list_call(ask[i].endpoint, ask[i].req, ask[i].array, &resp, &old)) {
+            refuse(r, 409, "unchecked", old ? CANT_CHECK " This ShadowMountPlus does not report its games. Update ShadowMountPlus and try again."
+                                            : CANT_CHECK " ShadowMountPlus did not give its list of games. Try again in a moment.");
+            rc = -1;
+        } else if (listed_around(sc, resp.body.data, ask[i].array, ask[i].field, ask[i].field2)) {
+            refuse(r, 409, "in_place", "The console runs this game from these files, so they stay.");
+            rc = 1;
+        }
+        resp_free(&resp);
+    }
+    if (rc) return rc;
+    // Its manual list on disk (what it reads when it starts), and its scan folders: a game in one of those is registered or
+    // about to be, whether it has found it yet or not.
+    char file[800];
+    snprintf(file, sizeof file, "%s/manual.lst", smp_dir());
+    FILE *f = fopen(file, "r");
+    if (!f && errno != ENOENT) {
+        refuse(r, 409, "unchecked", CANT_CHECK " Its list of games could not be read.");
+        return -1;
+    }
+    char line[1900];
+    while (f && !rc && fgets(line, sizeof line, f)) {
+        size_t n = strlen(line);
+        while (n && (line[n - 1] == '\n' || line[n - 1] == '\r' || line[n - 1] == ' ' || line[n - 1] == '\t')) line[--n] = 0;
+        if (line[0] != '/') continue;
+        strip_slash(line);
+        if (scope_touches(sc, line)) {
+            refuse(r, 409, "in_place", "The console runs this game from these files, so they stay.");
+            rc = 1;
+        }
+    }
+    if (f) fclose(f);
+    if (rc) return rc;
+    scan_cfg *cfg = malloc(sizeof *cfg);
+    if (!cfg || scan_load(cfg)) {
+        free(cfg);
+        refuse(r, 409, "unchecked", CANT_CHECK " Its settings could not be read.");
+        return -1;
+    }
+    for (int g = 0; g < sc->ngames && !rc; g++)
+        for (int k = 0; k < cfg->n && !rc; k++) {
+            char rr[PATH_MAX];
+            int d = parts_below(cfg->root[k], sc->games[g]);
+            if (d < 0 && realpath(cfg->root[k], rr)) d = parts_below(rr, sc->games[g]);
+            if (d >= 0 && d <= cfg->depth) {
+                refuse(r, 409, "in_place", "ShadowMountPlus scans this folder for games, so it runs a game from these files. They stay.");
+                rc = 1;
+            }
+        }
+    free(cfg);
+    return rc;
+}
+
+// ----- what a deletion would take -----
 
 // The question of locate() for a deletion: its "not ready to install" is "not finished" here.
 static int locate_for_delete(const char *path, char *real, size_t rl, char *root, size_t rootl, refusal *r) {
@@ -2681,224 +3044,507 @@ static int locate_for_delete(const char *path, char *real, size_t rl, char *root
     return -1;
 }
 
-// The bytes the files at path take (what deleting them frees), -1 when they cannot be counted.
-static long long bytes_of(const char *path) {
-    struct stat st;
-    if (lstat(path, &st)) return 0;
-    return S_ISREG(st.st_mode) ? (long long)st.st_size : measure(path);
-}
-
-// One Install item: its own .pkg, folder or image, and nothing else of its download. 0 when they are gone.
-static int delete_item_files(const char *path, long long *freed, refusal *r) {
+// One Install item: its own .pkg, folder or image, and nothing else of its download.
+static int scope_front_item(scope_t *sc, int mode, refusal *r) {
     item *snap = malloc(sizeof *snap);
     if (!snap) {
         refuse(r, 500, "memory", "Out of memory.");
         return -1;
     }
-    char real[PATH_MAX], root[1800], why[240] = "";
+    char real[PATH_MAX], root[1800];
     pthread_mutex_lock(&g_lock);
-    item *it = find_item_locked(path);
+    item *it = find_item_locked(sc->key);
     int found = it != NULL;
     if (found) *snap = *it;
     pthread_mutex_unlock(&g_lock);
     int rc = -1;
-    caps_t caps;
-    caps_copy(&caps);
-    title_list titles;
-    memset(&titles, 0, sizeof titles);
     if (!found) refuse(r, 404, "not_listed", "That is not on the list.");
     else if (item_busy(snap) || snap->verifying) refuse(r, 409, "busy", "This is being installed. Cancel it first.");
-    else if (snap->deleting) refuse(r, 409, "busy", "These files are already being deleted.");
+    else if (snap->deleting && mode != SC_RECHECK) refuse(r, 409, "busy", "These files are already being deleted.");
     else if (snap->cleanup == CL_DELETED) refuse(r, 409, "removed", "The files were already deleted after the install.");
-    else if (locate_for_delete(path, real, sizeof real, root, sizeof root, r)) {}
+    else if (locate_for_delete(sc->key, real, sizeof real, root, sizeof root, r)) {}
     else if (strcmp(root, snap->root)) refuse(r, 409, "busy", "This download is being worked on again.");
-    else if (caps_usable(&caps) && !fetch_queue())
-        refuse(r, 409, "unchecked", "ShadowMountPlus could not be asked about its queue, so nothing was deleted.");
-    else {
-        titles_add(&titles, snap->title_id);
-        if (!titles.n && !strcmp(snap->source_type, "folder")) titles_in_folder(&titles, snap->path);
-        if (check_in_place(&titles, snap->path, real, r) == 0) {
-            pthread_mutex_lock(&g_lock); // the last look: the item is still idle, nothing else uses it, and from now on nothing starts from it
-            item *live = find_item_locked(path);
-            if (!live || item_busy(live) || live->verifying || live->deleting || path_in_use_locked(path, live))
-                refuse(r, 409, "busy", "Another install still needs these files.");
-            else {
-                live->deleting = 1;
-                rc = 0;
-            }
-            pthread_mutex_unlock(&g_lock);
-        }
-    }
-    if (rc) {
-        free(snap);
-        return -1;
-    }
-    long long bytes = bytes_of(snap->path);
-    if (bytes < 0) bytes = snap->size;
-    rc = remove_download(snap->folder, snap->root, snap->path, why, sizeof why);
-    if (!rc && strcmp(snap->root, snap->path) && dir_is_empty(snap->root)) {
-        char w[200]; // nothing else of the download is left: its folder goes too
-        remove_download(snap->folder, snap->root, snap->root, w, sizeof w);
-    }
-    pthread_mutex_lock(&g_lock);
-    item *live = find_item_locked(path);
-    if (rc) {
-        if (live) live->deleting = 0;
-        refuse(r, 409, "kept", "%s", why[0] ? why : "The files could not be removed.");
-    } else {
-        for (int i = g_nitems - 1; i >= 0; i--)
-            if (inside(snap->path, g_items[i].path) && !item_busy(&g_items[i])) drop_item_locked(i);
-        int left = 0;
-        for (int i = 0; i < g_nitems; i++)
-            if (!strcmp(g_items[i].root, snap->root) && g_items[i].cleanup != CL_DELETED) left++;
-        if (!left) known_remove_locked(snap->root);
-        *freed = bytes;
-    }
-    roots_dirty_locked(snap->root);
-    g_revision++;
-    pthread_mutex_unlock(&g_lock);
+    else rc = 0;
     if (!rc) {
-        known_flush();
-        plat_log("installs: deleted %s at the user's request (%lld bytes)", snap->path, bytes);
+        snprintf(sc->name, sizeof sc->name, "%s", snap->title_name[0] ? snap->title_name : snap->name);
+        snprintf(sc->folder, sizeof sc->folder, "%s", snap->folder);
+        snprintf(sc->root, sizeof sc->root, "%s", snap->root);
+        sc->root_is_file = snap->root_is_file;
+        char parent[1800];
+        dir_name(snap->path, parent, sizeof parent);
+        sc->root_goes = !snap->root_is_file && strcmp(snap->path, snap->root) && !strcmp(parent, snap->root) &&
+                        only_entry(snap->root, base_name(snap->path));
+        scope_add_target(sc, sc->root_goes ? snap->root : snap->path);
     }
     free(snap);
-    return rc ? -1 : 0;
+    return rc;
 }
 
-// One finished (or failed, paused or cancelled) download: its whole output, the archives with it, and every job of the
-// Downloads list whose files that was. A job whose output is one file also has its half-written .part files deleted.
-static int delete_job_files(int id, long long *freed, int *removed_jobs, refusal *r) {
+// One finished (or failed, paused or cancelled) download: its whole output, the archives with it. A job whose output is one
+// file also has its half-written .part files.
+static int scope_front_job(scope_t *sc, refusal *r) {
     int n = 0, at = -1, rc = -1;
     dl_output *o = dl_outputs(&n);
     for (int i = 0; o && i < n; i++)
-        if (o[i].id == id) at = i;
-    char root[1800] = "", folder[1024] = "", real[PATH_MAX] = "", why[240] = "";
-    int root_is_file = 0, idle = 1;
-    title_list *titles = calloc(1, sizeof *titles);
-    if (!titles) {
-        free(o);
-        refuse(r, 500, "memory", "Out of memory.");
-        return -1;
-    }
-    if (at < 0) {
-        refuse(r, 404, "not_listed", "That download is not on the list.");
-        goto out;
-    }
-    snprintf(root, sizeof root, "%s", o[at].root);
-    snprintf(folder, sizeof folder, "%s", o[at].folder);
-    root_is_file = o[at].root_is_file;
-    if (o[at].active) {
-        refuse(r, 409, "busy", "%s Cancel it first, or wait until it has finished.", o[at].busy[0] ? o[at].busy : "It is still working.");
-        goto out;
-    }
-    for (int k = 0; k < n; k++)
-        if (o[k].active && (overlaps(root, o[k].root) || overlaps(root, o[k].path))) {
-            refuse(r, 409, "busy", "Another download into the same folder is still working.");
-            goto out;
-        }
-    {
-        caps_t caps;
-        caps_copy(&caps);
-        if (caps_usable(&caps) && !fetch_queue()) {
-            refuse(r, 409, "unchecked", "ShadowMountPlus could not be asked about its queue, so nothing was deleted.");
-            goto out;
-        }
-    }
-    if (!realpath(root, real)) real[0] = 0;
-    pthread_mutex_lock(&g_lock);
-    for (int i = 0; i < g_nitems; i++)
-        if (inside(root, g_items[i].path)) {
-            titles_add(titles, g_items[i].title_id);
-            if (g_items[i].deleting || g_items[i].verifying || item_busy(&g_items[i])) idle = 0;
-        }
-    if (path_in_use_locked(root, NULL)) idle = 0;
-    pthread_mutex_unlock(&g_lock);
-    if (!idle) {
-        refuse(r, 409, "busy", "Another install still needs these files.");
-        goto out;
-    }
-    {
-        struct stat st;
-        if (!lstat(root, &st) && S_ISDIR(st.st_mode)) titles_in_folder(titles, root);
-    }
-    if (check_in_place(titles, root, real, r)) goto out;
-    pthread_mutex_lock(&g_lock); // the last look, and from now on nothing starts from these files
-    idle = !path_in_use_locked(root, NULL);
-    for (int i = 0; i < g_nitems && idle; i++)
-        if (inside(root, g_items[i].path) && (g_items[i].deleting || g_items[i].verifying || item_busy(&g_items[i]))) idle = 0;
-    if (idle)
-        for (int i = 0; i < g_nitems; i++)
-            if (inside(root, g_items[i].path)) g_items[i].deleting = 1;
-    pthread_mutex_unlock(&g_lock);
-    if (!idle) {
-        refuse(r, 409, "busy", "Another install still needs these files.");
-        goto out;
-    }
-    {
-        // Files that are gone already are not an error; each one that is there goes through the remover.
+        if (o[i].id == sc->job_id) at = i;
+    if (at < 0) refuse(r, 404, "not_listed", "That download is not on the list.");
+    else if (o[at].active) refuse(r, 409, "busy", "%s Cancel it first, or wait until it has finished.", o[at].busy[0] ? o[at].busy : "It is still working.");
+    else {
+        snprintf(sc->name, sizeof sc->name, "%s", base_name(o[at].path));
+        snprintf(sc->folder, sizeof sc->folder, "%s", o[at].folder);
+        snprintf(sc->root, sizeof sc->root, "%s", o[at].root);
+        sc->root_is_file = o[at].root_is_file;
+        // What is there: the output (a folder, or the file), and for a file its half-written .part files. A paused download may
+        // have only those.
         static const char *const suffix[] = {"", ".part", ".part.state"};
-        long long bytes = 0;
-        int removed = 0, failed = 0;
-        for (int s = 0; s < (root_is_file ? 3 : 1); s++) {
+        for (int s = 0; s < (sc->root_is_file ? 3 : 1); s++) {
             char p[1900];
             struct stat st;
-            snprintf(p, sizeof p, "%s%s", root, suffix[s]);
-            if (lstat(p, &st)) continue;
-            long long b = bytes_of(p);
-            char w[240] = "";
-            if (remove_download(folder, p, p, w, sizeof w)) {
-                failed = 1;
-                if (!why[0]) snprintf(why, sizeof why, "%s", w);
-            } else {
-                removed = 1;
-                if (b > 0) bytes += b;
-            }
+            snprintf(p, sizeof p, "%s%s", sc->root, suffix[s]);
+            if (!lstat(p, &st)) scope_add_target(sc, p);
         }
-        pthread_mutex_lock(&g_lock);
-        if (removed) {
-            for (int i = g_nitems - 1; i >= 0; i--)
-                if (inside(root, g_items[i].path) && !item_busy(&g_items[i])) drop_item_locked(i);
-            known_remove_locked(root);
-        } else
-            for (int i = 0; i < g_nitems; i++)
-                if (inside(root, g_items[i].path)) g_items[i].deleting = 0;
-        roots_dirty_locked(root);
-        g_revision++;
-        pthread_mutex_unlock(&g_lock);
-        if (failed) {
-            refuse(r, 409, "kept", "%s", why[0] ? why : "The files could not be removed.");
-            if (removed) plat_log("installs: the files of download %d could only be deleted in part (%s)", id, why);
-        } else if (!removed) refuse(r, 404, "missing", "The files are no longer there.");
-        else {
-            for (int k = 0; k < n; k++)
-                if (o[k].id == id || inside(root, o[k].path)) *removed_jobs += dl_remove(o[k].id) == 0;
-            *freed = bytes;
-            rc = 0;
-            plat_log("installs: deleted the files of download %d: %s (%lld bytes)", id, root, bytes);
-        }
-        known_flush();
+        if (sc->nt) rc = 0;
+        else refuse(r, 404, "missing", "The files are no longer there.");
     }
-out:
-    free(titles);
     free(o);
     return rc;
 }
 
-// POST /api/installs/delete: path = an Install item's path, or job = a download's id. The answer says the bytes freed.
-int smp_delete_files(const char *path, int job_id, sbuf *out) {
+static void fnv(uint64_t *h, const void *p, size_t n) {
+    const unsigned char *c = p;
+    for (size_t i = 0; i < n; i++) *h = (*h ^ c[i]) * 1099511628211ull;
+}
+
+static void scope_token(scope_t *sc) {
+    uint64_t h = 14695981039346656037ull;
+    fnv(&h, &sc->kind, sizeof sc->kind);
+    fnv(&h, sc->kind ? (const void *)&sc->job_id : (const void *)sc->key, sc->kind ? sizeof sc->job_id : strlen(sc->key));
+    fnv(&h, &sc->root_goes, sizeof sc->root_goes);
+    for (int i = 0; i < sc->nt; i++) {
+        fnv(&h, sc->t[i].real, strlen(sc->t[i].real) + 1);
+        fnv(&h, &sc->t[i].bytes, sizeof sc->t[i].bytes);
+        fnv(&h, &sc->t[i].files, sizeof sc->t[i].files);
+        fnv(&h, &sc->t[i].folders, sizeof sc->t[i].folders);
+    }
+    for (int i = 0; i < sc->njobs; i++) fnv(&h, &sc->jobs[i], sizeof sc->jobs[i]);
+    snprintf(sc->token, sizeof sc->token, "%016llx", (unsigned long long)h);
+}
+
+static void items_mark_locked(const char *path, int on) {
+    for (int i = 0; i < g_nitems; i++)
+        if (inside(path, g_items[i].path)) g_items[i].deleting = on;
+}
+
+// Measures what a deletion of sc->kind/key/job_id would take, and checks that it may. 0 when it may (sc says what it takes and
+// has the token); -1 when not (r says why). SC_COMMIT also takes it: nothing may start from the files from then on, and the
+// deletion is queued (sc->del_id). SC_RECHECK is the deletion's own last look: the files are marked already.
+static int scope_build(scope_t *sc, int mode, refusal *r) {
+    if (sc->kind ? scope_front_job(sc, r) : scope_front_item(sc, mode, r)) return -1;
+    if (!sc->nt) {
+        refuse(r, 404, "missing", "The files are no longer there.");
+        return -1;
+    }
+    caps_t caps;
+    caps_copy(&caps);
+
+    // Anything that works on files at or around these: downloads, unpacking and moving (the Downloads list), installs (above
+    // or below), and what ShadowMountPlus itself is doing.
+    int n = 0, rc = 0;
+    dl_output *o = dl_outputs(&n);
+    for (int k = 0; o && k < n && !rc; k++) {
+        int mine = sc->kind && (o[k].id == sc->job_id || inside(sc->root, o[k].path));
+        if (o[k].active && (scope_touches(sc, o[k].root) || scope_touches(sc, o[k].path))) {
+            refuse(r, 409, "busy", "Another download into the same folder is still working.");
+            rc = -1;
+        } else if (mine) {
+            if (sc->njobs == DEL_JOBS) {
+                refuse(r, 409, "unchecked", "Too many downloads share these files to list them all, so nothing was deleted.");
+                rc = -1;
+                break;
+            }
+            if (sc->njobs < SC_NAMES) snprintf(sc->job_name[sc->njobs], sizeof sc->job_name[0], "%s", base_name(o[k].path));
+            sc->jobs[sc->njobs++] = o[k].id;
+            sc->unpacked |= o[k].unpacked;
+        }
+    }
+    free(o);
+    if (rc) return -1;
+
+    pthread_mutex_lock(&g_lock);
+    const item *self = sc->kind ? NULL : find_item_locked(sc->key);
+    for (int i = 0; i < g_nitems && !rc; i++) {
+        const item *it = &g_items[i];
+        if (!scope_touches(sc, it->path)) continue;
+        if (it != self && (item_busy(it) || it->verifying || (it->deleting && mode != SC_RECHECK))) {
+            refuse(r, 409, "busy", "Another install still needs these files.");
+            rc = -1;
+        } else if (inside(sc->t[0].path, it->path) || inside(sc->t[0].real, it->path)) {
+            if (sc->nitems < SC_ITEMS) {
+                snprintf(sc->item_name[sc->nitems], sizeof sc->item_name[0], "%s", it->title_name[0] ? it->title_name : it->name);
+                sc->item_installed[sc->nitems] = it->installed || it->base_installed;
+                sc->nitems++;
+            }
+            sc->installed |= it->installed || it->base_installed;
+        }
+    }
+    for (int i = 0; i < sc->nt && !rc; i++)
+        if (path_in_use_locked(sc->t[i].path, self) || path_in_use_locked(sc->t[i].real, self)) {
+            refuse(r, 409, "busy", "Another install still needs these files.");
+            rc = -1;
+        }
+    pthread_mutex_unlock(&g_lock);
+    if (rc) return -1;
+
+    // What ShadowMountPlus has queued and is doing now (its queue and its current storage job).
+    if (caps_usable(&caps)) {
+        curjob cur;
+        if (!fetch_queue()) {
+            refuse(r, 409, "unchecked", "ShadowMountPlus could not be asked about its queue, so nothing was deleted.");
+            return -1;
+        }
+        pthread_mutex_lock(&g_lock);
+        self = sc->kind ? NULL : find_item_locked(sc->key);
+        for (int i = 0; i < sc->nt && !rc; i++)
+            if (path_in_use_locked(sc->t[i].path, self) || path_in_use_locked(sc->t[i].real, self)) rc = -1;
+        pthread_mutex_unlock(&g_lock);
+        if (rc) refuse(r, 409, "busy", "Another install still needs these files.");
+        else if (fetch_job(0, &cur) && cur.active && (scope_touches(sc, cur.source) || scope_touches(sc, cur.destination))) {
+            refuse(r, 409, "busy", "ShadowMountPlus is working on these files.");
+            rc = -1;
+        }
+        if (rc) return -1;
+    }
+
+    // Measure them, and find the games in them and around them.
+    for (int i = 0; i < sc->nt; i++) {
+        struct stat st;
+        walk_t w;
+        memset(&w, 0, sizeof w);
+        w.sc = sc;
+        w.budget = WALK_BUDGET;
+        if (lstat(sc->t[i].real, &st)) {
+            if (!i) {
+                refuse(r, 404, "missing", "The files are no longer there.");
+                return -1;
+            }
+            continue;
+        }
+        w.dev = st.st_dev;
+        walk(sc->t[i].real, 0, &w);
+        if (w.incomplete) {
+            refuse(r, 409, "unchecked", "These files could not all be looked at, so nothing was deleted.");
+            return -1;
+        }
+        sc->t[i].bytes = w.bytes;
+        sc->t[i].files = w.files;
+        sc->t[i].folders = w.folders;
+        sc->bytes += w.bytes;
+        sc->files += w.files;
+        sc->folders += w.folders;
+    }
+    if (sc->folder_games) sc->unpacked = 1;
+    {
+        char rf[PATH_MAX], up[PATH_MAX];
+        if (!realpath(sc->folder, rf)) snprintf(rf, sizeof rf, "%s", sc->folder);
+        snprintf(up, sizeof up, "%s", sc->t[0].real);
+        while (strcmp(up, "/") && inside(rf, up) && strcmp(up, rf)) { // each folder from the files up to the download folder
+            char parent[PATH_MAX];
+            dir_name(up, parent, sizeof parent);
+            if (!strcmp(parent, up)) break;
+            snprintf(up, sizeof up, "%s", parent);
+            if (inside(rf, up) && has_game_param(up)) game_found(sc, up);
+        }
+    }
+    {
+        int p = prove_no_game(sc, r);
+        if (p) return -1;
+    }
+    scope_token(sc);
+    if (mode == SC_PREVIEW) return 0;
+    if (mode == SC_COMMIT && strcmp(sc->want, sc->token)) {
+        refuse(r, 409, "changed", CHANGED_TEXT);
+        return -1;
+    }
+    if (mode != SC_COMMIT) return 0;
+
+    // The last look, and from now on nothing starts from these files.
+    pthread_mutex_lock(&g_lock);
+    self = sc->kind ? NULL : find_item_locked(sc->key);
+    rc = 0;
+    for (int i = 0; i < g_ndels && !rc; i++)
+        if ((g_dels[i].state == DS_QUEUED || g_dels[i].state == DS_RUNNING) &&
+            (scope_touches(sc, g_dels[i].path) || scope_touches(sc, g_dels[i].real)))
+            rc = -2;
+    for (int i = 0; i < g_nitems && !rc; i++) {
+        const item *it = &g_items[i];
+        if (it == self || !scope_touches(sc, it->path)) continue;
+        if (item_busy(it) || it->verifying || it->deleting) rc = -1;
+    }
+    if (!rc && !sc->kind && (!self || item_busy(self) || self->verifying || self->deleting)) rc = -1;
+    for (int i = 0; i < sc->nt && !rc; i++)
+        if (path_in_use_locked(sc->t[i].path, self) || path_in_use_locked(sc->t[i].real, self)) rc = -1;
+    if (!rc) { // a place in the list of deletions: the oldest finished one goes when it is full
+        if (g_ndels == MAX_DELS) {
+            int old = -1;
+            for (int i = 0; i < g_ndels; i++)
+                if (g_dels[i].state >= DS_DONE) {
+                    old = i;
+                    break;
+                }
+            if (old < 0) rc = -3;
+            else {
+                memmove(&g_dels[old], &g_dels[old + 1], (size_t)(--g_ndels - old) * sizeof g_dels[0]);
+            }
+        }
+    }
+    if (!rc) {
+        del_t *d = &g_dels[g_ndels++];
+        memset(d, 0, sizeof *d);
+        d->id = ++g_del_seq;
+        d->state = DS_QUEUED;
+        d->kind = sc->kind;
+        d->job_id = sc->job_id;
+        d->njobs = sc->njobs;
+        memcpy(d->jobs, sc->jobs, sizeof(int) * (size_t)sc->njobs);
+        snprintf(d->name, sizeof d->name, "%s", sc->name);
+        snprintf(d->key, sizeof d->key, "%s", sc->key);
+        snprintf(d->path, sizeof d->path, "%s", sc->t[0].path);
+        snprintf(d->real, sizeof d->real, "%s", sc->t[0].real);
+        snprintf(d->token, sizeof d->token, "%s", sc->token);
+        sc->del_id = d->id;
+        items_mark_locked(sc->t[0].path, 1);
+        if (strcmp(sc->t[0].path, sc->t[0].real)) items_mark_locked(sc->t[0].real, 1);
+        g_revision++;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (rc == -2) refuse(r, 409, "busy", "These files are already being deleted.");
+    else if (rc == -3) refuse(r, 409, "busy", "Too many deletions are waiting. Try again when some have finished.");
+    else if (rc) refuse(r, 409, "busy", "Another install still needs these files.");
+    return rc ? -1 : 0;
+}
+
+// ----- deleting -----
+
+// Removes what sc says, as the user was told. 0 when it is all gone. *freed: the bytes that went.
+static int remove_scope(scope_t *sc, long long *freed, refusal *r) {
+    int removed = 0, failed = 0;
+    char why[240] = "";
+    char gone[SC_PATHS][1800], partly[SC_PATHS][1800];
+    int ngone = 0, npartly = 0;
+    for (int i = 0; i < sc->nt; i++) {
+        char w[240] = "";
+        const char *p = sc->t[i].path;
+        int rc = sc->kind || sc->root_goes ? remove_download(sc->folder, p, p, w, sizeof w) : remove_download(sc->folder, sc->root, p, w, sizeof w);
+        if (!rc) {
+            removed = 1;
+            *freed += sc->t[i].bytes;
+            snprintf(gone[ngone++], sizeof gone[0], "%s", p);
+        } else {
+            failed = 1;
+            if (!why[0]) snprintf(why, sizeof why, "%s", w);
+            long long left = measure(p); // a part may have gone before it stopped
+            if (left >= 0 && left < sc->t[i].bytes) {
+                *freed += sc->t[i].bytes - left;
+                removed = 1;
+                snprintf(partly[npartly++], sizeof partly[0], "%s", p);
+            }
+        }
+    }
+    pthread_mutex_lock(&g_lock);
+    if (removed) {
+        for (int g = 0; g < ngone; g++) {
+            for (int i = g_nitems - 1; i >= 0; i--)
+                if (inside(gone[g], g_items[i].path) && !item_busy(&g_items[i])) drop_item_locked(i);
+            for (int k = g_nknown - 1; k >= 0; k--)
+                if (inside(gone[g], g_known[k].root)) known_remove_locked(g_known[k].root);
+        }
+        if (!sc->kind && !failed) { // the item's output stays on the Install screen while something else of it is left
+            int left = 0;
+            for (int i = 0; i < g_nitems; i++)
+                if (!strcmp(g_items[i].root, sc->root) && g_items[i].cleanup != CL_DELETED) left++;
+            if (!left) known_remove_locked(sc->root);
+        }
+    }
+    if (failed) {
+        for (int i = 0; i < sc->nt; i++) items_mark_locked(sc->t[i].path, 0);
+        for (int i = 0; i < sc->nt; i++)
+            if (strcmp(sc->t[i].path, sc->t[i].real)) items_mark_locked(sc->t[i].real, 0);
+        // What was only partly deleted is not what it was: it must not be installed from, so it fails with the reason (deleting it again is
+        // still possible)
+        for (int g = 0; g < npartly; g++)
+            for (int i = 0; i < g_nitems; i++)
+                if (inside(partly[g], g_items[i].path) && !item_busy(&g_items[i])) {
+                    g_items[i].state = IS_FAILED;
+                    g_items[i].partial = 1;
+                    g_items[i].queued_in_smp = 0;
+                    snprintf(g_items[i].error, sizeof g_items[i].error, "%s", "Some of its files could not be deleted, so it is not complete any more. Delete the downloaded files again to remove the rest.");
+                }
+    }
+    roots_dirty_locked(sc->root);
+    g_revision++;
+    pthread_mutex_unlock(&g_lock);
+    known_flush();
+    if (failed) {
+        refuse(r, 409, "kept", "%s", why[0] ? why : "The files could not be removed.");
+        if (removed) plat_log("installs: the files of %s could only be deleted in part (%s)", sc->name, why);
+    }
+    return failed ? -1 : 0;
+}
+
+static void del_record(int id, int state, long long freed, int removed_jobs, const refusal *r) {
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < g_ndels; i++)
+        if (g_dels[i].id == id) {
+            del_t *d = &g_dels[i];
+            d->state = state;
+            d->freed = freed;
+            d->removed_jobs = removed_jobs;
+            d->done_ms = now_ms();
+            if (r) {
+                snprintf(d->error, sizeof d->error, "%s", r->error);
+                snprintf(d->code, sizeof d->code, "%s", r->code);
+            }
+        }
+    g_revision++;
+    pthread_mutex_unlock(&g_lock);
+}
+
+// One queued deletion, on the thread that does them. It measures again before it removes anything: what it removes is what the
+// user was shown, and a game that registered meanwhile still stops it.
+static void run_delete(int id) {
+    del_t d;
+    memset(&d, 0, sizeof d);
+    int have = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < g_ndels; i++)
+        if (g_dels[i].id == id) {
+            g_dels[i].state = DS_RUNNING;
+            d = g_dels[i];
+            have = 1;
+        }
+    pthread_mutex_unlock(&g_lock);
+    if (!have) return;
+#ifndef __PROSPERO__
+    const char *hold = getenv("DEBRID_TEST_DELETE_HOLD"); // host tests: a deletion waits while this file exists
+    for (int i = 0; hold && i < 300 && !access(hold, F_OK); i++) usleep(100000);
+#endif
     refusal r;
     memset(&r, 0, sizeof r);
+    scope_t *sc = calloc(1, sizeof *sc);
     long long freed = 0;
-    int jobs = 0;
-    int rc = job_id > 0 ? delete_job_files(job_id, &freed, &jobs, &r) : delete_item_files(path, &freed, &r);
+    int removed_jobs = 0, rc = -1;
+    if (!sc) refuse(&r, 500, "memory", "Out of memory.");
+    else {
+        sc->kind = d.kind;
+        sc->job_id = d.job_id;
+        snprintf(sc->key, sizeof sc->key, "%s", d.key);
+        if (scope_build(sc, SC_RECHECK, &r)) {}
+        else if (strcmp(sc->token, d.token)) refuse(&r, 409, "changed", CHANGED_TEXT);
+        else if (!remove_scope(sc, &freed, &r)) {
+            for (int k = 0; k < sc->njobs; k++) removed_jobs += dl_remove(sc->jobs[k]) == 0;
+            rc = 0;
+            plat_log("installs: deleted %s at the user's request (%lld bytes, %d downloads)", sc->kind ? sc->root : sc->key, freed, removed_jobs);
+        } else
+            rc = 1; // refused while removing: the items are unmarked already
+    }
+    if (rc < 0) { // refused before anything was removed: the files are the user's again
+        pthread_mutex_lock(&g_lock);
+        items_mark_locked(d.path, 0);
+        if (strcmp(d.path, d.real)) items_mark_locked(d.real, 0);
+        g_revision++;
+        pthread_mutex_unlock(&g_lock);
+        plat_log("installs: not deleted: %s (%s)", d.name, r.error);
+    }
+    if (rc == 1) plat_log("installs: not all of %s was deleted: %s", d.name, r.error);
+    del_record(id, rc == 0 ? DS_DONE : DS_FAILED, freed, removed_jobs, rc == 0 ? NULL : &r);
+    free(sc);
+}
+
+static void *delete_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        int id = 0;
+        pthread_mutex_lock(&g_lock);
+        for (int i = 0; i < g_ndels && !id; i++)
+            if (g_dels[i].state == DS_QUEUED) id = g_dels[i].id;
+        if (!id) g_del_running = 0;
+        pthread_mutex_unlock(&g_lock);
+        if (!id) return NULL;
+        run_delete(id);
+    }
+}
+
+// POST /api/installs/delete: path = an Install item's path, or job = a download's id. preview: answers what a deletion would
+// take, with a token; otherwise token (from that answer) asks for it, and the answer (HTTP 202) is only that it was queued.
+int smp_delete_files(const char *path, int job_id, int preview, const char *token, sbuf *out) {
+    refusal r;
+    memset(&r, 0, sizeof r);
+    scope_t *sc = calloc(1, sizeof *sc);
+    int rc = -1;
+    if (!sc) refuse(&r, 500, "memory", "Out of memory.");
+    else if (!preview && !token[0]) refuse(&r, 400, "no_token", "Ask what would be deleted first.");
+    else {
+        sc->kind = job_id > 0;
+        sc->job_id = job_id;
+        snprintf(sc->key, sizeof sc->key, "%s", sc->kind ? "" : path);
+        snprintf(sc->want, sizeof sc->want, "%s", token);
+        rc = scope_build(sc, preview ? SC_PREVIEW : SC_COMMIT, &r);
+    }
     if (rc) {
         sb_puts(out, "{\"ok\":false,\"error\":");
         sb_json_str(out, r.error);
         sb_printf(out, ",\"code\":\"%s\"}", r.code);
+        free(sc);
         return r.http ? r.http : 409;
     }
-    sb_printf(out, "{\"ok\":true,\"freed\":%lld,\"removed_jobs\":%d}", freed, jobs);
-    return 200;
+    int status = 200;
+    if (preview) {
+        sb_puts(out, "{\"ok\":true,\"preview\":true,\"token\":\"");
+        sb_puts(out, sc->token);
+        sb_printf(out, "\",\"kind\":\"%s\",\"name\":", sc->kind ? "job" : "item");
+        sb_json_str(out, sc->name);
+        sb_printf(out, ",\"bytes\":%lld,\"files\":%ld,\"folders\":%ld,\"unpacked\":%s,\"installed\":%s,\"paths\":[", sc->bytes, sc->files, sc->folders,
+                  sc->unpacked ? "true" : "false", sc->installed ? "true" : "false");
+        for (int i = 0; i < sc->nt; i++) {
+            if (i) sb_puts(out, ",");
+            sb_json_str(out, sc->t[i].path);
+        }
+        sb_printf(out, "],\"path_count\":%d,\"job_count\":%d,\"jobs\":[", sc->nt, sc->njobs);
+        for (int i = 0; i < sc->njobs && i < SC_NAMES; i++) {
+            sb_printf(out, i ? ",{\"id\":%d,\"name\":" : "{\"id\":%d,\"name\":", sc->jobs[i]);
+            sb_json_str(out, sc->job_name[i]);
+            sb_puts(out, "}");
+        }
+        sb_printf(out, "],\"item_count\":%d,\"items\":[", sc->nitems);
+        for (int i = 0; i < sc->nitems; i++) {
+            sb_puts(out, i ? ",{\"name\":" : "{\"name\":");
+            sb_json_str(out, sc->item_name[i]);
+            sb_printf(out, ",\"installed\":%s}", sc->item_installed[i] ? "true" : "false");
+        }
+        sb_puts(out, "]}");
+    } else {
+        sb_printf(out, "{\"ok\":true,\"deleting\":true,\"id\":%d,\"name\":", sc->del_id);
+        sb_json_str(out, sc->name);
+        sb_printf(out, ",\"bytes\":%lld}", sc->bytes);
+        status = 202;
+        pthread_mutex_lock(&g_lock);
+        int start = !g_del_running;
+        if (start) g_del_running = 1;
+        pthread_mutex_unlock(&g_lock);
+        if (start && plat_start_thread(delete_thread, NULL)) {
+            refusal f;
+            memset(&f, 0, sizeof f);
+            refuse(&f, 500, "thread", "The deletion could not be started.");
+            pthread_mutex_lock(&g_lock);
+            g_del_running = 0;
+            items_mark_locked(sc->t[0].path, 0);
+            if (strcmp(sc->t[0].path, sc->t[0].real)) items_mark_locked(sc->t[0].real, 0);
+            pthread_mutex_unlock(&g_lock);
+            del_record(sc->del_id, DS_FAILED, 0, 0, &f);
+        }
+    }
+    free(sc);
+    return status;
 }
 
 // Confirms the installations that finished and, with the setting on, cleans up after them.
