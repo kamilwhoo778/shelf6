@@ -177,6 +177,8 @@ bool matches(const Entry &e, std::string_view query, const QuickSet &on);
 inline constexpr int kTorBoxPage = 250;
 inline constexpr int kRdPage = 1000;
 inline constexpr int kMinPage = 31;
+// Pairs of dated neighbours a list needs before its order is judged by its entries (SourceList::ordered_newest_first)
+inline constexpr size_t kOrderSample = 10;
 inline constexpr size_t kMaxItems = 100000;   // entries of one source per load: more are left (the hub logs it)
 inline int page_size(Source s) {
 	switch (s) {
@@ -245,9 +247,9 @@ struct SourceList {
 	// ---- staying current (the hub's refresh, library_hub.hpp) ----
 	// Every page of this list's loads bypasses the service's cache (a whole reload in the background, whose pages must all be new)
 	bool bypass_cache = false;
-	// Is the list loaded in newest first order? Its first and last dates say so for the source (newest_first()), and the entries
-	// themselves are checked: a list whose dates are mostly in order passes, one that is not (or whose order cannot be seen, with fewer
-	// than two dates) is trusted only as far as newest_first() says
+	// Is the list loaded in newest first order? What the source is known to do says so (newest_first()), and the entries themselves are
+	// checked: a list whose dates are mostly in order passes, one that is not does not. With fewer than kOrderSample pairs of dated
+	// neighbours there is nothing to check (a handful of rows prove nothing), and newest_first() alone says.
 	bool ordered_newest_first() const;
 	// A light refresh of a loaded list (nothing loading): the request for its first page (second false) or, when the whole first page was
 	// new, the page after it. Always bypasses the service's cache. The list is not marked as loading and `error` is not touched: a light

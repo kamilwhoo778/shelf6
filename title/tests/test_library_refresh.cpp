@@ -130,11 +130,12 @@ struct Rig {
 	LibraryHub hub{router, toasts};
 	Snapshot snap = snapshot_with("status-signed-in.json");
 	Cloud cloud;
+	Cloud web{0, 2000};   // the account's web downloads: none, until a test adds some
 	LibraryHub::Screen screen;
 	Provider watching = Provider::TorBox;
 
 	explicit Rig(int count = 12) : cloud(count) {
-		service->generate("list?kind=webdl", [](const Request &) { return empty_torbox(); });
+		service->generate("list?kind=webdl", [this](const Request &r) { return web.page(r); });
 		service->generate("list?kind=usenet", [](const Request &) { return empty_torbox(); });
 		service->generate("list?kind=torrents", [this](const Request &r) { return cloud.page(r); });
 		auto svc = service;
@@ -164,6 +165,13 @@ struct Rig {
 		size_t n = 0;
 		for (const Request &r : service->requests)
 			if (r.path.compare(0, prefix.size(), prefix) == 0)
+				n++;
+		return n;
+	}
+	size_t log_lines(LogCapture &log, const std::string &part) const {
+		size_t n = 0;
+		for (const std::string &line : log.all())
+			if (line.find(part) != std::string::npos)
 				n++;
 		return n;
 	}
@@ -542,14 +550,14 @@ TEST(a_whole_reload_pages_with_the_cache_bypassed_and_replaces_the_list_only_whe
 	CHECK(!has_name(rig.all(), "Item 1100"));
 }
 
-TEST(a_failed_whole_reload_keeps_the_list_and_is_tried_again_at_the_next_tick) {
+TEST(a_first_page_that_fails_on_the_tick_of_a_whole_reload_keeps_the_list_and_the_next_tick_reads_it_whole) {
 	LogCapture log;
 	Rig rig(12);
 	rig.load();
 	rig.cloud.remove(1005);
 	rig.pass(955);
 	rig.service->fail("list?kind=torrents&limit=250&offset=0&fresh=1", "TorBox is busy");
-	rig.pass(130);   // the reload fails
+	rig.pass(130);   // the first page fails, so no reload begins
 	CHECK(has_name(rig.all(), "Item 1005"));
 	CHECK(rig.all().failures.empty() && !rig.all().partial);
 	rig.service->forget("list?kind=torrents&limit=250&offset=0&fresh=1");
@@ -702,6 +710,154 @@ TEST(a_sign_out_drops_a_refresh_in_flight_and_what_it_knew) {
 	CHECK(rig.all().rows.empty());
 	CHECK_EQ(rig.hub.updated_text(Provider::TorBox, false), std::string());
 	CHECK(rig.toasts.empty());
+}
+
+
+TEST(a_provider_that_fails_is_not_asked_again_at_every_selection_entry_or_return) {
+	Rig rig;
+	rig.load();
+	rig.service->fail("list?kind=torrents&limit=250&offset=0&fresh=1", "TorBox is busy");
+	rig.pass(125);   // the tick fails
+	CHECK_EQ(rig.fresh(), size_t(1));
+	for (int i = 0; i < 6; i++) {   // the rail passed over and the content entered again, a few seconds after the failure
+		rig.hub.left();
+		rig.frame();
+		rig.screen.entered = true;
+		rig.hub.came_back();
+		rig.frame();
+	}
+	CHECK_EQ(rig.fresh(), size_t(1));
+	rig.pass(60);
+	rig.screen.entered = true;   // a minute after the last try: asked again
+	rig.frame();
+	CHECK_EQ(rig.fresh(), size_t(2));
+}
+
+// ---------- a whole reload that fails, and a source that is out of order ----------
+
+TEST(a_whole_reload_that_keeps_failing_still_lets_the_first_page_bring_what_is_new_and_waits_before_it_asks_again) {
+	LogCapture log;
+	Rig rig(300);   // two pages
+	rig.load();
+	// the second page never comes: a light refresh does not need it, a whole reload does
+	rig.service->fail("list?kind=torrents&limit=250&offset=250&fresh=1", "TorBox is busy");
+	rig.cloud.remove(1100);
+	rig.pass(955);   // seven light refreshes
+	CHECK_EQ(rig.fresh("torrents", 250), size_t(0));
+	rig.cloud.add("Brand new");
+	rig.pass(100);   // the 15 minutes are over: the first page first, then the whole reload, which fails
+	CHECK(has_name(rig.all(), "Brand new"));   // it came with the first page, the reload failing behind it
+	CHECK(rig.has_toast("1 new in TorBox"));
+	CHECK(has_name(rig.all(), "Item 1100"));   // the list as it was: the deletion is for a reload that works
+	CHECK(rig.all().failures.empty() && !rig.all().partial && !rig.all().loading);
+	CHECK_EQ(rig.fresh("torrents", 250), size_t(1) + size_t(LibraryHub::kPageRetries));   // the page, and the page asked again at once
+	CHECK_EQ(rig.hub.updated_text(Provider::TorBox, false), std::string("Updated 1 min ago"));   // as old as the tick that failed to read whole, not as old as the last whole read (16 min)
+	CHECK_EQ(rig.log_lines(log, "whole read failed"), size_t(1));
+
+	// the next ticks bring what is new at once and ask for the whole list again only after the wait: 2 minutes, then 4, 8, ... up to 15
+	size_t asked = rig.fresh("torrents", 250);
+	const size_t per_read = size_t(1) + size_t(LibraryHub::kPageRetries);
+	size_t reads = 1;
+	for (int tick = 0; tick < 7; tick++) {
+		rig.cloud.add("Tick " + std::to_string(tick));
+		rig.pass(120);
+		CHECK(has_name(rig.all(), "Tick " + std::to_string(tick)));   // never kept waiting by the failing reload
+		reads += (rig.fresh("torrents", 250) - asked) / per_read;
+		asked = rig.fresh("torrents", 250);
+	}
+	// 14 minutes after the first failure. The failure comes a moment after the tick, so the tick after it is too soon (2 minutes), the one
+	// after that reads again and fails (4 minutes), and the next read is 8 minutes after that: three reads in all, not one at every tick
+	CHECK_EQ(reads, size_t(3));
+	CHECK_EQ(asked % per_read, size_t(0));   // every read asked its page the same number of times
+	CHECK(rig.log_lines(log, "whole read failed") <= size_t(2));   // a line in ten minutes
+
+	// the service recovers: the next read that is allowed works, and the deletion shows
+	rig.service->forget("list?kind=torrents&limit=250&offset=250&fresh=1");
+	for (int tick = 0; tick < 8 && has_name(rig.all(), "Item 1100"); tick++)
+		rig.pass(120);
+	CHECK(!has_name(rig.all(), "Item 1100"));
+	// and after a read that worked the wait is forgotten: the next whole read is 15 minutes after it, not a tick after
+	const size_t after = rig.fresh("torrents", 250);
+	rig.pass(600);
+	CHECK_EQ(rig.fresh("torrents", 250), after);
+}
+
+TEST(a_failing_page_in_the_middle_of_a_whole_reload_is_asked_again_and_the_reload_goes_on) {
+	Rig rig(600);   // three pages
+	rig.load();
+	rig.cloud.remove(1300);
+	rig.pass(955);
+	CHECK(has_name(rig.all(), "Item 1300"));
+	// the second page fails once, then works
+	int answers = 0;
+	rig.service->forget("list?kind=torrents");
+	rig.service->generate("list?kind=torrents", [&rig, &answers](const Request &r) {
+		if (number_in(r.path, "offset") == 250 && answers++ == 0)
+			return std::string();   // a 404 stands for the failed page
+		return rig.cloud.page(r);
+	});
+	rig.pass(100);
+	CHECK(!has_name(rig.all(), "Item 1300"));   // the reload went on from the page that failed and completed
+	CHECK_EQ(rig.fresh("torrents", 0), size_t(8 + 1));   // seven light refreshes, the light page of the due tick and the reload's own first page
+	CHECK_EQ(rig.fresh("torrents", 250), size_t(2));      // the failed page and its second asking
+}
+
+TEST(a_source_out_of_order_is_read_whole_alone_and_the_others_of_its_provider_keep_their_light_refresh) {
+	LogCapture log;
+	Rig rig(300);   // torrents: two pages, newest first
+	rig.web = Cloud(15, 2000);
+	rig.web.oldest_first = true;   // web downloads listed oldest first: fifteen dated rows are enough to see it
+	rig.load();
+	CHECK_EQ(rig.all().rows.size(), size_t(315));
+	rig.cloud.remove(1100);
+	rig.web.remove(2005);
+	rig.cloud.add("New torrent");
+	rig.web.add("New web download");
+	rig.pass(125);
+	CHECK(has_name(rig.all(), "New torrent"));
+	CHECK(has_name(rig.all(), "New web download"));
+	CHECK(!has_name(rig.all(), "Item 2005"));    // web downloads are read whole: its deletion shows now
+	CHECK(has_name(rig.all(), "Item 1100"));     // torrents are not: a deletion there waits for the whole read every 15 minutes
+	CHECK_EQ(rig.fresh("torrents", 250), size_t(0));   // the 300 torrents were not read again
+	CHECK(rig.has_toast("2 new in TorBox"));
+	// the log says once that web downloads are read whole, and says nothing of torrents
+	rig.pass(240);
+	CHECK_EQ(rig.log_lines(log, "webdl is not in date order"), size_t(1));
+	CHECK_EQ(rig.log_lines(log, "torrents is not in date order"), size_t(0));
+	CHECK_EQ(rig.fresh("torrents", 250), size_t(0));
+}
+
+TEST(a_source_whose_first_page_found_no_end_to_what_is_new_is_read_whole_alone) {
+	Rig rig(100);
+	rig.web = Cloud(5, 2000);
+	rig.load();
+	rig.cloud.add_many(600);   // two pages of the torrents with nothing known on them
+	rig.web.remove(2002);      // only a whole read of web downloads would show this
+	rig.pass(125);
+	CHECK_EQ(rig.all().rows.size(), size_t(700) + size_t(5));
+	CHECK(has_name(rig.all(), "Item 2002"));   // web downloads had their first page only
+	CHECK_EQ(rig.fresh("torrents", 500), size_t(1));   // the torrents were read whole
+}
+
+TEST(a_download_the_user_unrestricted_is_not_news_but_is_listed) {
+	Rig rig;
+	std::vector<std::string> ids;
+	rig.service->generate("rd/torrents", [](const Request &) { return std::string("{\"ok\":true,\"total\":0,\"data\":[]}"); });
+	rig.service->generate("rd/downloads", [&ids](const Request &) {
+		std::string out = "{\"ok\":true,\"total\":" + std::to_string(ids.size()) + ",\"data\":[";
+		for (size_t i = 0; i < ids.size(); i++)
+			out += std::string(i ? "," : "") + "{\"id\":\"" + ids[i] + "\",\"filename\":\"" + ids[i] + ".pkg\",\"filesize\":1000,\"link\":\"https://h/" + ids[i] +
+			       "\",\"download\":\"https://dl/" + ids[i] + "\",\"generated\":\"2026-12-09T20:00:00.000Z\"}";
+		return out + "]}";
+	});
+	rig.screen.on[0] = false;
+	rig.screen.on[1] = true;
+	rig.watching = Provider::RealDebrid;
+	rig.pass(10);
+	ids = {"D2", "D1"};   // the user downloaded two links from the title
+	rig.pass(125);
+	CHECK_EQ(rig.hub.listing(Provider::RealDebrid, false, "", Sort::DateDesc).rows.size(), size_t(2));
+	CHECK(!rig.has_toast("new in"));
 }
 
 TEST_MAIN()

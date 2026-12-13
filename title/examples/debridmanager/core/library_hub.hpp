@@ -62,16 +62,20 @@ public:
 	//   When: a provider that is selected on the rail or entered, and whose list is older than 60 s; every 2 minutes while it is on
 	//   screen; when the title is back in front or the service answers again, if older than 60 s. Never while a load or a refresh of that
 	//   provider is running: one at a time. An All providers view puts every signed-in provider on screen.
-	//   How: a light refresh asks only the first page of each source whose list is newest first (a second page only when the whole first
-	//   page was new, and a whole reload when the second was too) and merges it: new entries lead, changed ones are updated in place,
-	//   the rest stays. A source that is not newest first (Premiumize) is read whole in the background, and so is every source every 15
-	//   minutes, which is what lets a deleted cloud item disappear: the held list is replaced when the new one is complete, with no
-	//   loading state in between. A failed refresh says nothing on screen: it is logged (once in 10 minutes) and the next tick tries again.
+	//   How, per source (the sources of one provider need not agree): a light refresh asks only the first page of a source whose list is
+	//   newest first (a second page only when the whole first page was new, and a whole read of that source when the second was too) and
+	//   merges it: new entries lead, changed ones are updated in place, the rest stays. Every 15 minutes the source is also read whole in
+	//   the background, after its light refresh, which is what lets a deleted item disappear: the held list is replaced when the new one is
+	//   complete, with no loading state in between. A source that is not newest first (Premiumize, or one whose entries are not in date
+	//   order) is read whole at every tick instead; the log says once when a source falls back to it. A whole read that fails (a page that
+	//   keeps failing) keeps the list, is asked again after 2 minutes, then 4, 8 and at most 15, and never stops the light refresh of the
+	//   source. A failed refresh says nothing on screen: it is logged (once in 10 minutes) and the next tick tries again.
 	//   The screens keep what the user is on: the listing is keyed, so the focused entry, an open details panel, the search and the sort stay.
 	static constexpr int64_t kStaleMs = 60 * 1000;      // a list older than this is refreshed when its provider is selected or entered
 	static constexpr int64_t kTickMs = 2 * 60 * 1000;   // while on screen, a refresh every this long
-	static constexpr int64_t kFullMs = 15 * 60 * 1000;  // a whole reload in the background at most every this long
+	static constexpr int64_t kFullMs = 15 * 60 * 1000;  // a whole reload in the background at most every this long (also the longest wait after a failed one)
 	static constexpr int64_t kLogEveryMs = 10 * 60 * 1000;   // a failed refresh is logged at most this often per provider
+	static constexpr int kPageRetries = 2;   // a page of a whole read that fails is asked again this many times before the read gives up
 	using Visible = std::array<bool, lib::kProviderCount>;
 	struct Screen {
 		Visible on = {};        // the providers whose library is on screen: the one selected on the rail, or every signed-in one in an All providers view
@@ -183,16 +187,24 @@ private:
 		bool known = false;     // the list has loaded and was stamped: the library is current as of `at`
 		int64_t at = 0;         // when the library was last known current (a load or a refresh that finished without a failure)
 		int64_t tried = 0;      // when the last refresh began (the 2 minute ticks count from here)
-		int64_t full = 0;       // when the whole list was last read (the 15 minutes count from here)
 		int64_t logged = -1;    // when a failure was last logged (negative: never)
 		bool shown = false;     // was on screen at the last keep_fresh
 		uint32_t attempt = 0;   // grows with every refresh begun and with every load: an answer of an older attempt is dropped
-		int pending = 0;        // sources of the running refresh that have not answered
-		bool whole = false;     // the running refresh reads the lists whole
-		bool failed = false;
-		bool want_whole = false;   // the light refresh found no end to what was new: a whole reload follows it
+		int pending = 0;        // sources of the running refresh that have not finished
+		bool failed = false;    // a source could not be checked: the library is not known current as of this refresh
 		size_t news = 0;        // entries that came in during the running refresh
 	};
+	// What the refresh keeps for each source: sources of one provider differ in what they list, in what they cost, and in what fails
+	struct Part {
+		int64_t full = 0;         // when this source's list was last read whole (the 15 minutes count from here)
+		int64_t whole_after = 0;  // a whole read that failed is not asked again before this
+		int64_t whole_wait = 0;   // how long the next failure of a whole read makes it wait (0: it has not failed since it worked)
+		bool whole_logged = false;   // the log said this source is read whole at every tick, for want of an order
+		bool light_ok = false;    // the light refresh of the running refresh worked: the list holds what is new
+		bool whole_next = false;  // a whole read of it follows the light refresh (it is due, or the light refresh found no end to what was new)
+		int page_retries = 0;     // pages of the running whole read asked again
+	};
+	Part &part_of(lib::Source s) { return parts_[static_cast<size_t>(s)]; }
 	bool settled(lib::Provider p) const;
 	bool busy(lib::Provider p) const;
 	void settle(lib::Provider p);   // the first load or a user's refresh ended: stamp the library as current
@@ -200,12 +212,15 @@ private:
 	void start_refresh(lib::Provider p);
 	void start_light(lib::Provider p, lib::Source s, uint32_t attempt);
 	void submit_light(lib::Provider p, lib::Source s, uint32_t attempt, bool second, Request request);
-	void start_whole(lib::Provider p);
+	void light_done(lib::Provider p, lib::Source s, uint32_t attempt);   // a light refresh ended: the whole read that follows it, or the source is done
+	void start_whole(lib::Provider p, lib::Source s, uint32_t attempt);
 	void submit_whole(lib::Provider p, lib::Source s, uint32_t attempt, uint32_t generation, Request request);
 	void adopt_whole(lib::Provider p, lib::Source s);
+	void whole_failed(lib::Provider p, lib::Source s, const std::string &why);
 	void source_done(lib::Provider p, uint32_t attempt);
 	void finish_refresh(lib::Provider p);
 	void refresh_failed(lib::Provider p, lib::Source s, const std::string &why);
+	void log_failure(lib::Provider p, lib::Source s, const std::string &text);
 	void drop_stale_details(lib::Source s, const lib::Refreshed &r);
 
 	lib::SourceList &list(lib::Source s) { return lists_[static_cast<size_t>(s)]; }
@@ -263,6 +278,7 @@ private:
 	// a whole reload in the background reads into a list of its own, which replaces the held one when it is complete
 	std::vector<std::unique_ptr<lib::SourceList>> shadows_;
 	uint32_t shadow_generation_[7] = {0, 0, 0, 0, 0, 0, 0};
+	Part parts_[7];
 	bool back_ = false;
 	bool connected_ = false;
 	bool updated_ = false;     // update() has run: a first connection is not a reconnection

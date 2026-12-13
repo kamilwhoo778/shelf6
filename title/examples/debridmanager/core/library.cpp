@@ -961,8 +961,9 @@ bool same_entry(const Entry &a, const Entry &b) {
 	return a.size == b.size && a.has_files == b.has_files && same_files(a.files, b.files);
 }
 
-// What "N new" counts: an entry the library lists. A Premiumize transfer is the same thing as the cloud entry it ends in, so it is not counted twice.
-bool counts_as_new(const Entry &e) { return e.source != Source::PmTransfers && library_ready(e); }
+// What "N new" counts: an entry the library lists. A Premiumize transfer is the same thing as the cloud entry it ends in, so it is not counted
+// twice, and a Real-Debrid download is a link the user unrestricted themselves a moment ago (their own action, not news).
+bool counts_as_new(const Entry &e) { return e.source != Source::PmTransfers && e.source != Source::RdHistory && library_ready(e); }
 
 } // namespace
 
@@ -979,8 +980,8 @@ bool SourceList::ordered_newest_first() const {
 		}
 		previous = e.added;
 	}
-	if (pairs < 2)
-		return newest_first(source);
+	if (pairs < kOrderSample)
+		return newest_first(source);   // too few dates to tell: a short list is one page anyway, and read whole costs the same
 	return newest_first(source) && bad * 50 <= pairs;   // a few rows out of place do not matter (at most one pair in fifty)
 }
 

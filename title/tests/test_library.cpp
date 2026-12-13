@@ -477,6 +477,11 @@ TEST(a_list_is_newest_first_when_its_dates_say_so_and_the_source_can_be) {
 	std::swap(mostly[30], mostly[31]);
 	std::swap(mostly[10], mostly[11]);   // three pairs out of 99: more than one in fifty
 	CHECK(!loaded(Source::Torrents, page_of(mostly)).ordered_newest_first());
+	// a handful of dates prove nothing: until there are kOrderSample pairs of dated neighbours the source's own order is trusted
+	CHECK(loaded(Source::Torrents, page_of(range(11, 15))).ordered_newest_first());    // 4 pairs, all reversed
+	CHECK(loaded(Source::Torrents, page_of(range(11, 20))).ordered_newest_first());    // 9 pairs
+	CHECK(!loaded(Source::Torrents, page_of(range(11, 21))).ordered_newest_first());   // 10 pairs: enough to judge
+	CHECK(loaded(Source::Torrents, page_of(range(21, 11))).ordered_newest_first());
 	// no dates to look at: the source's own order is trusted
 	CHECK(loaded(Source::Torrents, torbox_page(1, 10)).ordered_newest_first());
 	CHECK(!loaded(Source::PmCloud, "{\"ok\":true,\"folders\":[],\"files\":[]}").ordered_newest_first());

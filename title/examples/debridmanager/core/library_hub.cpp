@@ -197,7 +197,13 @@ void LibraryHub::settle(Provider p) {
 	if (f.known || !settled(p))
 		return;
 	f.known = true;
-	f.at = f.tried = f.full = clock_();   // a first load or a refresh by the user: nothing to say about what came in
+	f.at = f.tried = clock_();   // a first load or a refresh by the user: nothing to say about what came in
+	for (Source s : lib::sources_of(p)) {
+		Part &pt = part_of(s);
+		pt.full = f.at;   // the list was just read whole
+		pt.whole_after = 0;
+		pt.whole_wait = 0;
+	}
 }
 
 void LibraryHub::forget_refresh(Provider p) {
@@ -205,12 +211,12 @@ void LibraryHub::forget_refresh(Provider p) {
 	f.attempt++;   // an answer of the refresh in flight finds another attempt and is dropped
 	f.pending = 0;
 	f.failed = false;
-	f.whole = false;
-	f.want_whole = false;
 	f.news = 0;
 	for (Source s : lib::sources_of(p)) {
 		shadows_[static_cast<size_t>(s)].reset();
 		shadow_generation_[static_cast<size_t>(s)]++;
+		Part &pt = part_of(s);
+		pt.light_ok = pt.whole_next = false;
 	}
 }
 
@@ -230,7 +236,9 @@ void LibraryHub::keep_fresh(const Screen &screen) {
 		if (!f.known || !on || !connected_ || busy(p))
 			continue;
 		bool due = now - f.tried >= kTickMs;
-		if ((selected || screen.entered || back) && now - f.at >= kStaleMs)
+		// selecting, entering and coming back ask when the list is old, but not again at once when the last try (a failed one does not make
+		// the list any younger) was only just now
+		if ((selected || screen.entered || back) && now - f.at >= kStaleMs && now - f.tried >= kStaleMs)
 			due = true;
 		if (due)
 			start_refresh(p);
@@ -260,23 +268,28 @@ void LibraryHub::start_refresh(Provider p) {
 	const int64_t now = clock_();
 	f.tried = now;
 	f.failed = false;
-	f.want_whole = false;
-	f.whole = false;
 	f.news = 0;
 	const uint32_t attempt = ++f.attempt;
-	// the first page tells what is new only for a list that is newest first; a whole reload every 15 minutes finds what was deleted
-	bool whole = now - f.full >= kFullMs;
 	const std::vector<Source> sources = lib::sources_of(p);
-	for (Source s : sources)
-		if (!list(s).ordered_newest_first())
-			whole = true;
-	if (whole) {
-		start_whole(p);
-		return;
+	f.pending = static_cast<int>(sources.size());   // each source counts until all it has to do is done
+	for (Source s : sources) {
+		Part &pt = part_of(s);
+		pt.light_ok = false;
+		pt.whole_next = false;
+		// each source decides for itself. The first page tells what is new only for a list that is newest first; such a source is also
+		// read whole every 15 minutes (after its first page), which finds what was deleted. A source that is not is read whole now.
+		if (list(s).ordered_newest_first()) {
+			pt.whole_logged = false;
+			pt.whole_next = now - pt.full >= kFullMs;
+			start_light(p, s, attempt);
+		} else {
+			if (lib::newest_first(s) && !pt.whole_logged) {   // Premiumize is whole by nature; a source that should be in order and is not is worth a line
+				pt.whole_logged = true;
+				log_line(std::string("library: ") + lib::source_key(s) + " is not in date order (newest first): read whole at every refresh");
+			}
+			start_whole(p, s, attempt);
+		}
 	}
-	f.pending = static_cast<int>(sources.size());
-	for (Source s : sources)
-		start_light(p, s, attempt);
 }
 
 void LibraryHub::start_light(Provider p, Source s, uint32_t attempt) {
@@ -307,10 +320,15 @@ void LibraryHub::submit_light(Provider p, Source s, uint32_t attempt, bool secon
 				return;
 			}
 			refresh_failed(p, s, r.reply.error);
-			break;
-		case lib::LightStep::Failed: refresh_failed(p, s, r.reply.error); break;
+			source_done(p, attempt);   // nothing came of it, so no whole read follows
+			return;
+		case lib::LightStep::Failed:
+			refresh_failed(p, s, r.reply.error);
+			source_done(p, attempt);
+			return;
 		case lib::LightStep::Merged: {
 			Fresh &f = fresh_[static_cast<int>(p)];
+			part_of(s).light_ok = true;
 			f.news += done.news;
 			if (done.different()) {
 				drop_stale_details(s, done);
@@ -324,29 +342,41 @@ void LibraryHub::submit_light(Provider p, Source s, uint32_t attempt, bool secon
 						return;
 					}
 				} else
-					f.want_whole = true;   // no end to what is new within two pages: read the lists whole
+					part_of(s).whole_next = true;   // no end to what is new within two pages: this source is read whole
 			}
 			break;
 		}
 		}
-		source_done(p, attempt);
+		light_done(p, s, attempt);
 	});
 }
 
-void LibraryHub::start_whole(Provider p) {
-	Fresh &f = fresh_[static_cast<int>(p)];
-	const uint32_t attempt = f.attempt;
-	const std::vector<Source> sources = lib::sources_of(p);
-	f.whole = true;
-	f.pending = static_cast<int>(sources.size());
-	for (Source s : sources) {
-		const size_t at = static_cast<size_t>(s);
-		shadows_[at] = std::make_unique<lib::SourceList>(s);
-		shadows_[at]->bypass_cache = true;   // every page of it comes from the provider
-		const uint32_t generation = ++shadow_generation_[at];
-		std::optional<Request> request = shadows_[at]->begin(true, false);
-		submit_whole(p, s, attempt, generation, std::move(*request));
+void LibraryHub::light_done(Provider p, Source s, uint32_t attempt) {
+	Part &pt = part_of(s);
+	if (pt.whole_next) {
+		pt.whole_next = false;
+		start_whole(p, s, attempt);   // the first page has brought what is new already: this read is for what is gone, and for the rest
+		return;
 	}
+	source_done(p, attempt);
+}
+
+void LibraryHub::start_whole(Provider p, Source s, uint32_t attempt) {
+	Part &pt = part_of(s);
+	if (clock_() < pt.whole_after) {
+		// a whole read of it failed lately: not before the wait is over. A source that only this read could bring up to date is not current.
+		if (!pt.light_ok)
+			fresh_[static_cast<int>(p)].failed = true;
+		source_done(p, attempt);
+		return;
+	}
+	const size_t at = static_cast<size_t>(s);
+	pt.page_retries = 0;
+	shadows_[at] = std::make_unique<lib::SourceList>(s);
+	shadows_[at]->bypass_cache = true;   // every page of it comes from the provider
+	const uint32_t generation = ++shadow_generation_[at];
+	std::optional<Request> request = shadows_[at]->begin(true, false);
+	submit_whole(p, s, attempt, generation, std::move(*request));
 }
 
 void LibraryHub::submit_whole(Provider p, Source s, uint32_t attempt, uint32_t generation, Request request) {
@@ -368,9 +398,19 @@ void LibraryHub::submit_whole(Provider p, Source s, uint32_t attempt, uint32_t g
 			return;
 		}
 		if (!sh.error.empty()) {
+			Part &pt = part_of(s);
+			// a later page that fails is asked again at once (the pages before it are of the same moment); the first page, or a page that
+			// keeps failing, ends the read: the list is kept, and the next whole read waits
+			if (sh.pages > 0 && !sh.complete && pt.page_retries < kPageRetries) {
+				pt.page_retries++;
+				if (std::optional<Request> again = sh.begin(false, true)) {
+					submit_whole(p, s, attempt, generation, std::move(*again));
+					return;
+				}
+			}
 			const std::string why = sh.error;
 			shadows_[at].reset();
-			refresh_failed(p, s, why);
+			whole_failed(p, s, why);
 			source_done(p, attempt);
 			return;
 		}
@@ -389,6 +429,10 @@ void LibraryHub::submit_whole(Provider p, Source s, uint32_t attempt, uint32_t g
 
 void LibraryHub::adopt_whole(Provider p, Source s) {
 	const size_t at = static_cast<size_t>(s);
+	Part &pt = part_of(s);
+	pt.full = clock_();   // read whole: the 15 minutes count from here, and a failure that came before is forgotten
+	pt.whole_after = 0;
+	pt.whole_wait = 0;
 	const lib::Refreshed r = list(s).adopt(std::move(*shadows_[at]));
 	shadows_[at].reset();
 	fresh_[static_cast<int>(p)].news += r.news;
@@ -429,30 +473,39 @@ void LibraryHub::source_done(Provider p, uint32_t attempt) {
 
 void LibraryHub::finish_refresh(Provider p) {
 	Fresh &f = fresh_[static_cast<int>(p)];
-	if (f.want_whole && !f.failed) {
-		f.want_whole = false;
-		start_whole(p);   // the same attempt goes on: the new ones are counted once
-		return;
-	}
-	if (!f.failed) {
+	if (!f.failed)
 		f.at = clock_();
-		if (f.whole)
-			f.full = f.at;
-	}
 	if (f.news > 0)
 		toasts_.push(std::to_string(f.news) + " new in " + lib::provider_title(p), ToastKind::Info, 4.0f);
 	f.news = 0;
-	f.whole = false;
 }
 
+// A light refresh, or the whole read of a source that has no first page to lean on, did not work: the library is not known current
 void LibraryHub::refresh_failed(Provider p, Source s, const std::string &why) {
+	fresh_[static_cast<int>(p)].failed = true;
+	log_failure(p, s, std::string("refresh failed: ") + (why.empty() ? "no reason given" : why) + " (tried again at the next tick)");
+}
+
+// A whole read did not work: the list stays as it was, and the next one waits 2 minutes, then 4, 8 and at most 15. When the light refresh
+// of the source worked, the library is current as far as what is new goes, and only the wait remembers the failure.
+void LibraryHub::whole_failed(Provider p, Source s, const std::string &why) {
+	Part &pt = part_of(s);
+	pt.whole_wait = pt.whole_wait == 0 ? kTickMs : std::min(pt.whole_wait * 2, kFullMs);
+	pt.whole_after = clock_() + pt.whole_wait;
+	if (!pt.light_ok)
+		fresh_[static_cast<int>(p)].failed = true;
+	log_failure(p, s,
+	            std::string("whole read failed: ") + (why.empty() ? "no reason given" : why) + " (asked again in " + std::to_string(pt.whole_wait / 60000) + " min)");
+}
+
+// One line per provider in ten minutes, whatever failed
+void LibraryHub::log_failure(Provider p, Source s, const std::string &text) {
 	Fresh &f = fresh_[static_cast<int>(p)];
-	f.failed = true;
 	const int64_t now = clock_();
 	if (f.logged >= 0 && now - f.logged < kLogEveryMs)
 		return;
 	f.logged = now;
-	log_line(std::string("library: ") + lib::source_key(s) + " refresh failed: " + (why.empty() ? "no reason given" : why) + " (tried again at the next tick)");
+	log_line(std::string("library: ") + lib::source_key(s) + " " + text);
 }
 
 // ---------- Premiumize groups ----------
