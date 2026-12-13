@@ -544,6 +544,8 @@ export brew work
 export -f get tget live_is nothing_left_over
 title_pinger() { # starts a loop that sends the title's header every half second until $work/stop-pinger exists
     rm -f "$work/stop-pinger"
+    # the first one before returning, so a request made right after it already finds the title open
+    curl -s -H 'X-Debrid-Manager-Title: 2.0.0' "$base/api/title/update?cached=1" > /dev/null
     ( while [[ ! -e $work/stop-pinger ]]; do curl -s -H 'X-Debrid-Manager-Title: 2.0.0' "$base/api/title/update?cached=1" > /dev/null; sleep 0.5; done ) &
     pinger=$!
     pids+=($pinger)
