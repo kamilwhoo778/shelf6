@@ -29,6 +29,8 @@ Press ✕ on a card to open its details: the files with their sizes, **Download 
 
 **Downloads** is the queue. Each transfer is a card with an amber progress bar, its state, speed and time left, and for the focused one a short speed history. ✕ does the card's main action (pause, resume, retry, enter password, remove from list, stop), **□** lists every action (move to another folder, cancel and so on; cancelling asks first), and **△** clears finished entries. A download that stopped because the drive is full says so, and ✕ on it is **Choose another drive**. A password protected archive asks for its password on screen. Closing the app does not stop downloads.
 
+**Remove from list or delete the files.** For a download that is finished, failed or paused (not one that is running, waiting or unpacking), **□** lists **Remove from list** and **Delete downloaded files** side by side. **Remove from list** only forgets the entry; the files stay on the console. **Delete downloaded files** deletes everything that download left, the unpacked files and any archives that were kept, and asks first: "Delete the downloaded files of Lantern Keeper (12.3 GB)? The installed game stays on your console." (or "It is not installed, so you would need to download it again." when it is not installed). Choose **Delete**, or **Keep** to leave everything as it is. When it is done the entry leaves the list, a note says how much was freed ("Freed 12.3 GB") and the free space at the top is updated. If it cannot be deleted, the note says why and nothing is deleted: it is still being downloaded or worked on, another download into the same folder is still running, the files are being installed, or the console runs the game from these files (see *Clean up the Install list*).
+
 A `.pkg` file can also offer **△ Install** (Stream Install) in the file list when shsrv is running. It streams into the PS5 installer without keeping the package as a separate download. Check the PS5 download list for the final installation status. You can instead download the `.pkg` normally and install it from the Install screen.
 
 ## Install games and packages
@@ -39,7 +41,7 @@ When a download finishes (and is unpacked), the **Install** screen lists what it
 
 - Press ✕ on a card for the details, with the game's artwork behind the panel. **Install** sends a package to the console's installer. **Add to library** takes a game folder or disk image and asks which drive it goes to; each drive shows its free space and the last one you used is preselected. A game folder's files are made runnable (mode 0777, as the console expects) just before it is copied and again on the copy, which is checked afterwards, so its `eboot.bin` and modules can start. If the copy cannot be made runnable, the item says which file. **△** looks for things to install again.
 - While something installs, the screen shows the current one, how many wait and **Cancel**. A failed install keeps its files, says why, and offers **Retry**. **Cancel all** asks first.
-- A finished download stays on this screen when you remove it from Downloads (**Clear finished**, automatic removal) and after the service restarts. **Remove from list** takes an item off the screen after a question; it never deletes the files.
+- A finished download stays on this screen when you remove it from Downloads (**Clear finished**, automatic removal) and after the service restarts. **Remove from list** takes an item off the screen after a question; it never deletes the files. See *Clean up the Install list* below to delete them.
 - The app checks before it starts. There must be room on the destination (the size plus a margin). Something already installed is marked, and installing the same or an older version asks you to confirm. A patch or DLC without its base game says so and offers to install the base game first when a finished download has it. A download that is still being downloaded, unpacked or moved cannot be installed yet.
 - **ShadowMountPlus** does the installing when it is running. Without it, `.pkg` files still go through the console's own installer (shsrv) and the app reads what the console records to tell whether something is installed; game folders and disk images need ShadowMountPlus, and a banner says what works.
 
@@ -47,6 +49,18 @@ Two settings in **Settings → Downloads** automate this:
 
 - **Install automatically after download** (off by default): packages that finish downloading go to the installer by themselves, base games before patches before DLC, even with the app closed. This needs ShadowMountPlus; without it the row says "Needs ShadowMountPlus" and nothing is installed by itself. Game folders and disk images are never added automatically, and what is already installed is skipped.
 - **Delete after successful installation** (off by default): the downloaded files of an item are deleted only after the console confirms the installation. If it cannot be confirmed (a different version, a failed install, a game that runs from the downloaded files), the files are kept and the item says why ("Installed, files kept: ..."). After a clean-up the item shows "Installed and cleaned up".
+
+### Clean up the Install list
+
+You do not need to open an item's details to clean up. With the card focused, press **OPTIONS** (the menu button) and choose:
+
+- **Remove from list**: the item leaves the list after a question; its downloaded files stay on the console.
+- **Delete downloaded files**: deletes the item's package, game folder or disk image from the download folder, after a question that names the size, for example "Delete the downloaded files of Lantern Keeper (12.3 GB)? The installed game stays on your console." (or "It is not installed, so you would need to download it again."). **Delete** is the red choice and **Keep** is chosen first. When it is done the item leaves the list, a note says "Freed 12.3 GB" and the free space shown at the top is updated.
+- **Clear installed from list**: every installed item leaves the list at once, after a question. Nothing is deleted.
+
+In an item's details the same two are on **△ Remove from list** and **□ Delete downloaded files** (the bar at the bottom shows the ones that are possible for that item). An item that is being installed or waiting to be installed offers neither: cancel it first. An item whose files were already removed after the install only offers **Remove from list**.
+
+What is deleted is only the item's own files in the download folder, one item at a time, and never anything else on your console. A game that ShadowMountPlus runs straight from the downloaded files is never deleted: the note says "The console runs this game from these files, so they stay." The same goes for anything that is not in the download folder, a link, or another drive. **The app never uninstalls a game.** To uninstall a game, do it on the console itself (its Options menu on the home screen).
 
 ## Storage, archives and completed entries
 

@@ -38,7 +38,7 @@ and every call it makes is in this table, with the tests, ShadowMountPlus's use 
 | `POST download`, `POST install`, `POST stream`, `GET streams`, `POST stream/remove` | downloads and Stream Install |
 | `GET jobs`, `POST jobs/<action>` | the queue: pause, resume, cancel, remove, retry, password, move |
 | `GET/POST settings`, `GET space`, `GET dirs`, `POST mkdir` | settings, the room on a drive (see *Disk space*) and the folder picker |
-| `GET installs`, `GET installs/destinations`, `GET installs/icon`, `GET installs/art`, `POST installs/add`, `POST installs/cancel`, `POST installs/dismiss`, `POST installs/rescan` | the Install screen (see *Installing finished downloads*) |
+| `GET installs`, `GET installs/destinations`, `GET installs/icon`, `GET installs/art`, `POST installs/add`, `POST installs/cancel`, `POST installs/dismiss`, `POST installs/delete`, `POST installs/rescan` | the Install screen (see *Installing finished downloads*) |
 | `GET/POST update` | the service's own update check and install through Payload Manager |
 | `GET/POST title/update` | the title's update (see *Title updates*) |
 | `GET log`, `GET sha256`, `POST quit` | diagnostics: the log tail, a file's checksum, and `quit` (stops a running copy; a new copy asks an old server on the legacy port this) |
@@ -300,7 +300,9 @@ screen does not depend on the Downloads list: **Automatically remove completed e
 restart of the service (a title update brings one) leave it as it is. An output leaves the file when its files are gone,
 when nothing installable is left in it (all of it was installed and cleaned up, or dismissed), and a dismissed item
 (`POST /api/installs/dismiss`, `path=`) is remembered as dismissed until its file is gone. Dismissing only forgets the
-item: its files are never touched (`409` while it is being installed, `404` when it is not on the list). What was kept
+item: its files are never touched (`409` while it is being installed, `404` when it is not on the list). Deleting the
+files at the user's request is a separate route (`POST /api/installs/delete`, see *Deleting downloaded files the user
+chose*). What was kept
 before a restart is not installed by itself when **Install automatically** is on. Listing everything again
 (`installs/rescan`) is done at most every 2 seconds, and the worker does not look at the downloads again while nothing
 changed (a signature of the jobs, a request to list again, ShadowMountPlus appearing or going, or 30 seconds).
@@ -420,6 +422,50 @@ destination that is not in the list is refused. The destination used is saved.
 `image/jpeg`); `404` without an icon. `GET /api/installs/art?path=<game folder>&kind=pic0|pic1` is the folder's
 `sce_sys/pic0.png` or `pic1.png` (at most 16 MiB, opened without following links); a `.dds` only is a `404`, a kind
 that is not `pic0` or `pic1` is `400`.
+
+### Deleting downloaded files the user chose (`POST /api/installs/delete`)
+
+One route removes downloaded files at the user's request, through the same safe remover as the automatic clean-up
+(`remove_download`: `lstat`, no links followed, one device, the path inside the job's output, the output inside the
+download folder, never the folder itself). There is no second remover and no new ShadowMountPlus call: the route never
+asks SMP to delete, uninstall or eject anything, and the game itself is never uninstalled. It is a loopback route with the
+usual `X-Debrid-Manager` header and a form body, and it deletes while the request waits (the title's request allows
+3 minutes).
+
+| Field | Scope |
+| --- | --- |
+| `path=<item path>` | one Install item: its `.pkg`, game folder or image (a now empty folder around it is tidied the same way) |
+| `job=<id>` | one finished download: its whole output, archives included, and the job leaves the list (so does every job whose output is inside it, such as another download into the same sub-folder; `removed_jobs` counts them). A job that is not a sub-folder removes its own file and its `.part` and `.part.state` |
+
+The answer is `{"ok":true,"freed":<bytes>,"removed_jobs":<n>}`. The bytes are measured before the delete (links are not
+followed and count as their own size). Each delete is logged with the path and the bytes (`installs: deleted ... at the
+user's request (N bytes)`). A refusal deletes nothing and answers `{"ok":false,"error":"<plain sentence>","code":"..."}`:
+
+| `code` | Status | Text or meaning |
+| --- | --- | --- |
+| `no_path` | 400 | Choose what to delete. (neither `path` nor `job`) |
+| `not_listed` | 404 | That is not on the list. / That download is not on the list. |
+| `busy` | 409 | This is being installed. Cancel it first. / This download is not finished. ... (downloading, queued, unpacking or moving, or a worker still holds it: "Cancel it first, or wait until it has finished.") / Another download into the same folder is still working. / Another install still needs these files. (an install queued or running for something inside, in SMP's queue or ours) / These files are already being deleted. / This download is being worked on again. |
+| `removed` | 409 | The files were already deleted after the install. |
+| `in_place` | 409 | **The console runs this game from these files, so they stay.** (a ShadowMountPlus `manual/add` source whose `games/info` path is inside the files) |
+| `unchecked` | 409 | ShadowMountPlus did not answer, so it could not be checked whether the console runs this game from these files. Nothing was deleted. (also: its queue could not be read, or too many games in the download to check them all) |
+| `not_a_download` | 403 | That is not part of a finished download. (the path is not inside a job's output any more, a link, another device, the download folder itself) |
+| `kept` | 409 | the remover refused or could not delete it (its own sentence, for example a file that could not be removed); a job's delete that removed only part says so in the log |
+| `missing` | 404 | The files are no longer there. |
+
+A path that is not on the Install list at all (outside the download folder, relative, with `..`) is `not_listed`: the
+route never deletes by a path the service did not list itself. While the files go, an install asked for from them is
+refused `409 deleting` ("The downloaded files are being deleted.") by `POST /api/installs/add`, and auto-install skips
+them.
+
+Before anything is deleted the service reads SMP's queue and, for each title found in the files (the item's `title_id`,
+or the `param.json` of the folder and of its direct sub-folders), asks `games/info` whether the game's path lies inside
+what would go. A `404` from `games/info` means the console does not know the title; no answer at all refuses
+(`unchecked`), because the check cannot be made. When SMP is not available there is nothing to check. The files of an
+item are marked as being deleted for the length of the delete, so no install can start from them meanwhile. The files
+of a job are never claimed past their output: what was unpacked straight into the download folder (a job without a
+sub-folder) is not the job's output, so the job route removes only the downloaded file and its `.part` and
+`.part.state`, and each unpacked item is deleted through its own `path`.
 
 ### Settings
 
