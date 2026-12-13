@@ -155,6 +155,9 @@ TEST(startup_no_loader_says_it_shortly_and_offers_getting_started_and_try_again)
 	const StartupText t = startup_text(d);
 	CHECK(t.failed);
 	CHECK_EQ(t.detail, std::string("Debrid Manager needs a background service, and can't find a payload loader to start it."));
+	// the sentence is the whole message: no headline (so no red "could not start"), shown calmly
+	CHECK(t.headline.empty());
+	CHECK(t.calm);
 	const std::vector<StartupButton> b = startup_buttons(d);
 	CHECK_EQ(b.size(), (size_t)2);
 	CHECK(b[0].action == StartupAction::GettingStarted && b[0].pad == StartupPad::Cross);   // the primary
@@ -171,6 +174,8 @@ TEST(startup_other_failures_keep_their_texts_and_their_one_button) {
 		d.state = DaemonState::Failed;
 		d.reason = reason;
 		CHECK_EQ(startup_text(d).detail, std::string(reason));
+		CHECK_EQ(startup_text(d).headline, std::string("Debrid Manager could not start"));   // today's headline, in the danger colour
+		CHECK(!startup_text(d).calm);
 		const std::vector<StartupButton> b = startup_buttons(d);
 		CHECK_EQ(b.size(), (size_t)1);
 		CHECK(b[0].action == StartupAction::TryAgain && b[0].pad == StartupPad::Cross);

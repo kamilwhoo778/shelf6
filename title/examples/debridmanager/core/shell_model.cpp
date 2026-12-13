@@ -202,9 +202,12 @@ StartupText startup_text(const DaemonStatus &status) {
 		t.done = true;
 		break;
 	case DaemonState::Failed:
-		t.headline = "Debrid Manager could not start";
 		t.detail = status.reason.empty() ? std::string("The service did not answer.") : status.reason;
 		t.failed = true;
+		if (status.no_loader)
+			t.calm = true;   // the sentence is the whole message
+		else
+			t.headline = "Debrid Manager could not start";
 		break;
 	}
 	return t;

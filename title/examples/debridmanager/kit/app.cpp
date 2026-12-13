@@ -778,17 +778,24 @@ void App::draw_startup(DrawList &list, float alpha, float under) const {
 	const float name_y = tween::lerp(748.0f, 640.0f, fail);
 	hui::ui::text(list, fonts.display, "Debrid Manager", 960.0f, name_y, 54.0f, k.text, Align::center);
 	const Color headline = text.failed ? k.danger : k.accent;
-	hui::ui::text(list, fonts.semibold, text.headline, 960.0f, name_y + 58.0f, 30.0f, headline, Align::center);
+	if (!text.headline.empty())   // none for the missing payload loader (StartupText::calm)
+		hui::ui::text(list, fonts.semibold, text.headline, 960.0f, name_y + 58.0f, 30.0f, headline, Align::center);
 	if (!text.failed) {
 		hui::ui::paragraph(list, fonts.regular, text.detail, 960.0f, name_y + 104.0f, 26.0f, 900.0f, 36.0f, k.muted, 2, Align::center);
 	} else {
 		// the reason in a card, and the one thing to do
 		list.push_opacity(fail);
-		const Rect card{960.0f - 480.0f, name_y + 92.0f, 960.0f, 132.0f};
+		// calm (no payload loader): no headline above, so the card sits right under the name; no warning icon, the message centred in the
+		// normal text colour
+		const Rect card{960.0f - 480.0f, name_y + (text.calm ? 40.0f : 92.0f), 960.0f, 132.0f};
 		hui::ui::Painter paint(list, fonts, graphite_amber());
 		paint.panel(card);
-		draw_warning_icon(list, card.x + 54.0f, card.cy(), 44.0f, k.danger);
-		hui::ui::paragraph(list, fonts.regular, text.detail, card.x + 100.0f, card.y + 52.0f, 28.0f, card.w - 140.0f, 38.0f, k.text, 2);
+		if (text.calm) {
+			hui::ui::paragraph(list, fonts.regular, text.detail, 960.0f, card.y + 52.0f, 28.0f, card.w - 96.0f, 38.0f, k.text, 2, Align::center);
+		} else {
+			draw_warning_icon(list, card.x + 54.0f, card.cy(), 44.0f, k.danger);
+			hui::ui::paragraph(list, fonts.regular, text.detail, card.x + 100.0f, card.y + 52.0f, 28.0f, card.w - 140.0f, 38.0f, k.text, 2);
+		}
 		// the buttons: Getting started (Cross) and Try again (Square) with no payload loader, Try again (Cross) otherwise
 		const std::vector<StartupButton> buttons = startup_buttons(snapshot_->daemon);
 		const float bw = 300.0f, gap = 24.0f;

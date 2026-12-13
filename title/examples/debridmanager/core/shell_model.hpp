@@ -96,6 +96,9 @@ struct StartupText {
 	std::string headline;   // large: what is happening
 	std::string detail;     // smaller: why, or what to do
 	bool failed = false;    // the error card and "Try again" show
+	// debrid-manager: loader help. No payload loader is not an alarm: the message alone, in the normal text colour, with no headline (and
+	// no warning icon); the screen carries on by itself. Every other failure keeps its headline and its colour.
+	bool calm = false;
 	bool done = false;      // connected: the shell may take over
 };
 StartupText startup_text(const DaemonStatus &status);

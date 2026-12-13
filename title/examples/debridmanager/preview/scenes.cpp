@@ -100,7 +100,7 @@ SceneSetup startup_error(const SceneEnv &) {
 	return with(s);
 }
 
-// debrid-manager: loader help. No payload loader answers: the short text, Getting started (Cross) and Try again (Square)
+// debrid-manager: loader help. No payload loader answers: the sentence alone in the normal text colour (no headline), Getting started (Cross) and Try again (Square)
 SceneSetup startup_no_loader(const SceneEnv &) {
 	Snapshot s;
 	s.seq = 1;
@@ -487,7 +487,7 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("startup-connecting", "The mark orbits while the service starts", "", startup_connecting) \
 	DM_SCENE("startup-converging", "The service answered: the strands merge into the emblem", "", startup_converging) \
 	DM_SCENE("startup-error", "The service did not start: plain-language reason and Try again", "", startup_error) \
-	DM_SCENE("startup-no-loader", "No payload loader answers: the short text, Getting started (Cross) and Try again (Square)", "", startup_no_loader) \
+	DM_SCENE("startup-no-loader", "No payload loader answers: the sentence alone in the normal text colour (no headline), Getting started (Cross) and Try again (Square)", "", startup_no_loader) \
 	DM_SCENE("startup-getting-started", "Getting started opened from the screen: what to run, the two steps and the Payload Manager alternative", "cross,wait20", startup_no_loader) \
 	DM_SCENE("startup-reduced", "Starting with Reduce motion on: the mark rests", "", startup_reduced) \
 	DM_SCENE("shell-empty", "Connected, nothing signed in: the shell on its first section", "", shell_empty) \
