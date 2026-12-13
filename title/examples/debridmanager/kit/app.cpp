@@ -502,8 +502,8 @@ void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb)
 		celebrate_ = 6.0f;
 	}
 	// debrid-manager: cleaning up. The service accepted a deletion of downloaded files: follow it
-	for (int id : navigation_.deletes)
-		installs_.expect_delete(id);
+	for (int64_t key : navigation_.deletes)
+		installs_.expect_delete(key);
 	navigation_.deletes.clear();
 	// debrid-manager: Task 10b. A finished download's Install button: the Install section opens on that download
 	if (navigation_.install) {

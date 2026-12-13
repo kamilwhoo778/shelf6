@@ -753,7 +753,7 @@ std::string preview_body(const std::string &scope, const std::string &token = "9
 }
 const char *kEmberScope = "\"kind\":\"item\",\"name\":\"Ember.Frontier.pkg\",\"bytes\":56264071577,\"files\":1,\"folders\":0,\"unpacked\":false,\"installed\":true,"
                           "\"paths\":[\"/data/debrid-manager/downloads/Ember.Frontier/Ember.Frontier.pkg\"],\"path_count\":1,\"job_count\":0,\"item_count\":1";
-const char *kAccepted = "{\"ok\":true,\"deleting\":true,\"id\":7,\"name\":\"Ember.Frontier.pkg\",\"bytes\":56264071577}";
+const char *kAccepted = "{\"ok\":true,\"deleting\":true,\"epoch\":42,\"id\":7,\"name\":\"Ember.Frontier.pkg\"}";
 
 // The service as the title meets it: the same route answers the question (preview=1, 200) and then the deletion (with the token, with
 // the status the service gives it: 202 when it took it, 409 when it refuses)
@@ -846,9 +846,9 @@ TEST(deleting_the_files_of_an_installed_item_asks_the_service_then_the_user_and_
 	CHECK_EQ(rig.count("installs/delete"), 3u);
 	CHECK_EQ(rig.form_of("installs/delete", 2), std::string("path=%2Fdata%2Fdebrid-manager%2Fdownloads%2FEmber.Frontier%2FEmber.Frontier.pkg&token=9f3a51c0d2b7e481"));
 	CHECK(rig.flow->take_accepted());              // the list is read again: the item says "Deleting..."
-	const std::vector<int> taken = rig.flow->take_deletes();
+	const std::vector<int64_t> taken = rig.flow->take_deletes();
 	CHECK_EQ(taken.size(), (size_t)1);
-	CHECK_EQ(taken[0], 7);                          // the id the result is followed by
+	CHECK_EQ(taken[0], delete_key(42, 7));          // the run of the service and the id: what the result is followed by
 	CHECK(rig.toasts.empty());                      // the answer is not a result: no "Freed" yet
 	// nothing but that route was used: it never uninstalls, never asks for anything else
 	for (const Request &r : rig.source->submitted)
@@ -1178,8 +1178,8 @@ Snapshot installs_answer(const std::string &deletes, uint32_t answers, int64_t a
 	s.installs_answers = answers;
 	return s;
 }
-std::string delete_entry(int id, const std::string &state, int64_t freed = 0, const std::string &error = "", const std::string &jobs = "[]") {
-	return "{\"id\":" + std::to_string(id) + ",\"state\":\"" + state + "\",\"kind\":\"item\",\"name\":\"x\",\"path\":\"/d/x.pkg\",\"jobs\":" + jobs + ",\"freed\":" + std::to_string(freed) +
+std::string delete_entry(int id, const std::string &state, int64_t freed = 0, const std::string &error = "", const std::string &jobs = "[]", int epoch = 0) {
+	return "{\"epoch\":" + std::to_string(epoch) + ",\"id\":" + std::to_string(id) + ",\"state\":\"" + state + "\",\"kind\":\"item\",\"name\":\"x\",\"path\":\"/d/x.pkg\",\"jobs\":" + jobs + ",\"freed\":" + std::to_string(freed) +
 	       ",\"removed_jobs\":0,\"error\":\"" + error + "\",\"code\":\"\"}";
 }
 } // namespace
@@ -1259,6 +1259,47 @@ TEST(a_deletion_is_followed_in_the_list_until_it_says_how_it_went) {
 	CHECK(fresh.observe(installs_answer("[" + cut + "]", 2, 2000)));
 	CHECK(fresh.take_delete_notes().empty());   // once
 	CHECK(!fresh.deletes_waiting());           // nothing to keep polling for
+}
+
+namespace {
+std::string interrupted_entry(int id, int epoch, const std::string &name) {
+	return "{\"epoch\":" + std::to_string(epoch) + ",\"id\":" + std::to_string(id) + ",\"state\":\"failed\",\"kind\":\"item\",\"name\":\"" + name +
+	       "\",\"path\":\"\",\"jobs\":[],\"freed\":0,\"removed_jobs\":0,\"error\":\"The deletion of " + name + " did not finish, so part of its files may be left.\",\"code\":\"interrupted\"}";
+}
+} // namespace
+
+TEST(the_ids_of_a_restarted_service_are_not_the_ids_of_the_one_before) {
+	// The ids of the deletions start at 1 with each run of the service, so a deletion is known by its run and its id together.
+	InstallsMonitor m;
+	// this title followed the deletion 1 of the run 5; the service restarted, and lists the one it lost, as the interrupted deletion 1 of
+	// the run 9: the same event, told once (by the service's own words), not a second time for what was followed
+	m.expect_delete(delete_key(5, 1));
+	CHECK(m.observe(installs_answer("[" + interrupted_entry(1, 9, "Ember.Frontier.pkg") + "]", 1, 1000)));
+	std::vector<InstallsMonitor::DeleteNote> notes = m.take_delete_notes();
+	CHECK_EQ(notes.size(), (size_t)1);
+	CHECK_EQ(notes[0].text, std::string("The deletion of Ember.Frontier.pkg did not finish, so part of its files may be left."));
+	CHECK(!m.deletes_waiting());
+	for (uint32_t i = 0; i < 8; i++)
+		CHECK(m.observe(installs_answer("[" + interrupted_entry(1, 9, "Ember.Frontier.pkg") + "]", 2 + i, 2000 + i * 1000)));
+	CHECK(m.take_delete_notes().empty());
+	// a deletion of this run that has the same id as that entry, followed now, is its own: it says how it went, once
+	m.expect_delete(delete_key(9, 2));
+	CHECK(m.observe(installs_answer("[" + interrupted_entry(1, 9, "Ember.Frontier.pkg") + "," + delete_entry(2, "done", 1048576, "", "[]", 9) + "]", 20, 20000)));
+	notes = m.take_delete_notes();
+	CHECK_EQ(notes.size(), (size_t)1);
+	CHECK_EQ(notes[0].text, std::string("Freed 1.0 MB"));
+	// the service stops in the middle of another one, in a later run: its entry has the id 1 again, and it is told too
+	CHECK(m.observe(installs_answer("[" + interrupted_entry(1, 11, "Lantern.Keeper.pkg") + "]", 21, 21000)));
+	notes = m.take_delete_notes();
+	CHECK_EQ(notes.size(), (size_t)1);
+	CHECK_EQ(notes[0].text, std::string("The deletion of Lantern.Keeper.pkg did not finish, so part of its files may be left."));
+	CHECK(m.observe(installs_answer("[" + interrupted_entry(1, 11, "Lantern.Keeper.pkg") + "]", 22, 22000)));
+	CHECK(m.take_delete_notes().empty());
+	// a deletion that the service accepted without saying which run it is (an older service) is followed by its id alone
+	InstallsMonitor old;
+	old.expect_delete(delete_key(0, 3));
+	CHECK(old.observe(installs_answer("[" + delete_entry(3, "done", 2097152) + "]", 1, 1000)));
+	CHECK_EQ(old.take_delete_notes().size(), (size_t)1);
 }
 
 TEST(clear_installed_takes_every_installed_item_off_the_list_and_deletes_nothing) {

@@ -140,6 +140,7 @@ Installs parse_installs(const json::Value &doc) {
 	}
 	for (const json::Value &e : doc["deletes"].items()) {
 		DeleteEntry d;
+		d.epoch = static_cast<int>(e.integer("epoch"));
 		d.id = static_cast<int>(e.integer("id"));
 		d.state = e.str("state");
 		d.kind = e.str("kind");
@@ -179,9 +180,9 @@ std::vector<const Item *> InstallsMonitor::items_of_job(int job_id) const {
 	return out;
 }
 
-void InstallsMonitor::expect_delete(int id) {
-	if (id > 0)
-		pending_[id] = 0;
+void InstallsMonitor::expect_delete(int64_t key) {
+	if ((key & 0xffffffffLL) > 0)
+		pending_[key] = 0;
 }
 
 bool InstallsMonitor::job_deleting(int job_id) const {
@@ -202,11 +203,27 @@ std::vector<InstallsMonitor::DeleteNote> InstallsMonitor::take_delete_notes() {
 // deletion that did not finish before the service stopped, which the service tells at its start (code "interrupted"), is said once
 // even though this title never followed it.
 void InstallsMonitor::follow_deletes() {
+	// A deletion that did not finish before the service stopped is told by the service itself, once (by its key). The deletions this
+	// title was following from before that stop are the same event: they are not told a second time.
+	bool interrupted_told = false;
+	for (const DeleteEntry &d : value_.deletes) {
+		if (d.state != "failed" || d.code != "interrupted" || !told_.insert(d.key()).second)
+			continue;
+		DeleteNote n;
+		n.ok = false;
+		n.text = d.error.empty() ? std::string("A deletion did not finish before the service stopped. Some of the downloaded files may be left.") : d.error;
+		notes_.push_back(n);
+		interrupted_told = true;
+	}
 	for (auto it = pending_.begin(); it != pending_.end();) {
 		const DeleteEntry *entry = nullptr;
 		for (const DeleteEntry &d : value_.deletes)
-			if (d.id == it->first)
+			if (d.key() == it->first)
 				entry = &d;
+		if (!entry && interrupted_told && (it->first >> 32) != current_epoch()) {
+			it = pending_.erase(it);   // of a run of the service that is gone, and it said so
+			continue;
+		}
 		if (!entry) {
 			if (++it->second >= 6) {
 				DeleteNote n;
@@ -235,14 +252,11 @@ void InstallsMonitor::follow_deletes() {
 			++it;
 		}
 	}
-	for (const DeleteEntry &d : value_.deletes) {
-		if (d.state != "failed" || d.code != "interrupted" || !told_.insert(d.id).second)
-			continue;
-		DeleteNote n;
-		n.ok = false;
-		n.text = d.error.empty() ? std::string("A deletion did not finish before the service stopped. Some of the downloaded files may be left.") : d.error;
-		notes_.push_back(n);
-	}
+}
+
+// The run of the service whose entries the list carries now (0 when it lists none)
+int64_t InstallsMonitor::current_epoch() const {
+	return value_.deletes.empty() ? 0 : value_.deletes.back().epoch;
 }
 
 bool InstallsMonitor::job_installable(int job_id) const {
@@ -846,7 +860,7 @@ void InstallFlow::answer(bool yes) {
 		router_.submit(api::installs_delete(delete_path_, delete_token_), [this, &toasts](const ActionResult &r) {
 			if (r.reply.ok) {
 				accepted_ = true;   // the item shows "Deleting...": the list is read again, and the result comes with it
-				deletes_.push_back(static_cast<int>(r.reply.json.integer("id")));
+				deletes_.push_back(delete_key(r.reply.json.integer("epoch"), r.reply.json.integer("id")));
 			} else {
 				toasts.push(delete_failure_text(r.reply), ToastKind::Error, 7.0f);
 			}
@@ -938,8 +952,8 @@ bool InstallFlow::ask_delete_files(const Item &item) {
 	return true;
 }
 
-std::vector<int> InstallFlow::take_deletes() {
-	std::vector<int> out;
+std::vector<int64_t> InstallFlow::take_deletes() {
+	std::vector<int64_t> out;
 	out.swap(deletes_);
 	return out;
 }

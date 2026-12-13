@@ -74,11 +74,12 @@ struct Navigation {
 		install = true;
 		install_job = job_id;
 	}
-	// The service accepted a deletion of downloaded files (its id): the shell follows it until the list says how it went, and toasts that
-	std::vector<int> deletes;
-	void delete_accepted(int id) {
-		if (id > 0)
-			deletes.push_back(id);
+	// The service accepted a deletion of downloaded files (its key, delete_key): the shell follows it until the list says how it went,
+	// and toasts that
+	std::vector<int64_t> deletes;
+	void delete_accepted(int64_t key) {
+		if ((key & 0xffffffffLL) > 0)
+			deletes.push_back(key);
 	}
 };
 

@@ -546,7 +546,7 @@ void DownloadsSection::send_delete(const dl::Item &item) {
 	Navigation &navigation = context_.navigation;
 	context_.results.submit(dl::request_for(item, dl::ActionKind::DeleteFiles, delete_token_), [&toasts, &source, &navigation](const ActionResult &r) {
 		if (r.reply.ok) {
-			navigation.delete_accepted(static_cast<int>(r.reply.json.integer("id")));
+			navigation.delete_accepted(inst::delete_key(r.reply.json.integer("epoch"), r.reply.json.integer("id")));
 			source.refresh();   // the list is read again at once
 		} else {
 			toasts.push(inst::delete_failure_text(r.reply), ToastKind::Error, 7.0f);

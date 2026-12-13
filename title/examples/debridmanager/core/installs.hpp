@@ -107,6 +107,7 @@ struct Current {
 // A deletion of downloaded files the user asked for, as the service lists it (GET installs, "deletes"): it runs in the background, and
 // its result stays in the list for a while
 struct DeleteEntry {
+	int epoch = 0;             // which run of the service gave it its id: the ids start at 1 with each run
 	int id = 0;
 	std::string state;         // "deleting", "done" or "failed"
 	std::string kind;          // "item" (an Install item's files) or "job" (a whole download)
@@ -115,7 +116,16 @@ struct DeleteEntry {
 	int64_t freed = 0;
 	int removed_jobs = 0;
 	std::string error, code;   // why it failed, in the service's words
+	int64_t key() const;       // epoch and id together: never the same for two deletions, whether or not the service restarted
 };
+
+// The id of a deletion together with the run of the service that gave it
+inline int64_t delete_key(int64_t epoch, int64_t id) {
+	return (epoch << 32) | (id & 0xffffffffLL);
+}
+inline int64_t DeleteEntry::key() const {
+	return delete_key(epoch, id);
+}
 
 struct Installs {
 	bool known = false;        // an answer has been read
@@ -202,7 +212,7 @@ public:
 
 	// ---- deleting downloaded files: the service does it in the background and lists the result ----
 	// The service accepted a deletion (its id): the title follows it until the list says how it went
-	void expect_delete(int id);
+	void expect_delete(int64_t key);
 	// A deletion is being followed: the title keeps asking for the list
 	bool deletes_waiting() const { return !pending_.empty(); }
 	// The files of that download are being deleted now (the service's list)
@@ -216,12 +226,13 @@ public:
 
 private:
 	void follow_deletes();
+	int64_t current_epoch() const;
 	Installs value_;
 	int64_t at_ms_ = 0;
 	uint32_t answers_ = 0;
 	uint64_t revision_ = 0;
-	std::map<int, int> pending_;       // deletion id -> how many answers did not list it (a restarted service forgets them)
-	std::set<int> told_;               // the interrupted deletions the user was told about
+	std::map<int64_t, int> pending_;   // deletion key -> how many answers did not list it (a restarted service forgets them)
+	std::set<int64_t> told_;           // the interrupted deletions the user was told about (by key: ids start again with each run of the service)
 	std::vector<DeleteNote> notes_;
 };
 
@@ -380,8 +391,8 @@ public:
 	// freed); a refusal, and a scope that changed meanwhile, is a toast in the service's own words. An item that is busy or whose files
 	// are gone is not asked about: the reason is a toast instead.
 	bool ask_delete_files(const Item &item);   // false: it could not be asked (the reason is a toast)
-	// The ids of the deletions the service accepted since the last call (the title follows them: InstallsMonitor::expect_delete)
-	std::vector<int> take_deletes();
+	// The keys (delete_key) of the deletions the service accepted since the last call (the title follows them: InstallsMonitor::expect_delete)
+	std::vector<int64_t> take_deletes();
 	// "Clear installed from list": every installed item leaves the list, nothing is deleted. Asks first; `paths` are the items.
 	bool ask_clear_installed(const std::vector<std::string> &paths);   // false: nothing to clear (a toast says so)
 	void rescan();
@@ -414,7 +425,7 @@ private:
 	std::string delete_token_, delete_path_;   // what the open question is about: the token and the item (never another action's path_)
 	QuestionGate gate_;
 	QuestionFocus focus_;
-	std::vector<int> deletes_;
+	std::vector<int64_t> deletes_;
 	bool confirmed_ = false;
 	enum class Ask { None, Confirm, BaseFirst, CancelAll, Dismiss, DeleteFiles, ClearInstalled };
 	Ask pending_ = Ask::None;

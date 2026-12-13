@@ -535,8 +535,8 @@ void InstallSection::update(const SectionFrame &f) {
 	}
 
 	// what the flow decided: an install went in (the panels close and the list follows), or a question is up
-	for (int id : flow_.take_deletes())
-		context_.navigation.delete_accepted(id);   // the shell follows the deletion and toasts how it went
+	for (int64_t key : flow_.take_deletes())
+		context_.navigation.delete_accepted(key);   // the shell follows the deletion and toasts how it went
 	flow_.tick(f.dt);
 	if (flow_.take_accepted()) {
 		pick_open_ = false;
