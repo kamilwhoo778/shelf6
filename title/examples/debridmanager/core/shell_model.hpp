@@ -87,6 +87,41 @@ struct StartupText {
 };
 StartupText startup_text(const DaemonStatus &status);
 
+// debrid-manager: loader help. The buttons of the failed startup screen, in order; the first is the primary one. With no payload loader
+// (status.no_loader) the screen stays short: "Getting started" (Cross) opens the page that explains what to start, and "Try again" moves to
+// Square. Any other failure keeps its one button, Try again on Cross.
+enum class StartupAction { None, TryAgain, GettingStarted };
+enum class StartupPad { Cross, Square };
+struct StartupButton {
+	StartupAction action = StartupAction::None;
+	StartupPad pad = StartupPad::Cross;
+	const char *label = "";
+};
+std::vector<StartupButton> startup_buttons(const DaemonStatus &status);
+
+// The Getting started page: what to run so that a payload loader answers on port 9021. Plain lines for kit/text_viewer.cpp's guide
+// markup ("1. " a numbered step, "> " the alternative, set apart). The words are the user's.
+const char *getting_started_title();
+std::vector<std::string> getting_started_lines();
+
+// What the pad does on the startup screen (GPU-free so it is host-tested; kit/app.cpp acts on the event). The page closes with Circle, and
+// by itself once the screen is no longer the "no payload loader" one: the service answered, or a loader took the file and it carries on.
+class StartupScreen {
+public:
+	enum class Event {
+		None,
+		Retry,        // Try again was chosen
+		OpenGuide,    // Getting started was chosen
+		CloseGuide,   // Circle closed the page
+		GuideEnded,   // the page closes by itself: the screen moved on
+	};
+	Event update(const DaemonStatus &status, bool cross, bool square, bool circle);
+	bool guide_open() const { return guide_open_; }
+
+private:
+	bool guide_open_ = false;
+};
+
 // ---------- downloads ----------
 
 struct Progress {

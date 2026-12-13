@@ -66,6 +66,6 @@ ZIP and RAR unpacking is on by default, including supported passwords, multipart
 
 **Settings → Service and updates** shows the service's version and whether a newer release is available. **Update now** prepares a new version of the app, then asks you to close the app to finish; the service installs it while the app is closed and starts the app again. The same page can install a newer service. **Settings → About** has the version, **What's new** and the licences. What's new also opens by itself the first time you start a new version.
 
-After a console restart, start your payload loader and open the app: it starts the service again. Unfinished downloads resume from partial files. If the app reports that the service is not running, it tells you what to do.
+After a console restart, start your payload loader and open the app: it starts the service again. Unfinished downloads resume from partial files. If the app reports that the service is not running, it tells you what to do; with no payload loader it offers **Getting started** and carries on by itself once a loader answers ([details](GETTING-STARTED.md#no-payload-loader)).
 
 For service details, limitations and troubleshooting data, see the [technical reference](TECHNICAL.md).

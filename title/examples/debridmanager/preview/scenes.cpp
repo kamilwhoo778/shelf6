@@ -91,11 +91,22 @@ SceneSetup startup_converging(const SceneEnv &) {
 	return setup;
 }
 
+// A failure with its own words and one button: the loader took the connection and not the file
 SceneSetup startup_error(const SceneEnv &) {
 	Snapshot s;
 	s.seq = 1;
 	s.daemon.state = DaemonState::Failed;
-	s.daemon.reason = "No payload loader is running (port 9021). Start one, then choose Try again.";
+	s.daemon.reason = "The payload loader did not accept the Debrid Manager service. Start it again, then choose Try again.";
+	return with(s);
+}
+
+// debrid-manager: loader help. No payload loader answers: the short text, Getting started (Cross) and Try again (Square)
+SceneSetup startup_no_loader(const SceneEnv &) {
+	Snapshot s;
+	s.seq = 1;
+	s.daemon.state = DaemonState::Failed;
+	s.daemon.reason = kNoLoaderText;
+	s.daemon.no_loader = true;
 	return with(s);
 }
 
@@ -127,7 +138,8 @@ SceneSetup shell_downloads_active(const SceneEnv &) {
 
 SceneSetup shell_update_failed(const SceneEnv &) {
 	Snapshot s = connected();
-	s.daemon.warning = "The Debrid Manager service could not be updated; the older version keeps running.";
+	s.daemon.warning = "The running service is older than this app. Start a payload loader, or update Debrid Manager in Payload Manager, then "
+	                   "reopen Debrid Manager.";
 	return with(s);
 }
 
@@ -475,10 +487,12 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("startup-connecting", "The mark orbits while the service starts", "", startup_connecting) \
 	DM_SCENE("startup-converging", "The service answered: the strands merge into the emblem", "", startup_converging) \
 	DM_SCENE("startup-error", "The service did not start: plain-language reason and Try again", "", startup_error) \
+	DM_SCENE("startup-no-loader", "No payload loader answers: the short text, Getting started (Cross) and Try again (Square)", "", startup_no_loader) \
+	DM_SCENE("startup-getting-started", "Getting started opened from the screen: what to run, the two steps and the Payload Manager alternative", "cross,wait20", startup_no_loader) \
 	DM_SCENE("startup-reduced", "Starting with Reduce motion on: the mark rests", "", startup_reduced) \
 	DM_SCENE("shell-empty", "Connected, nothing signed in: the shell on its first section", "", shell_empty) \
 	DM_SCENE("shell-downloads-active", "Connected, two active transfers: ring, badge and status summary", "", shell_downloads_active) \
-	DM_SCENE("shell-update-failed", "A replacement failed and the older service stays: warning in the strip and a toast", "", shell_update_failed) \
+	DM_SCENE("shell-update-failed", "No payload loader to replace an older service: the service stays, the warning in the strip and a toast in full", "", shell_update_failed) \
 	DM_SCENE("library-torbox", "TorBox library: two columns of cards, the card with a very long name focused", "cross,down,down,right", library_torbox) \
 	DM_SCENE("atmosphere-focus-left", "The atmosphere with the focus on a card in the left column: the amber light gathers there", "cross,down", library_torbox) \
 	DM_SCENE("atmosphere-focus-right", "The same screen with the focus moved to the right column: the light has followed", "cross,down,right", library_torbox) \

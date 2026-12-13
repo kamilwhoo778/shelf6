@@ -18,6 +18,10 @@ inline constexpr int kLoaderPort = 9021;
 inline constexpr int kStartTimeoutMs = 15000;
 inline constexpr int64_t kMaxElfBytes = 64ll << 20;
 inline constexpr const char *kBundledElf = "/app0/assets/debrid-manager.elf";
+// What the startup screen says when the bundled service cannot be started because no payload loader answers (user-approved words)
+inline constexpr const char *kNoLoaderText = "Debrid Manager needs a background service, and can't find a payload loader to start it.";
+// How often the startup screen looks again for a payload loader (and for a service that started by itself) while none answers
+inline constexpr int kLoaderWatchMs = 2000;
 
 // ---------- versions ----------
 
@@ -122,6 +126,8 @@ struct SupervisorConfig {
 	// After the service was asked to restart as a newer version (hold_start), the bundled ELF is not sent for this long:
 	// the service is briefly absent while the new copy takes over, and sending the older bundled one then would win
 	int hold_start_ms = 30000;
+	// Failed because no payload loader answers: look again this often, for the loader and for a service that appeared by itself
+	int loader_watch_ms = kLoaderWatchMs;
 };
 
 // What the screens need to know, as a plain copy
@@ -133,10 +139,14 @@ struct DaemonStatus {
 	Health health;        // the latest answer from the service
 	bool replaced = false;  // the bundled ELF went to the loader to replace an older service
 	bool started = false;   // the bundled ELF went to the loader because no service ran
+	// Failed because no payload loader answers on port 9021 (and no service runs): the startup screen says so shortly, offers Getting started
+	// and Try again, and the supervisor keeps looking by itself (a loader that answers gets the bundled ELF, a service that appears is used)
+	bool no_loader = false;
 };
 
 // Call tick() repeatedly (about every 250 ms while the state is not Connected, every 2 s when it is).
-// It starts or replaces the service at most once per launch.
+// It starts or replaces the service at most once per launch. While Failed for want of a payload loader (status().no_loader) it looks
+// again by itself every loader_watch_ms: a service that has appeared is used, a loader that answers gets the bundled ELF (as retry() would).
 class Supervisor {
 public:
 	Supervisor(Net &net, Clock &clock, SupervisorConfig config = SupervisorConfig());
@@ -173,6 +183,8 @@ private:
 	bool holding() const;
 	void begin_wait(bool lost);
 	void do_send(bool replacing);
+	void apply_send(const SendResult &r, bool replacing);
+	void watch_for_loader();
 	std::string send_reason(const SendResult &r, bool replacing) const;
 	bool new_enough(const Health &h) const;
 
@@ -187,6 +199,7 @@ private:
 	std::string highest_seen_;   // the newest service version that answered this launch
 	int64_t hold_until_ms_ = 0;
 	int64_t deadline_ms_ = 0;
+	int64_t next_watch_ms_ = 0;
 	int misses_ = 0;
 	std::set<std::string> outcomes_logged_;
 };

@@ -396,11 +396,44 @@ TEST(worker_failure_reason_reaches_the_snapshot_and_retry_looks_again) {
 	rig.worker->step();
 	auto s = rig.worker->snapshot();
 	CHECK_EQ(std::string(state_name(s->daemon.state)), std::string("failed"));
-	CHECK(s->daemon.reason.find("No payload loader is running") != std::string::npos);
+	CHECK(s->daemon.reason.find("can't find a payload loader") != std::string::npos);
+	CHECK(s->daemon.no_loader);
 	rig.net.service(8089, kAppVersion);
 	rig.worker->retry();
 	rig.worker->step();
 	CHECK(rig.worker->snapshot()->connected());
+}
+
+// debrid-manager: loader help. With no loader the worker's ticks go on, and the screen carries on by itself when a loader answers
+TEST(worker_carries_on_by_itself_when_a_loader_appears_and_when_the_service_does) {
+	{
+		Rig rig(false);
+		rig.net.send_result = {SendStatus::NoLoader, ""};
+		rig.worker->step();
+		rig.worker->step();
+		CHECK(rig.worker->snapshot()->daemon.no_loader);
+		const uint64_t seq = rig.worker->snapshot()->seq;
+		rig.advance(250, 7);                                      // not yet 2 s: nothing changes, nothing is published
+		CHECK_EQ(rig.worker->snapshot()->seq, seq);
+		rig.net.send_result = {SendStatus::Sent, ""};
+		rig.advance(250, 1);                                      // 2 s: the loader is offered the file
+		auto s = rig.worker->snapshot();
+		CHECK_EQ(std::string(state_name(s->daemon.state)), std::string("waiting"));
+		CHECK(!s->daemon.no_loader);
+		rig.net.service(8089, kAppVersion);
+		rig.advance(250, 1);
+		CHECK(rig.worker->snapshot()->connected());
+	}
+	{
+		Rig rig(false);
+		rig.net.send_result = {SendStatus::NoLoader, ""};
+		rig.worker->step();
+		rig.worker->step();
+		rig.net.service(8089, kAppVersion);                       // Payload Manager started it
+		rig.advance(250, 8);
+		CHECK(rig.worker->snapshot()->connected());
+		CHECK_EQ(rig.net.sent.size(), (size_t)1);                 // nothing was sent after the first, failed, try
+	}
 }
 
 TEST(worker_service_lost_keeps_old_numbers_and_marks_not_connected) {

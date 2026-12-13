@@ -232,6 +232,7 @@ void Supervisor::fail(const std::string &reason) {
 	status_.state = DaemonState::Failed;
 	status_.reason = reason;
 	status_.port = 0;
+	status_.no_loader = false;   // only apply_send says so
 }
 
 bool Supervisor::new_enough(const Health &h) const { return compare_versions(h.version, config_.bundled_version) >= 0; }
@@ -262,6 +263,7 @@ void Supervisor::connect(const Scan &s) {
 	status_.port = s.port;
 	status_.health = s.best.health;
 	status_.reason.clear();
+	status_.no_loader = false;
 	misses_ = 0;
 	waiting_for_replacement_ = false;
 	lost_ = false;
@@ -284,14 +286,18 @@ std::string Supervisor::send_reason(const SendResult &r, bool replacing) const {
 	case SendStatus::NotElf:
 	case SendStatus::TooLarge: return "The Debrid Manager service in this app is damaged";
 	case SendStatus::NoLoader:
-		return "No payload loader is running (port " + std::to_string(kLoaderPort) + "). Start one" + then;
+		if (replacing)
+			return "The running service is older than this app. Start a payload loader, or update Debrid Manager in Payload Manager, then "
+			       "reopen Debrid Manager.";
+		return kNoLoaderText;
 	default:
 		return "The payload loader did not accept the Debrid Manager service. Start it again" + then;
 	}
 }
 
-void Supervisor::do_send(bool replacing) {
-	SendResult r = net_.send_elf(config_.elf_path);
+void Supervisor::do_send(bool replacing) { apply_send(net_.send_elf(config_.elf_path), replacing); }
+
+void Supervisor::apply_send(const SendResult &r, bool replacing) {
 	switch (r.status) {
 	case SendStatus::Sent: note_outcome(replacing ? "sent the bundled file to the payload loader to replace the older one" : "sent the bundled file to the payload loader"); break;
 	case SendStatus::NoLoader: note_outcome("the payload loader is not reachable: " + r.detail); break;
@@ -306,15 +312,23 @@ void Supervisor::do_send(bool replacing) {
 				return;
 			}
 			status_.state = DaemonState::Connected;
-			status_.warning = "The Debrid Manager service could not be updated. " + send_reason(r, true);
+			// With no loader the text says it all (the service is older than this app); the others say it could not be updated first
+			status_.warning = r.status == SendStatus::NoLoader ? send_reason(r, true) : "The Debrid Manager service could not be updated. " + send_reason(r, true);
 			return;
 		}
 		fail(send_reason(r, false));
+		if (r.status == SendStatus::NoLoader) {
+			status_.no_loader = true;
+			next_watch_ms_ = clock_.now_ms() + config_.loader_watch_ms;
+			note_outcome("no payload loader answers: looking again every " + std::to_string(config_.loader_watch_ms / 1000) + " seconds");
+		}
 		return;
 	}
 	elf_sent_ = true;
 	sends_++;
 	status_.warning.clear();
+	status_.reason.clear();
+	status_.no_loader = false;
 	if (replacing) {
 		status_.replaced = true;
 		waiting_for_replacement_ = true;
@@ -324,11 +338,31 @@ void Supervisor::do_send(bool replacing) {
 	begin_wait(false);
 }
 
+// Failed for want of a loader: every loader_watch_ms, is there a service now (Payload Manager started it)? If not, offer the bundled
+// ELF to the loader again: nothing happens on the loader's side while none listens, and once one does it is what Try again sends.
+// Ticks in between do nothing, so neither the network nor the log is busier than once per interval (note_outcome says each line once).
+void Supervisor::watch_for_loader() {
+	if (clock_.now_ms() < next_watch_ms_)
+		return;
+	next_watch_ms_ = clock_.now_ms() + config_.loader_watch_ms;
+	Scan s = scan();
+	if (s.found) {
+		// A service came up by itself: take the road Try again would, which uses it (or replaces it, if older)
+		status_.state = DaemonState::Probing;
+		status_.reason.clear();
+		status_.no_loader = false;
+		tick();
+		return;
+	}
+	apply_send(net_.send_elf(config_.elf_path), false);
+}
+
 void Supervisor::retry() {
 	if (status_.state != DaemonState::Failed)
 		return;
 	status_.state = DaemonState::Probing;
 	status_.reason.clear();
+	status_.no_loader = false;
 }
 
 void Supervisor::tick() {
@@ -405,6 +439,8 @@ void Supervisor::tick() {
 		return;
 	}
 	case DaemonState::Failed:
+		if (status_.no_loader)
+			watch_for_loader();
 		return;
 	}
 }

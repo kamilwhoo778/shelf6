@@ -25,7 +25,7 @@ Debrid Manager is a full-screen app on the PS5 home screen. Sign in to your debr
 ## What you need
 
 - A jailbroken PS5 that runs homebrew, set up the usual way (kstuff or HEN).
-- An ELF loader listening on port 9021, such as elfldr or etaHEN. The app uses it to start its background service, so it must be running before you open the app.
+- An ELF loader listening on port 9021, such as elfldr or etaHEN. The app uses it to start its background service, so it should be running before you open the app. If none answers, the app says so, offers a **Getting started** page and carries on by itself once one does. Payload Manager can load the service at start instead ([how](docs/GETTING-STARTED.md#no-payload-loader)).
 - [ShadowMountPlus](https://github.com/drakmor/shadowMountPlus). It puts the app on the home screen, and it is what installs game folders and disk images and does auto-install. Packages can still be installed through the console's installer without it.
 - An account with TorBox, Real-Debrid or Premiumize. The subscription is separate from this app.
 

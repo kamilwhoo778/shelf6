@@ -298,6 +298,7 @@ void App::update_effects(float dt) {
 	rail_depth_.update(dt, !started_ || reduced_);
 	tab_pulse_ = std::max(0.0f, tab_pulse_ - dt * 5.0f);
 	try_pulse_.update(dt, 6.0f);
+	guide_pulse_.update(dt, 6.0f);
 }
 
 void App::open_menu(hui::ui::Feedback &fb) {
@@ -354,10 +355,27 @@ void App::update_menu(const InputFrame &input, hui::ui::Feedback &fb) {
 }
 
 void App::update_startup(const InputFrame &input, float, hui::ui::Feedback &fb) {
-	if (snapshot_->daemon.state == DaemonState::Failed && input.is_pressed(hui::Action::confirm)) {
+	// Try again is Cross, or Square when Getting started (no payload loader) is the primary button; Circle closes the page
+	switch (startup_screen_.update(snapshot_->daemon, input.is_pressed(hui::Action::confirm), input.is_pressed(hui::Action::west),
+	                               input.is_pressed(hui::Action::back))) {
+	case StartupScreen::Event::Retry:
 		source_->retry();
 		try_pulse_.trigger();
 		fb.play(Cue::select);
+		break;
+	case StartupScreen::Event::OpenGuide:
+		guide_.open(getting_started_title(), getting_started_lines(), 28.0f, true);
+		guide_pulse_.trigger();
+		fb.play(Cue::modal_open);
+		break;
+	case StartupScreen::Event::CloseGuide:
+		guide_.close();
+		fb.play(Cue::back);
+		break;
+	case StartupScreen::Event::GuideEnded:
+		guide_.close();   // the screen carried on by itself (the service answered): the page goes without a sound of its own
+		break;
+	case StartupScreen::Event::None: break;
 	}
 }
 
@@ -634,6 +652,14 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 			feedback.play(cue.cue, cue.pitch, cue.pan, cue.gain);
 		}
 
+	// debrid-manager: loader help. The Getting started page eases in and out, and scrolls while it has the pad
+	{
+		const bool has_pad = guide_.is_open() && startup_showing() && !menu_.open;
+		InputFrame pad = has_pad ? input : InputFrame{};
+		pad.connected = input.connected;
+		guide_.update(SectionFrame{pad, has_pad, dt, *snapshot_, feedback});
+	}
+
 	update_effects(dt);
 	swap_.update(dt);
 	started_ = true;
@@ -683,14 +709,20 @@ void App::draw(hui::app::Frame &frame) const {
 
 	const float startup_alpha = smooth01(startup_amount_);
 	if (startup_amount_ > 0.003f)
-		draw_startup(list, startup_alpha);
+		draw_startup(list, startup_alpha, smooth01(guide_.shown()));
 	if (startup_amount_ < 0.997f)
 		draw_shell(frame, 1.0f - startup_alpha);
 
 	// Floating panels: toasts and the menu sit on frosted glass
 	const bool toasts = !toasts_.empty();
 	const bool dialog = !startup_showing() && sections_[static_cast<size_t>(current_)]->dialog_open();
-	frame.glass = toasts || menu_.amount > 0.01f || dialog;
+	// debrid-manager: loader help. The Getting started page is a panel of glass over the startup screen
+	if (guide_.visible()) {
+		EdgeFade fade;
+		SectionDraw d{list, frame.overlay, discard_behind_, fade, frame.glass_texture, content_rect(), *snapshot_, true, time_, light_};
+		guide_.draw(d);
+	}
+	frame.glass = toasts || menu_.amount > 0.01f || dialog || guide_.visible();
 	if (frame.glass) {
 		draw_menu(frame.overlay, frame.glass_texture);
 		draw_toasts(frame.overlay, frame.glass_texture);
@@ -725,12 +757,13 @@ void App::draw_frame_readout(DrawList &list) const {
 	              missed ? k.warn : k.success, Align::left);
 }
 
-void App::draw_startup(DrawList &list, float alpha) const {
+// `under`: how far the Getting started page's glass has taken the screen back (0..1); the hint bar stays as it is
+void App::draw_startup(DrawList &list, float alpha, float under) const {
 	const Tokens &k = tokens();
 	const hui::ui::Fonts &fonts = context_.fonts;
 	const float fail = smooth01(failed_amount_);
 	const StartupText text = startup_text(snapshot_->daemon);
-	list.push_opacity(alpha);
+	list.push_opacity(alpha * (1.0f - util::kUnderFade * under));
 
 	// the mark: a 3D image when the program made one, the flat emblem when it did not
 	const float size = tween::lerp(700.0f, 560.0f, fail);
@@ -758,12 +791,22 @@ void App::draw_startup(DrawList &list, float alpha) const {
 		paint.panel(card);
 		draw_warning_icon(list, card.x + 54.0f, card.cy(), 44.0f, k.danger);
 		hui::ui::paragraph(list, fonts.regular, text.detail, card.x + 100.0f, card.y + 52.0f, 28.0f, card.w - 140.0f, 38.0f, k.text, 2);
-		const Rect button{960.0f - 150.0f, card.y + card.h + 24.0f, 300.0f, 64.0f};
-		hui::ui::Look look;
-		look.focus = 1.0f;
-		look.press = try_pulse_.value;
-		paint.button(button, "Try again", hui::ui::ButtonKind::primary, look);
-		paint.focus_ring(button, graphite_amber().radius, 1.0f);
+		// the buttons: Getting started (Cross) and Try again (Square) with no payload loader, Try again (Cross) otherwise
+		const std::vector<StartupButton> buttons = startup_buttons(snapshot_->daemon);
+		const float bw = 300.0f, gap = 24.0f;
+		const float total = static_cast<float>(buttons.size()) * bw + static_cast<float>(buttons.size() > 0 ? buttons.size() - 1 : 0) * gap;
+		float bx = 960.0f - total / 2.0f;
+		for (size_t i = 0; i < buttons.size(); i++) {
+			const Rect button{bx, card.y + card.h + 24.0f, bw, 64.0f};
+			const bool primary = i == 0;
+			hui::ui::Look look;
+			look.focus = primary ? 1.0f : 0.0f;
+			look.press = buttons[i].action == StartupAction::TryAgain ? try_pulse_.value : guide_pulse_.value;
+			paint.button(button, buttons[i].label, primary ? hui::ui::ButtonKind::primary : hui::ui::ButtonKind::secondary, look);
+			if (primary)
+				paint.focus_ring(button, graphite_amber().radius, 1.0f);
+			bx += bw + gap;
+		}
 		list.pop_opacity();
 	}
 	list.pop_opacity();
@@ -1008,8 +1051,14 @@ void App::draw_hints(DrawList &list, float alpha) const {
 
 	std::vector<Hint> hints;
 	if (startup_showing()) {
-		if (snapshot_->daemon.state == DaemonState::Failed)
-			hints.push_back({Button::cross, "Try again"});
+		if (guide_.is_open()) {
+			for (const Hint &h : guide_.hints())
+				hints.push_back(h);
+			hints.push_back({Button::circle, "Back"});
+		} else {
+			for (const StartupButton &b : startup_buttons(snapshot_->daemon))
+				hints.push_back({b.pad == StartupPad::Cross ? Button::cross : Button::square, b.label});
+		}
 		hints.push_back({Button::options, "Menu"});
 	} else if (menu_.open) {
 		hints.push_back({Button::dpad, "Choose"});
@@ -1057,7 +1106,7 @@ void App::draw_toasts(DrawList &list, std::uint32_t glass) const {
 		const float presence = ToastQueue::presence(toast);
 		const float w = 600.0f;
 		const std::vector<std::string> lines = fonts.semibold.font->wrap(toast.text, 26.0f, w - 92.0f);
-		const int n = static_cast<int>(std::min<size_t>(lines.size(), 3));
+		const int n = static_cast<int>(std::min<size_t>(lines.size(), 5));
 		const float h = 36.0f + 34.0f * static_cast<float>(std::max(n, 1));
 		const float x = kRight - w + (1.0f - smooth01(presence)) * (w + 60.0f);
 		const Rect r{x, y, w, h};
@@ -1066,7 +1115,7 @@ void App::draw_toasts(DrawList &list, std::uint32_t glass) const {
 		paint.panel(r);
 		const Color c = toast_color(toast.kind);
 		list.rounded_rect({r.x + 18.0f, r.y + 20.0f, 6.0f, r.h - 40.0f}, 3.0f, c);
-		hui::ui::paragraph(list, fonts.semibold, toast.text, r.x + 44.0f, r.y + 20.0f + 26.0f, 26.0f, w - 92.0f, 34.0f, k.text, 3);
+		hui::ui::paragraph(list, fonts.semibold, toast.text, r.x + 44.0f, r.y + 20.0f + 26.0f, 26.0f, w - 92.0f, 34.0f, k.text, 5);
 		list.pop_opacity();
 		y += h + 14.0f;
 	}

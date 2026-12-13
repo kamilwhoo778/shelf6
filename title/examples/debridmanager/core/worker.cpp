@@ -435,7 +435,7 @@ int Worker::step() {
 		note_boot(after);
 		beat_port_.store(after.state == DaemonState::Connected ? after.port : 0);
 		if (before.state != after.state || before.port != after.port || before.reason != after.reason ||
-		    before.warning != after.warning || before.health.version != after.health.version ||
+		    before.warning != after.warning || before.no_loader != after.no_loader || before.health.version != after.health.version ||
 		    before.health.title_seen_ms_ago != after.health.title_seen_ms_ago || before.health.uptime_s != after.health.uptime_s ||
 		    before.health.pid != after.health.pid)
 			dirty_ = true;

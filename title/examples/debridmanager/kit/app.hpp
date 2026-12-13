@@ -25,6 +25,7 @@
 #include "atmosphere.hpp"
 #include "mark3d.hpp"
 #include "section.hpp"
+#include "text_viewer.hpp"
 #include "ui/motion.hpp"
 
 #include <vulkan/vulkan.h>
@@ -133,7 +134,7 @@ private:
 
 	// drawing
 	void draw_backdrop(hui::app::Frame &frame) const;
-	void draw_startup(hui::gfx::DrawList &list, float alpha) const;
+	void draw_startup(hui::gfx::DrawList &list, float alpha, float under) const;
 	void draw_shell(hui::app::Frame &frame, float alpha) const;
 	void draw_rail(hui::gfx::DrawList &list, float alpha) const;
 	void draw_strip(hui::gfx::DrawList &list, float alpha) const;
@@ -168,6 +169,9 @@ private:
 	SectionContext section_context_;
 	std::vector<std::unique_ptr<Section>> sections_;
 	ToastQueue toasts_;
+	// debrid-manager: loader help. The Getting started page of the startup screen (no payload loader), and the pad logic that opens it
+	StartupScreen startup_screen_;
+	TextViewer guide_{section_context_};
 
 	int current_ = 0;
 	SectionSwap swap_;                    // debrid-manager: Polish P2. The content of two sections changing places
@@ -201,6 +205,7 @@ private:
 	FocusLight light_;             // where the amber light is, on the spring of a card's lift (core/light.hpp)
 	float tab_pulse_ = 0.0f;
 	hui::ui::Pulse try_pulse_;
+	hui::ui::Pulse guide_pulse_;   // the Getting started button, pressed
 	float celebrate_ = 0.0f;       // seconds the light bar stays amber after an account was signed in (Task 8)
 	bool title_update_asked_ = false;  // the quiet check of the title's own update was made
 	bool whats_new_pending_ = false;   // debrid-manager: Task 9. This run is the first of a newer title version: What's new opens once

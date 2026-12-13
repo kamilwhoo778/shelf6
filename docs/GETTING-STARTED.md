@@ -29,15 +29,26 @@ You also need a network connection and at least one TorBox, Real-Debrid or Premi
    Many clients have a command line or a "raw command" box for this; in a plain `ftp` client the command is `quote SITE CHMOD 755 <path>`.
 5. Let ShadowMountPlus pick it up, for example by starting it again or asking it to scan. **Debrid Manager** appears on the home screen.
 
-The service, `debrid-manager.elf`, is inside the app. You do not send it to the console yourself. If you used an older Debrid Manager payload and Payload Manager still loads it automatically, turn that autoload off: the app starts its own service.
+The service, `debrid-manager.elf`, is inside the app. You do not send it to the console yourself. If you used an older Debrid Manager payload and Payload Manager still loads it automatically, update that entry from the current catalog (see [No payload loader](#no-payload-loader)) or turn its autoload off: the app starts its own service.
 
 ## Open it the first time
 
 1. Make sure the payload loader is running, then open **Debrid Manager** from the home screen. The mark on the start screen turns while the app looks for its service. When none is running, the app sends the one it carries to the payload loader and waits for it to answer.
-2. If something is missing, the start screen says what in plain words, for example that no payload loader is running. Fix that, then open the app again.
+2. If something is missing, the start screen says what in plain words. With no payload loader it stays short and offers **Getting started** (the steps below) and **Try again**. For other problems, fix what it says, then choose **Try again** or open the app again.
 3. The app opens on the first section. L1 and R1 move between sections, and the bottom of the screen always shows what each button does. Once a service is connected, its library loads by itself; L2 and R2 move a screen at a time, and **OPTIONS** has **Go to top** and **Refresh library**.
 
 Closing the app does not stop the service: downloads and installs carry on. A console restart does, so start the loader again and open the app.
+
+## No payload loader
+
+When nothing answers on port 9021, the start screen says *Debrid Manager needs a background service, and can't find a payload loader to start it.* Choose **Getting started** (✕) to read the same steps in the app, and **○** to come back. The steps:
+
+1. Run your jailbreak, so kstuff or etaHEN is active.
+2. Make sure an ELF loader is running on port 9021, such as elfldr, or etaHEN with its ELF loader turned on.
+
+The start screen looks again every couple of seconds. As soon as a loader answers, the app sends it the service and carries on by itself; if the service has started some other way, it carries on with that. **Try again** (□) does the same at once.
+
+You can also let Payload Manager do it: add Debrid Manager to Payload Manager and let it load the service at start. Payload Manager's source for it is `https://raw.githubusercontent.com/Debrid-Manager/debrid-manager-ps5/main/payloads.json`. The app then finds the service already running and needs no loader to start it. A loader is still what lets the app replace an older service with the one it carries: if an older service is running and no loader answers, the app keeps using it and says so. Start a payload loader, or update Debrid Manager in Payload Manager, then reopen Debrid Manager.
 
 ## Connect a service
 

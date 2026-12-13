@@ -129,7 +129,7 @@ TEST(startup_text_is_plain_language) {
 	CHECK(!t.failed && !t.done);
 	CHECK_EQ(t.headline, std::string("Starting the Debrid Manager service"));
 	d.state = DaemonState::Failed;
-	d.reason = "No payload loader is running (port 9021). Start one, then choose Try again.";
+	d.reason = "The payload loader did not accept the Debrid Manager service. Start it again, then choose Try again.";
 	t = startup_text(d);
 	CHECK(t.failed);
 	CHECK_EQ(t.detail, d.reason);
@@ -142,6 +142,133 @@ TEST(startup_text_is_plain_language) {
 		d.state = st;
 		CHECK(!startup_text(d).headline.empty());
 	}
+}
+
+// ---------- loader help: the short startup screen, its two buttons, and the Getting started page ----------
+
+static DaemonStatus no_loader_status() {
+	DaemonStatus d;
+	d.state = DaemonState::Failed;
+	d.reason = kNoLoaderText;
+	d.no_loader = true;
+	return d;
+}
+
+TEST(startup_no_loader_says_it_shortly_and_offers_getting_started_and_try_again) {
+	const DaemonStatus d = no_loader_status();
+	const StartupText t = startup_text(d);
+	CHECK(t.failed);
+	CHECK_EQ(t.detail, std::string("Debrid Manager needs a background service, and can't find a payload loader to start it."));
+	const std::vector<StartupButton> b = startup_buttons(d);
+	CHECK_EQ(b.size(), (size_t)2);
+	CHECK(b[0].action == StartupAction::GettingStarted && b[0].pad == StartupPad::Cross);   // the primary
+	CHECK_EQ(std::string(b[0].label), std::string("Getting started"));
+	CHECK(b[1].action == StartupAction::TryAgain && b[1].pad == StartupPad::Square);        // Cross is taken
+	CHECK_EQ(std::string(b[1].label), std::string("Try again"));
+}
+
+TEST(startup_other_failures_keep_their_texts_and_their_one_button) {
+	for (const char *reason : {"The Debrid Manager service is missing from this app", "The Debrid Manager service in this app is damaged",
+	                           "The payload loader did not accept the Debrid Manager service. Start it again, then choose Try again.",
+	                           "Another program uses port 8089", "The service did not start within 15 seconds"}) {
+		DaemonStatus d;
+		d.state = DaemonState::Failed;
+		d.reason = reason;
+		CHECK_EQ(startup_text(d).detail, std::string(reason));
+		const std::vector<StartupButton> b = startup_buttons(d);
+		CHECK_EQ(b.size(), (size_t)1);
+		CHECK(b[0].action == StartupAction::TryAgain && b[0].pad == StartupPad::Cross);
+	}
+	// nothing to press while it is still going on
+	for (DaemonState st : {DaemonState::Probing, DaemonState::Starting, DaemonState::Waiting, DaemonState::Connected, DaemonState::Replacing}) {
+		DaemonStatus d = no_loader_status();
+		d.state = st;
+		CHECK(startup_buttons(d).empty());
+	}
+}
+
+TEST(getting_started_page_carries_the_approved_words) {
+	CHECK_EQ(std::string(getting_started_title()), std::string("Getting started"));
+	const std::vector<std::string> lines = getting_started_lines();
+	std::string all;
+	for (const std::string &l : lines)
+		all += l + "\n";
+	CHECK(all.find("Debrid Manager runs its downloads in a small background service, and the console needs a payload loader to start it. "
+	               "Most jailbreak setups include one.") != std::string::npos);
+	CHECK(all.find("1. Run your jailbreak, so kstuff or etaHEN is active.") != std::string::npos);
+	CHECK(all.find("2. Make sure an ELF loader is running on port 9021, such as elfldr, or etaHEN with its ELF loader turned on.") != std::string::npos);
+	// the alternative is set apart (a note), and gives where its source goes
+	size_t note = std::string::npos;
+	for (size_t i = 0; i < lines.size(); i++)
+		if (lines[i].compare(0, 2, "> ") == 0)
+			note = i;
+	CHECK(note != std::string::npos);
+	if (note != std::string::npos) {
+		CHECK(lines[note].find("Or add Debrid Manager to Payload Manager and let it load the service at start. Its source is "
+		                       "raw.githubusercontent.com/Debrid-Manager/debrid-manager-ps5/main/payloads.json") != std::string::npos);
+		CHECK(note > 2);   // after the steps
+	}
+}
+
+TEST(startup_screen_getting_started_opens_the_page_and_circle_closes_it) {
+	StartupScreen screen;
+	const DaemonStatus d = no_loader_status();
+	using E = StartupScreen::Event;
+	CHECK(screen.update(d, false, false, false) == E::None);
+	CHECK(screen.update(d, false, false, true) == E::None);       // Circle with no page open does nothing here
+	CHECK(screen.update(d, true, false, false) == E::OpenGuide);  // Cross
+	CHECK(screen.guide_open());
+	CHECK(screen.update(d, true, true, false) == E::None);        // the page takes the pad: nothing behind it
+	CHECK(screen.update(d, false, false, false) == E::None);
+	CHECK(screen.update(d, false, false, true) == E::CloseGuide); // Circle
+	CHECK(!screen.guide_open());
+	CHECK(screen.update(d, true, false, false) == E::OpenGuide);  // and it opens again
+}
+
+TEST(startup_screen_try_again_is_square_with_no_loader_and_cross_otherwise) {
+	using E = StartupScreen::Event;
+	{
+		StartupScreen screen;
+		const DaemonStatus d = no_loader_status();
+		CHECK(screen.update(d, false, true, false) == E::Retry);   // Square
+		CHECK(!screen.guide_open());
+	}
+	{
+		StartupScreen screen;
+		DaemonStatus d;
+		d.state = DaemonState::Failed;
+		d.reason = "The Debrid Manager service in this app is damaged";
+		CHECK(screen.update(d, false, true, false) == E::None);    // Square is not a button here
+		CHECK(screen.update(d, true, false, false) == E::Retry);   // Cross
+		CHECK(!screen.guide_open());
+	}
+	{
+		StartupScreen screen;
+		DaemonStatus d;   // nothing failed: no button
+		d.state = DaemonState::Waiting;
+		CHECK(screen.update(d, true, true, true) == E::None);
+	}
+}
+
+TEST(startup_screen_the_page_closes_by_itself_when_the_screen_carries_on) {
+	using E = StartupScreen::Event;
+	for (DaemonState next : {DaemonState::Probing, DaemonState::Starting, DaemonState::Waiting, DaemonState::Connected, DaemonState::Replacing}) {
+		StartupScreen screen;
+		DaemonStatus d = no_loader_status();
+		CHECK(screen.update(d, true, false, false) == E::OpenGuide);
+		d.state = next;
+		d.no_loader = false;
+		d.reason.clear();
+		CHECK(screen.update(d, false, false, false) == E::GuideEnded);
+		CHECK(!screen.guide_open());
+	}
+	// a different failure ends it too: the page is only for the missing loader
+	StartupScreen screen;
+	DaemonStatus d = no_loader_status();
+	CHECK(screen.update(d, true, false, false) == E::OpenGuide);
+	d.no_loader = false;
+	d.reason = "The payload loader did not accept the Debrid Manager service. Start it again, then choose Try again.";
+	CHECK(screen.update(d, false, false, false) == E::GuideEnded);
 }
 
 TEST(downloads_progress_adds_up_active_jobs) {

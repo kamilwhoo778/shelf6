@@ -149,7 +149,8 @@ TEST(supervisor_absent_loader_missing) {
 	s.tick();
 	CHECK_EQ(name_of(s), std::string("failed"));
 	CHECK_EQ(s.status().reason,
-	         std::string("No payload loader is running (port 9021). Start one, then choose Try again."));
+	         std::string("Debrid Manager needs a background service, and can't find a payload loader to start it."));
+	CHECK(s.status().no_loader);   // the startup screen offers Getting started, and the supervisor keeps looking
 	CHECK_EQ(s.sends(), 0);
 	CHECK(!s.elf_sent());
 }
@@ -292,7 +293,11 @@ TEST(supervisor_replace_send_fails_keeps_the_old_service) {
 	s.tick();
 	s.tick();
 	CHECK_EQ(name_of(s), std::string("connected"));
-	CHECK(s.status().warning.find("No payload loader is running") != std::string::npos);
+	// the running service is older than this app, and nothing can send it the newer one: said plainly, in the words that were approved
+	CHECK_EQ(s.status().warning,
+	         std::string("The running service is older than this app. Start a payload loader, or update Debrid Manager in Payload "
+	                     "Manager, then reopen Debrid Manager."));
+	CHECK(!s.status().no_loader);   // it is not a failure of the startup screen: the older service is in use
 	CHECK(!s.elf_sent());
 	// and it does not try again by itself
 	for (int i = 0; i < 4; i++) { clock.t += 2000; s.tick(); }
@@ -537,6 +542,180 @@ TEST(supervisor_the_hold_ends_after_30_seconds_and_then_the_bundled_service_star
 }
 
 // ---------- the final review: the protocol ----------
+
+// ---------- loader help: with no payload loader the supervisor keeps looking, by itself, every 2 s ----------
+
+// A supervisor that has just failed for want of a loader (the clock at 1000)
+struct NoLoaderRig {
+	FakeNet net;
+	FakeClock clock;
+	Supervisor s;
+	NoLoaderRig() : s(net, clock, config()) {
+		net.send_result = {SendStatus::NoLoader, "Could not connect to the service on port 9021 (error 61, Connection refused)"};
+		s.tick();
+		s.tick();
+	}
+	// Ticks every 250 ms (the worker's pace) for `ms`
+	void run(int ms) {
+		for (int t = 0; t < ms; t += 250) {
+			clock.t += 250;
+			s.tick();
+		}
+	}
+};
+
+TEST(supervisor_no_loader_is_a_failure_with_its_own_flag_and_the_approved_words) {
+	NoLoaderRig rig;
+	CHECK_EQ(name_of(rig.s), std::string("failed"));
+	CHECK(rig.s.status().no_loader);
+	CHECK_EQ(rig.s.status().reason, std::string(kNoLoaderText));
+	CHECK_EQ(rig.net.sent.size(), (size_t)1);
+	// the other failures are not this one, and keep their texts
+	for (auto status : {SendStatus::Missing, SendStatus::NotElf, SendStatus::TooLarge, SendStatus::Failed}) {
+		FakeNet net;
+		FakeClock clock;
+		net.send_result = {status, "x"};
+		Supervisor s(net, clock, config());
+		s.tick();
+		s.tick();
+		CHECK_EQ(name_of(s), std::string("failed"));
+		CHECK(!s.status().no_loader);
+		CHECK(s.status().reason.find("payload loader can't") == std::string::npos);
+		if (status == SendStatus::Failed)
+			CHECK_EQ(s.status().reason, std::string("The payload loader did not accept the Debrid Manager service. Start it again, then choose Try again."));
+		else if (status == SendStatus::Missing)
+			CHECK_EQ(s.status().reason, std::string("The Debrid Manager service is missing from this app"));
+		else
+			CHECK_EQ(s.status().reason, std::string("The Debrid Manager service in this app is damaged"));
+		for (int i = 0; i < 20; i++) { clock.t += 250; s.tick(); }
+		CHECK_EQ(net.sent.size(), (size_t)1);   // only the no-loader failure is watched
+	}
+}
+
+TEST(supervisor_no_loader_looks_again_about_every_two_seconds) {
+	NoLoaderRig rig;
+	const int probes_at_failure = rig.net.probes;
+	rig.run(1750);                                   // 250 ms ticks: not yet 2 s since the failure
+	CHECK_EQ(rig.net.sent.size(), (size_t)1);
+	CHECK_EQ(rig.net.probes, probes_at_failure);     // nothing is asked between the rounds
+	rig.run(250);                                    // 2 s
+	CHECK_EQ(rig.net.sent.size(), (size_t)2);
+	CHECK(rig.net.probes > probes_at_failure);       // the ports were looked at too (a service that came by itself)
+	CHECK_EQ(name_of(rig.s), std::string("failed"));
+	CHECK(rig.s.status().no_loader);
+	rig.run(8000);
+	CHECK_EQ(rig.net.sent.size(), (size_t)6);        // 2, 4, 6, 8 and 10 s
+	CHECK_EQ(rig.s.sends(), 0);
+	CHECK(!rig.s.elf_sent());
+}
+
+TEST(supervisor_no_loader_goes_on_when_a_loader_appears_and_sends_the_service_as_try_again_does) {
+	NoLoaderRig rig;
+	rig.run(3000);
+	CHECK_EQ(name_of(rig.s), std::string("failed"));
+	rig.net.send_result = {SendStatus::Sent, ""};    // elfldr is up now
+	rig.run(2000);
+	CHECK_EQ(name_of(rig.s), std::string("waiting"));
+	CHECK_EQ(rig.s.sends(), 1);
+	CHECK(rig.s.elf_sent());
+	CHECK(rig.s.status().started);
+	CHECK(!rig.s.status().no_loader);
+	CHECK(rig.s.status().reason.empty());
+	rig.net.service(8089, "2.0.0");                  // the service it started answers
+	rig.run(250);
+	CHECK_EQ(name_of(rig.s), std::string("connected"));
+	CHECK_EQ(rig.s.status().port, 8089);
+	CHECK_EQ(rig.s.sends(), 1);                      // sent once, not again
+}
+
+TEST(supervisor_no_loader_goes_on_when_the_service_appears_by_itself_and_sends_nothing) {
+	NoLoaderRig rig;
+	rig.run(1000);
+	rig.net.service(8090, "2.0.0");                  // Payload Manager started it
+	rig.run(1000);
+	CHECK_EQ(name_of(rig.s), std::string("connected"));
+	CHECK_EQ(rig.s.status().port, 8090);
+	CHECK(rig.s.status().reason.empty());
+	CHECK(!rig.s.status().no_loader);
+	CHECK_EQ(rig.s.sends(), 0);
+	CHECK_EQ(rig.net.sent.size(), (size_t)1);        // only the first, failed, attempt
+}
+
+TEST(supervisor_no_loader_an_older_service_that_appears_is_replaced_when_a_loader_is_there_and_kept_when_not) {
+	{
+		NoLoaderRig rig;
+		rig.net.service(8089, "1.9.0");
+		rig.run(2000);
+		CHECK_EQ(name_of(rig.s), std::string("replacing"));   // found at the 2 s look: the next tick (at once, in the worker) sends
+		rig.s.tick();
+		// no loader still: the older service is used, with the plain warning (the flow of an older service that cannot be replaced)
+		CHECK_EQ(name_of(rig.s), std::string("connected"));
+		CHECK(rig.s.status().warning.find("older than this app") != std::string::npos);
+		CHECK(!rig.s.status().no_loader);
+	}
+	{
+		NoLoaderRig rig;
+		rig.net.service(8089, "1.9.0");
+		rig.net.send_result = {SendStatus::Sent, ""};
+		rig.run(2000);
+		rig.s.tick();
+		CHECK_EQ(name_of(rig.s), std::string("waiting"));
+		CHECK(rig.s.status().replaced);
+		CHECK_EQ(rig.s.sends(), 1);
+	}
+}
+
+TEST(supervisor_no_loader_try_again_sends_at_once_and_the_watch_starts_over) {
+	NoLoaderRig rig;
+	rig.run(1000);
+	rig.net.send_result = {SendStatus::Sent, ""};
+	rig.s.retry();
+	CHECK(!rig.s.status().no_loader);
+	rig.s.tick();                                    // Probing -> Starting
+	rig.s.tick();                                    // sends
+	CHECK_EQ(name_of(rig.s), std::string("waiting"));
+	CHECK_EQ(rig.s.sends(), 1);
+	// and if there is still none, it fails again with the same flag, and the next look is a full 2 s away
+	NoLoaderRig again;
+	again.run(1000);
+	again.s.retry();
+	again.s.tick();
+	again.s.tick();
+	CHECK_EQ(name_of(again.s), std::string("failed"));
+	CHECK(again.s.status().no_loader);
+	const size_t sent = again.net.sent.size();
+	again.run(1750);
+	CHECK_EQ(again.net.sent.size(), sent);
+	again.run(250);
+	CHECK_EQ(again.net.sent.size(), sent + 1);
+}
+
+TEST(supervisor_no_loader_a_loader_that_refuses_the_file_becomes_the_other_failure) {
+	NoLoaderRig rig;
+	rig.net.send_result = {SendStatus::Failed, "the loader stopped taking the file (error 32, Broken pipe)"};
+	rig.run(2000);
+	CHECK_EQ(name_of(rig.s), std::string("failed"));
+	CHECK(!rig.s.status().no_loader);                // its own text, and Try again alone
+	CHECK(rig.s.status().reason.find("did not accept") != std::string::npos);
+	const size_t sent = rig.net.sent.size();
+	rig.run(6000);
+	CHECK_EQ(rig.net.sent.size(), sent);             // no longer watched
+}
+
+TEST(supervisor_no_loader_watching_adds_no_log_lines_beyond_the_first_two) {
+	LogCapture log;
+	NoLoaderRig rig;
+	const size_t said = log.all().size();
+	CHECK(said >= 1);
+	rig.run(60000);                                  // a minute of looking: 30 rounds
+	CHECK_EQ(rig.net.sent.size(), (size_t)31);
+	CHECK_EQ(log.all().size(), said);                // the same outcome again is not said again
+	int watching = 0;
+	for (const std::string &line : log.all())
+		if (line.find("looking again every 2 seconds") != std::string::npos)
+			watching++;
+	CHECK_EQ(watching, 1);
+}
 
 TEST(supervisor_a_service_with_another_protocol_is_not_used) {
 	for (int protocol : {0, 2, 99}) {

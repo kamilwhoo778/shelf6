@@ -204,6 +204,55 @@ StartupText startup_text(const DaemonStatus &status) {
 	return t;
 }
 
+std::vector<StartupButton> startup_buttons(const DaemonStatus &status) {
+	if (status.state != DaemonState::Failed)
+		return {};
+	if (status.no_loader)
+		return {{StartupAction::GettingStarted, StartupPad::Cross, "Getting started"}, {StartupAction::TryAgain, StartupPad::Square, "Try again"}};
+	return {{StartupAction::TryAgain, StartupPad::Cross, "Try again"}};
+}
+
+const char *getting_started_title() { return "Getting started"; }
+
+std::vector<std::string> getting_started_lines() {
+	return {
+	    "Debrid Manager runs its downloads in a small background service, and the console needs a payload loader to start it. Most "
+	    "jailbreak setups include one.",
+	    "",
+	    "1. Run your jailbreak, so kstuff or etaHEN is active.",
+	    "2. Make sure an ELF loader is running on port 9021, such as elfldr, or etaHEN with its ELF loader turned on.",
+	    "",
+	    "> Or add Debrid Manager to Payload Manager and let it load the service at start. Its source is "
+	    "raw.githubusercontent.com/Debrid-Manager/debrid-manager-ps5/main/payloads.json",
+	};
+}
+
+StartupScreen::Event StartupScreen::update(const DaemonStatus &status, bool cross, bool square, bool circle) {
+	const bool help = status.state == DaemonState::Failed && status.no_loader;
+	if (guide_open_) {
+		if (!help) {
+			guide_open_ = false;
+			return Event::GuideEnded;
+		}
+		if (circle) {
+			guide_open_ = false;
+			return Event::CloseGuide;
+		}
+		return Event::None;   // the page takes the pad: Cross and Square do nothing behind it
+	}
+	for (const StartupButton &button : startup_buttons(status)) {
+		if (!(button.pad == StartupPad::Cross ? cross : square))
+			continue;
+		if (button.action == StartupAction::TryAgain)
+			return Event::Retry;
+		if (button.action == StartupAction::GettingStarted) {
+			guide_open_ = true;
+			return Event::OpenGuide;
+		}
+	}
+	return Event::None;
+}
+
 // ---------- downloads ----------
 
 Progress aggregate_progress(const Snapshot &snapshot) {
