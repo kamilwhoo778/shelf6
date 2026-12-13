@@ -369,16 +369,141 @@ TEST(download_all_queues_each_file_to_the_default_folder_and_tells_how_it_went) 
 	CHECK_EQ(seen, 3);
 }
 
-TEST(a_download_that_does_not_fit_is_refused_before_anything_is_queued) {
+namespace {
+
+// The service's answer about room: the folder it is asked about holds nothing, /mnt/usb0 (200 GB) and /mnt/ext0 (500 GB) hold
+// it, /mnt/usb1 (4 GB) does not; any folder on /mnt/usb2 holds it too (the folder picker's)
+std::string room_for(const Request &r) {
+	const auto about = [&](const char *folder) { return r.path.find(std::string("folder=") + folder) != std::string::npos; };
+	if (about("%2Fmnt%2Fusb0%2F") || about("%2Fmnt%2Fext0%2F") || about("%2Fmnt%2Fusb2%2F"))
+		return "{\"ok\":true,\"free\":214748364800,\"free_now\":214748364800,\"need\":25769803776,\"fits\":true,\"why\":\"\"}";
+	return "{\"ok\":true,\"free\":1073741824,\"free_now\":1342177280,\"pending\":268435456,\"need\":25769803776,\"fits\":false,\"why\":\"space\","
+	       "\"root\":\"/data\",\"drives\":["
+	       "{\"root\":\"/mnt/usb0\",\"folder\":\"/mnt/usb0/debrid-manager/downloads\",\"free\":214748364800,\"need\":25769803776,\"fits\":true},"
+	       "{\"root\":\"/mnt/usb1\",\"folder\":\"/mnt/usb1/debrid-manager/downloads\",\"free\":4294967296,\"need\":25769803776,\"fits\":false},"
+	       "{\"root\":\"/mnt/ext0\",\"folder\":\"/mnt/ext0/debrid-manager/downloads\",\"free\":536870912000,\"need\":25769803776,\"fits\":true}]}";
+}
+
+// The folders the "download" posts of a rig went to
+std::vector<std::string> download_folders(const Rig &rig) {
+	std::vector<std::string> out;
+	for (const Request &r : rig.service->requests)
+		if (r.post && r.path == "download")
+			for (const auto &f : r.form)
+				if (f.first == "folder")
+					out.push_back(f.second);
+	return out;
+}
+
+} // namespace
+
+TEST(a_download_that_does_not_fit_asks_where_instead_of_giving_up) {
 	Rig rig;
-	rig.service->body("space", "{\"ok\":true,\"free\":1073741824,\"need\":25769803776,\"fits\":false}");
+	rig.service->generate("space", room_for);
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle();
+	const Entry *e = rig.hub.find("torbox:torrents:1001");
+	CHECK(rig.hub.space_offer() == nullptr);
+	rig.hub.start(plan_download_all(*e, rig.hub.inventory(*e)));
+	rig.settle();
+	CHECK_EQ(rig.count("download"), size_t(0));          // nothing was queued
+	CHECK(!rig.has_toast("Not queued. Not enough space"));   // and no refusal either: a question
+	CHECK_EQ(rig.hub.working(), 0);
+	const SpaceOffer *offer = rig.hub.space_offer();
+	CHECK(offer != nullptr);
+	if (!offer)
+		return;
+	CHECK_EQ(offer->heading, std::string("Not enough space"));
+	CHECK_EQ(offer->body, std::string("It needs 24.0 GB, and Internal storage has 1.0 GB free."));
+	// only the drives that hold it, the roomiest first (the 4 GB one does not hold it)
+	CHECK_EQ(offer->choices.size(), size_t(2));
+	CHECK_EQ(offer->choices[0].label, std::string("Extended drive 0"));
+	CHECK_EQ(offer->choices[0].detail, std::string("500 GB free"));
+	CHECK_EQ(offer->choices[1].label, std::string("USB 0"));
+	CHECK(!rig.hub.space_offer_title().empty());
+}
+
+TEST(choosing_a_drive_queues_everything_in_that_drives_folder) {
+	Rig rig;
+	rig.service->generate("space", room_for);
 	rig.hub.ensure(Provider::TorBox);
 	rig.settle();
 	const Entry *e = rig.hub.find("torbox:torrents:1001");
 	rig.hub.start(plan_download_all(*e, rig.hub.inventory(*e)));
 	rig.settle();
+	CHECK(rig.hub.space_offer() != nullptr);
+	rig.hub.choose_space(1);   // USB 0
+	CHECK(rig.hub.space_offer() == nullptr);
+	rig.settle();
+	CHECK_EQ(rig.count("download"), size_t(3));
+	for (const std::string &folder : download_folders(rig))
+		CHECK_EQ(folder, std::string("/mnt/usb0/debrid-manager/downloads"));
+	CHECK(rig.has_toast("Queued 3 downloads to /mnt/usb0/debrid-manager/downloads"));
+	CHECK(rig.hub.space_offer() == nullptr);
+}
+
+TEST(when_no_drive_has_room_the_folder_picker_is_what_is_left) {
+	Rig rig;
+	// every other drive is short too
+	rig.service->generate("space", [](const Request &r) {
+		if (r.path.find("%2Fmnt%2Fusb2%2F") != std::string::npos)
+			return room_for(r);
+		return std::string("{\"ok\":true,\"free\":1073741824,\"need\":25769803776,\"fits\":false,\"why\":\"space\",\"root\":\"/data\",\"drives\":["
+		                   "{\"root\":\"/mnt/usb0\",\"folder\":\"/mnt/usb0/dl\",\"free\":10737418240,\"need\":25769803776,\"fits\":false}]}");
+	});
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle();
+	const Entry *e = rig.hub.find("torbox:torrents:1001");
+	rig.hub.start(plan_download_all(*e, rig.hub.inventory(*e)));
+	rig.settle();
+	const SpaceOffer *offer = rig.hub.space_offer();
+	CHECK(offer != nullptr && offer->choices.empty());
+	if (!offer)
+		return;
+	CHECK_EQ(offer->none, std::string("USB 0 has the most room and would still need 14.0 GB more."));
+	rig.hub.choose_space(0);   // nothing to choose: ignored
+	CHECK(rig.hub.space_offer() != nullptr);
+	rig.hub.choose_space_folder("/mnt/usb2/Downloads");   // the folder picker's folder
+	rig.settle();
+	CHECK_EQ(rig.count("download"), size_t(3));
+	for (const std::string &folder : download_folders(rig))
+		CHECK_EQ(folder, std::string("/mnt/usb2/Downloads"));
+	CHECK(rig.hub.space_offer() == nullptr);
+}
+
+TEST(cancelling_the_question_queues_nothing) {
+	Rig rig;
+	rig.service->generate("space", room_for);
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle();
+	const Entry *e = rig.hub.find("torbox:torrents:1001");
+	rig.hub.start(plan_download_all(*e, rig.hub.inventory(*e)));
+	rig.settle();
+	CHECK(rig.hub.space_offer() != nullptr);
+	rig.hub.dismiss_space();
+	CHECK(rig.hub.space_offer() == nullptr);
+	rig.settle();
 	CHECK_EQ(rig.count("download"), size_t(0));
-	CHECK(rig.has_toast("Not queued. Not enough space in /data/debrid-manager/downloads: needs 24.0 GB, 1.0 GB free."));
+	CHECK(rig.has_toast("Not queued"));
+}
+
+TEST(a_download_the_service_refuses_after_the_check_said_yes_is_asked_about_too) {
+	// the room changed between the check and the download (a race): the service says no on the first download
+	Rig rig;
+	rig.service->body("space", "{\"ok\":true,\"free\":9999999999999,\"need\":1,\"fits\":true}");
+	rig.service->body("download", "{\"ok\":false,\"nospace\":true,\"error\":\"not enough space on this drive: needs 8.0 GB, 1.0 GB free\"}", 507);
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle();
+	const Entry *e = rig.hub.find("torbox:torrents:1001");
+	rig.hub.start(plan_download_all(*e, rig.hub.inventory(*e)));
+	rig.settle();
+	// it asked the service where else the rest could go, and offers what is left
+	CHECK_EQ(rig.count("download"), size_t(1));
+	const SpaceOffer *offer = rig.hub.space_offer();
+	CHECK(offer != nullptr);
+	if (!offer)
+		return;
+	CHECK(offer->body.find("not enough space on this drive") != std::string::npos);   // the service's own words, as the answer said it fits
 }
 
 TEST(install_is_one_call_and_says_so) {

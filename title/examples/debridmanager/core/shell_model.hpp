@@ -61,7 +61,8 @@ enum class Tone { Neutral, Good, Busy, Warning, Bad };
 struct StripText {
 	std::string service;       // "Connected", "Starting the service", "Not running"
 	Tone service_tone = Tone::Neutral;
-	std::string space;         // "412 GB free", empty when unknown
+	std::string space;         // "412 GB free", "179 GB free after downloads", "USB 0: 179 GB free", empty when unknown
+	std::string space_compact; // the same with "after queue": for a strip with no room for the longer words
 	std::string transfers;     // "2 active, 48.3 MB/s", "No active transfers"
 	bool transfers_active = false;
 	std::string warning;       // a failed replacement: the older service stays; empty otherwise

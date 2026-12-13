@@ -212,7 +212,7 @@ TEST(each_state_offers_the_actions_the_web_page_does) {
 	CHECK(of(22) == (V{"Retry", "Cancel", "Remove from list"}));                 // failed
 	CHECK(of(23) == (V{"Enter password", "Cancel", "Remove from list"}));         // password: no Retry
 	CHECK(of(29) == (V{"Retry", "Cancel", "Remove from list"}));                 // needs storage: Move hidden for now
-	CHECK(of(29, true) == (V{"Choose another folder", "Retry", "Cancel", "Remove from list"}));
+	CHECK(of(29, true) == (V{"Choose another drive", "Retry", "Cancel", "Remove from list"}));   // the other drive's prompt, not a plain picker
 	CHECK(of(24) == (V{"Remove from list"}));                                    // done
 	CHECK(of(31) == (V{"Resume", "Remove from list"}));                          // cancelled
 	// installs: Stop while running, Remove from list otherwise
@@ -619,7 +619,7 @@ TEST(non_transferring_items_explain_themselves) {
 	CHECK_EQ(about(23).heading, std::string("Password needed"));
 	CHECK(!about(23).detail.empty() && !about(23).hint.empty());
 	CHECK_EQ(about(29).heading, std::string("Not enough space"));
-	CHECK(about(29).hint.find("Free some space") == 0);
+	CHECK(about(29).hint.find("Choose another drive") == 0 && about(29).hint.find("free some space") != std::string::npos);
 	const dl::Explanation paused = about(25);
 	CHECK_EQ(paused.heading, std::string("Paused"));
 	CHECK_EQ(paused.summary, std::string("Paused at 21.8 GB of 62.0 GB"));
@@ -630,6 +630,43 @@ TEST(non_transferring_items_explain_themselves) {
 	for (const dl::Item &it : items)
 		if (!it.running)
 			CHECK(!dl::explain(it).heading.empty() && !dl::explain(it).hint.empty());
+}
+
+// ---------- smart space: the drive prompt is what a job stopped for space does ----------
+
+TEST(a_job_stopped_for_space_offers_another_drive_as_its_main_action) {
+	const std::vector<dl::Item> items = dl::items_of(snapshot("jobs-full.json", "streams-mixed.json", 1000));
+	const dl::Item &stopped = *find(items, 29);
+	const std::vector<dl::Action> actions = dl::actions_for(stopped, true);
+	const dl::Action *main = dl::primary_action(actions);
+	CHECK(main != nullptr && main->kind == dl::ActionKind::Move);
+	CHECK_EQ(main->label, std::string("Choose another drive"));
+	// the same job without the folder picker (no way to pick): Retry is the main action, as before
+	const std::vector<dl::Action> without_picker = dl::actions_for(stopped, false);
+	const dl::Action *plain = dl::primary_action(without_picker);
+	CHECK(plain != nullptr && plain->kind == dl::ActionKind::Resume);
+	// a paused job keeps Resume as its main action and a plain "Choose another folder" beside it
+	const dl::Item &paused = *find(items, 25);
+	const std::vector<dl::Action> of_paused = dl::actions_for(paused, true);
+	const dl::Action *p = dl::primary_action(of_paused);
+	CHECK(p != nullptr && p->kind == dl::ActionKind::Resume);
+}
+
+TEST(a_job_stopped_for_space_carries_its_folder_and_what_moving_it_takes) {
+	const dl::Item it = dl::job_item(parse("{\"id\":7,\"kind\":\"url\",\"state\":\"failed\",\"name\":\"Game/a.zip\",\"path\":\"/data/dl/Game/a.zip\","
+	                                       "\"folder\":\"/data/dl\",\"total\":1000,\"done\":0,\"nospace\":true,\"need\":2500000000}"));
+	CHECK(it.nospace);
+	CHECK_EQ(it.folder, std::string("/data/dl"));
+	CHECK_EQ(it.need, int64_t(2500000000));
+	// the request that moves it is the service's move, to the folder of the chosen drive
+	const Request r = dl::request_for(it, dl::ActionKind::Move, "/mnt/usb0/dl");
+	CHECK(r.post && r.path == "jobs/move");
+	bool id = false, folder = false;
+	for (const auto &f : r.form) {
+		id |= f.first == "id" && f.second == "7";
+		folder |= f.first == "folder" && f.second == "/mnt/usb0/dl";
+	}
+	CHECK(id && folder);
 }
 
 TEST_MAIN()

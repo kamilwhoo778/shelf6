@@ -1,5 +1,7 @@
 #include "shell_model.hpp"
 
+#include "space_offer.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -145,8 +147,11 @@ StripText strip_text(const Snapshot &snapshot, const InstallActivity &installs) 
 		break;
 	}
 	if (snapshot.connected()) {
-		if (snapshot.space.has())
-			t.space = format_free(snapshot.space.value.integer("free", -1));
+		if (snapshot.space.has()) {
+			const StripSpace room = strip_space(snapshot.space.value);
+			t.space = room.text;
+			t.space_compact = room.compact;
+		}
 		if (snapshot.summary.active > 0) {
 			t.transfers = std::to_string(snapshot.summary.active) + " active";
 			t.transfers_active = true;

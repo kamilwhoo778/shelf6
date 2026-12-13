@@ -98,6 +98,19 @@ public:
 	}
 	int working() const { return static_cast<int>(runs_.size()) + installs_; }
 
+	// ---- a download that does not fit its folder ----
+	// A run whose folder cannot hold what is left does not give up: it waits here for the user to say where the rest goes. The offer
+	// lists the other drives that hold it (the roomiest first, counted by the service the way it counts every download), or says
+	// that none does. One question at a time (the next one comes when this is answered); null while nothing is asked.
+	const SpaceOffer *space_offer() const { return offers_.empty() ? nullptr : &offers_.front().offer; }
+	// What the question is about: the entry's name, or "3 downloads"
+	const std::string &space_offer_title() const;
+	// Queues the rest into the drive's folder of that choice, or into a folder the picker chose
+	void choose_space(size_t index);
+	void choose_space_folder(const std::string &folder);
+	// Cancel: the rest is not queued
+	void dismiss_space();
+
 	// For the group lookup of merge_premiumize
 	const lib::GroupInfo *group(const std::string &id) const override;
 
@@ -117,6 +130,13 @@ private:
 		std::string title;
 		Run(std::vector<DownloadSpec> jobs, std::string folder, std::string t) : queue(std::move(jobs), std::move(folder)), title(std::move(t)) {}
 	};
+
+	struct Offer {
+		std::vector<DownloadSpec> rest;
+		SpaceOffer offer;
+		std::string title;
+	};
+	void queue_rest(const std::string &folder);
 
 	lib::SourceList &list(lib::Source s) { return lists_[static_cast<size_t>(s)]; }
 	const lib::SourceList &list(lib::Source s) const { return lists_[static_cast<size_t>(s)]; }
@@ -148,6 +168,7 @@ private:
 	int reads_ = 0;                // folder reads in flight (at most kMaxReads)
 	std::map<std::string, RdInfo> rd_info_;
 	std::vector<std::shared_ptr<Run>> runs_;
+	std::deque<Offer> offers_;
 	int installs_ = 0;
 
 	uint64_t revision_ = 1;

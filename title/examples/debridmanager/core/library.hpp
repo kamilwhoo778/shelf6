@@ -7,6 +7,7 @@
 #include "client.hpp"
 #include "json.hpp"
 #include "shell_model.hpp"
+#include "space_offer.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -347,6 +348,10 @@ Plan plan_install_link(const Entry &e, const Inventory &inv, size_t index);
 // Runs a plan against the service one request at a time: a space check when the size is known, then each
 // download in turn, stopping at the first one that does not fit. The owner sends next() and gives the answer back
 // to accept(). The folder is the service's default folder.
+//
+// A run that stops because the folder cannot hold what is left is `blocked()`: it does not give up, it asks the service where
+// else it would go (the other drives, counted the same way) and ends with that answer, so the owner can offer a drive (offer())
+// and queue the rest() there with another run.
 class QueueRun {
 public:
 	QueueRun(std::vector<DownloadSpec> jobs, std::string folder);
@@ -364,16 +369,25 @@ public:
 	bool partial() const { return done() && queued_ > 0 && (!why_.empty() || !last_.empty()); }
 	bool no_space() const { return !why_.empty(); }
 
+	// The folder did not have the room (before the first download or on one of them): what could not be queued, and what to offer
+	bool blocked() const { return done() && blocked_; }
+	std::vector<DownloadSpec> rest() const { return std::vector<DownloadSpec>(jobs_.begin() + static_cast<std::ptrdiff_t>(at_), jobs_.end()); }
+	const std::string &folder() const { return folder_; }
+	SpaceOffer offer() const { return make_offer(answer_, folder_, refusal_); }
+
 private:
-	enum class Phase { Space, Post, Wait, Done };
+	enum class Phase { Space, Post, Where, Wait, Done };
+	// The request for the room the jobs from `from` on need: the folder's own answer, and (drives) the other drives'
+	Request space_request(size_t from, bool drives) const;
 	std::vector<DownloadSpec> jobs_;
 	std::string folder_;
 	Phase phase_ = Phase::Space;
 	Phase waiting_for_ = Phase::Space;
 	size_t at_ = 0;
 	int queued_ = 0;
-	std::string last_, why_;
-	int64_t need_ = 0, archive_ = 0;
+	std::string last_, why_, refusal_;
+	bool blocked_ = false;
+	SpaceAnswer answer_;
 };
 
 } // namespace dm::lib

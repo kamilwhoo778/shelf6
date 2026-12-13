@@ -63,6 +63,8 @@ core_sources+=("$core"/qr.cpp "$out/qrcodegen.o" "$core"/accounts.cpp "$core"/si
 core_sources+=("$core"/title_update.cpp)
 # debrid-manager: Task 10b: the Install section's model, the requests it sends, and its picture cache
 core_sources+=("$core"/installs.cpp "$core"/image_cache.cpp)
+# debrid-manager: smart space: what the service says about the room and the offer of another drive
+core_sources+=("$core"/space_offer.cpp)
 mkdir -p "$out/tmp"
 export DM_FIXTURES="$here/fixtures" DM_ART="$title/art" DM_TMP="$out/tmp" DM_REPO="$repo"
 status=0

@@ -1316,22 +1316,38 @@ Plan plan_install_link(const Entry &e, const Inventory &inv, size_t index) {
 // ---------- queuing ----------
 
 QueueRun::QueueRun(std::vector<DownloadSpec> jobs, std::string folder) : jobs_(std::move(jobs)), folder_(std::move(folder)) {
-	for (DownloadSpec &j : jobs_) {
+	for (DownloadSpec &j : jobs_)
 		j.folder = folder_;
-		need_ += j.size;
+}
+
+Request QueueRun::space_request(size_t from, bool drives) const {
+	int64_t need = 0, archive = 0, largest = 0;
+	for (size_t i = from; i < jobs_.size(); i++) {
+		const DownloadSpec &j = jobs_[i];
+		need += j.size;
+		largest = std::max(largest, j.size);
 		if (is_archive(j.name.empty() ? j.url : j.name))
-			archive_ += j.size;
+			archive += j.size;
 	}
+	return api::space(folder_, need, archive, need > 0 ? static_cast<int64_t>(jobs_.size() - from) : 0, largest, drives);
 }
 
 std::optional<Request> QueueRun::next() {
 	if (phase_ == Phase::Space) {
-		if (need_ > 0) {
+		bool sized = false;
+		for (const DownloadSpec &j : jobs_)
+			sized |= j.size > 0;
+		if (sized) {
 			waiting_for_ = Phase::Space;
 			phase_ = Phase::Wait;
-			return api::space(folder_, need_, archive_);
+			return space_request(0, true);
 		}
 		phase_ = Phase::Post;
+	}
+	if (phase_ == Phase::Where) {
+		waiting_for_ = Phase::Where;
+		phase_ = Phase::Wait;
+		return space_request(at_, true);
 	}
 	if (phase_ == Phase::Post) {
 		if (!why_.empty() || at_ >= jobs_.size()) {
@@ -1350,17 +1366,29 @@ void QueueRun::accept(const Reply &reply) {
 		return;
 	if (waiting_for_ == Phase::Space) {
 		// an answer that says it will not fit stops the run; a failed check does not (the service checks each download again)
-		if (reply.ok && !reply.json["fits"].as_bool(true))
+		if (reply.ok && !reply.json["fits"].as_bool(true)) {
+			answer_ = parse_space(reply.json);
+			blocked_ = true;
 			why_ = "Not enough space in " + folder_ + ": needs " + format_bytes(reply.json.integer("need")) + ", " +
 			       format_bytes(reply.json.integer("free")) + " free.";
+		}
 		phase_ = why_.empty() ? Phase::Post : Phase::Done;
+		return;
+	}
+	if (waiting_for_ == Phase::Where) {
+		// where else the rest would go; without an answer the owner still offers the folder picker
+		if (reply.ok)
+			answer_ = parse_space(reply.json);
+		phase_ = Phase::Done;
 		return;
 	}
 	if (reply.ok)
 		queued_++;
 	else if (reply.nospace) {
 		why_ = "In " + folder_ + ": " + reply.error + ".";
-		phase_ = Phase::Done;
+		refusal_ = why_;
+		blocked_ = true;
+		phase_ = Phase::Where;
 		return;
 	} else
 		last_ = reply.error;

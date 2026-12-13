@@ -1,5 +1,6 @@
 #include "library_hub.hpp"
 
+#include "accounts.hpp"
 #include "http.hpp"
 
 #include <algorithm>
@@ -450,8 +451,47 @@ void LibraryHub::pump_run(const std::shared_ptr<Run> &run) {
 		return; // an answer is on its way
 	runs_.erase(std::remove(runs_.begin(), runs_.end(), run), runs_.end());
 	const lib::QueueRun &q = run->queue;
-	toasts_.push(q.message(), q.succeeded() ? ToastKind::Success : q.partial() ? ToastKind::Warning : ToastKind::Error, q.succeeded() ? 5.0f : 8.0f);
+	if (q.blocked()) {
+		// not an error: the folder is full, and the rest can go to another drive. Ask where.
+		offers_.push_back({q.rest(), q.offer(), run->title});
+		toasts_.push(q.queued() > 0 ? q.message() : "Not enough space for " + run->title + ". Choose where it goes.", ToastKind::Warning, 6.0f);
+	} else {
+		toasts_.push(q.message(), q.succeeded() ? ToastKind::Success : q.partial() ? ToastKind::Warning : ToastKind::Error, q.succeeded() ? 5.0f : 8.0f);
+	}
 	router_.source().refresh();
+}
+
+const std::string &LibraryHub::space_offer_title() const {
+	static const std::string none;
+	return offers_.empty() ? none : offers_.front().title;
+}
+
+void LibraryHub::queue_rest(const std::string &folder) {
+	if (offers_.empty())
+		return;
+	Offer offer = std::move(offers_.front());
+	offers_.pop_front();
+	auto run = std::make_shared<Run>(std::move(offer.rest), folder, offer.title);
+	runs_.push_back(run);
+	toasts_.push("Adding " + offer.title + " to " + drive_label(folder) + "...", ToastKind::Info);
+	pump_run(run);
+}
+
+void LibraryHub::choose_space(size_t index) {
+	if (!offers_.empty() && index < offers_.front().offer.choices.size())
+		queue_rest(offers_.front().offer.choices[index].folder);
+}
+
+void LibraryHub::choose_space_folder(const std::string &folder) {
+	if (!folder.empty())
+		queue_rest(folder);
+}
+
+void LibraryHub::dismiss_space() {
+	if (offers_.empty())
+		return;
+	toasts_.push("Not queued: " + offers_.front().title + " (no room where it was going).", ToastKind::Info);
+	offers_.pop_front();
 }
 
 } // namespace dm

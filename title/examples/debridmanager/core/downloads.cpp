@@ -63,6 +63,8 @@ Item job_item(const json::Value &j) {
 	it.waiting_parts = j.flag("waiting_parts");
 	it.complete = j.flag("complete");
 	it.path = j.str("path");
+	it.folder = j.str("folder");
+	it.need = j.integer("need");
 	const std::string &s = it.raw;
 	it.post = s == "unpacking" || s == "moving";
 	it.busy = one_of(s, {"queued", "starting", "downloading", "unpacking", "moving"});
@@ -244,7 +246,8 @@ Explanation explain(const Item &it) {
 	else if (it.needpass)
 		e = {"Password needed", "", it.note.empty() ? std::string("The archive needs a password.") : it.note, "Enter the password and unpacking continues."};
 	else if (it.nospace)
-		e = {"Not enough space", at_text(it, "Stopped at"), it.note, "Free some space on the PS5, then retry."};
+		e = {"Not enough space", at_text(it, "Stopped at"), it.note,
+		     "Choose another drive and it carries on there, or free some space on the PS5 and retry."};
 	else if (it.failed)
 		e = {"Download failed", at_text(it, "Stopped at"), it.note, "Retry tries again from where it stopped."};
 	else if (it.raw == "paused")
@@ -347,7 +350,7 @@ std::vector<Action> actions_for(const Item &item, bool folder_picker, bool insta
 		if (item.needpass)
 			out.push_back(make(ActionKind::Password, "Enter password"));
 		if (folder_picker && (item.nospace || item.raw == "paused"))
-			out.push_back(make(ActionKind::Move, "Choose another folder"));
+			out.push_back(make(ActionKind::Move, item.nospace ? "Choose another drive" : "Choose another folder"));
 		if (item.busy && !item.post)
 			out.push_back(make(ActionKind::Pause, "Pause"));
 		if (one_of(item.raw, {"paused", "failed", "cancelled"}) && !item.needpass)
@@ -371,9 +374,10 @@ std::vector<Action> actions_for(const Item &item, bool folder_picker, bool insta
 		if (!item.busy)
 			out.push_back(make(ActionKind::Remove, "Remove from list"));
 	}
-	// ✕ on the card: password first, then Resume or Retry, then Pause, then Remove, then Stop
-	for (ActionKind want : {ActionKind::Install, ActionKind::Password, ActionKind::Resume, ActionKind::Pause, ActionKind::Remove, ActionKind::Stop}) {
-		auto it = std::find_if(out.begin(), out.end(), [&](const Action &a) { return a.kind == want; });
+	// ✕ on the card: password first, then another drive for a job stopped for space (a paused one resumes), then Resume or Retry,
+	// then Pause, then Remove, then Stop
+	for (ActionKind want : {ActionKind::Install, ActionKind::Password, ActionKind::Move, ActionKind::Resume, ActionKind::Pause, ActionKind::Remove, ActionKind::Stop}) {
+		auto it = std::find_if(out.begin(), out.end(), [&](const Action &a) { return a.kind == want && (want != ActionKind::Move || item.nospace); });
 		if (it != out.end()) {
 			it->primary = true;
 			break;

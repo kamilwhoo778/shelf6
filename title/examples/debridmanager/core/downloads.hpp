@@ -47,6 +47,8 @@ struct Item {
 	std::string pace;       // "36.7 MB/s · 2m 10s left"
 	std::string note;       // the error or note text under the bar
 	std::string path;       // where the file goes
+	std::string folder;     // the download folder it is in (jobs): where the same folder on another drive is worked out from
+	int64_t need = 0;       // jobs stopped for space: what putting it on another drive takes (the service counts it)
 	std::string details;    // connections and so on, for the side panel
 	bool needpass = false, nospace = false, waiting_parts = false, complete = false;
 	bool post = false;      // unpacking or moving
@@ -98,7 +100,7 @@ Counts counts_of(const std::vector<Item> &items);
 
 enum class ActionKind {
 	Password,  // Enter password
-	Move,      // Choose another folder (needs the folder picker, Task 8)
+	Move,      // Choose another folder (needs the folder picker, Task 8); a job stopped for space: Choose another drive
 	Pause,
 	Resume,    // Resume, or Retry when the job failed
 	Cancel,    // asks first
@@ -122,7 +124,8 @@ struct Action {
 // `installable`: the service lists something in this finished job that can be installed now (the Install section's
 // InstallsMonitor::job_installable); the Install action then comes first and is the one ✕ does.
 std::vector<Action> actions_for(const Item &item, bool folder_picker, bool installable = false);
-// The action ✕ does on the card: Install, else Enter password, else Resume/Retry, else Pause, else Remove, else Stop; none when empty
+// The action ✕ does on the card: Install, else Enter password, else Choose another drive (a job stopped for space), else
+// Resume/Retry, else Pause, else Remove, else Stop; none when empty
 const Action *primary_action(const std::vector<Action> &actions);
 
 // The request an action sends (the routes and parameters the 1.x web UI used): jobs/pause|resume|cancel|remove with the

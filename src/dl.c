@@ -2948,6 +2948,8 @@ void dl_jobs_json(sbuf *o) {
         sb_json_str(o, shown);
         sb_puts(o, ",\"path\":");
         sb_json_str(o, j->path);
+        sb_puts(o, ",\"folder\":");
+        sb_json_str(o, j->folder);
         sb_puts(o, ",\"err\":");
         sb_json_str(o, j->err);
         sb_puts(o, ",\"note\":");

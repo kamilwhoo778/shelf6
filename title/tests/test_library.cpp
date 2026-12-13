@@ -813,7 +813,8 @@ TEST(a_queue_run_checks_space_then_posts_each_download) {
 	QueueRun run(jobs, "/data/dl");
 	std::optional<Request> r = run.next();
 	CHECK(r && !r->post);
-	CHECK_EQ(r->path, std::string("space?folder=%2Fdata%2Fdl&need=150&archive=50")); // archives are counted apart
+	// archives are counted apart, with how many files there are and the biggest one (cluster rounding, FAT32), and the other drives
+	CHECK_EQ(r->path, std::string("space?folder=%2Fdata%2Fdl&need=150&archive=50&files=2&largest=100&drives=1"));
 	CHECK(!run.next()); // waiting for the answer
 	run.accept(ok("{\"ok\":true,\"free\":1000,\"need\":150,\"fits\":true}"));
 	r = run.next();
@@ -861,9 +862,84 @@ TEST(a_queue_run_stops_at_the_first_download_that_does_not_fit) {
 	nospace.nospace = true;
 	nospace.error = "Not enough free space (need 4.0 GB, have 1.0 GB)";
 	run.accept(nospace);
+	// not given up on: it asks where the rest could go (the jobs from the one that did not fit on) and ends with that answer
+	std::optional<Request> where = run.next();
+	CHECK(where && !where->post && where->path.find("space?folder=%2Fmnt%2Fusb0%2Fdl") == 0 && where->path.find("&drives=1") != std::string::npos);
+	run.accept(ok("{\"ok\":true,\"free\":1000,\"free_now\":2000,\"need\":9,\"fits\":false,\"why\":\"space\",\"root\":\"/mnt/usb0\","
+	              "\"drives\":[{\"root\":\"/data\",\"folder\":\"/data/dl\",\"free\":9000,\"need\":9,\"fits\":true}]}"));
 	CHECK(!run.next() && run.done());
-	CHECK(run.queued() == 1 && run.partial() && run.no_space());
+	CHECK(run.queued() == 1 && run.partial() && run.no_space() && run.blocked());
 	CHECK(run.message().find("Queued 1; the rest did not fit.") == 0);
+	CHECK_EQ(run.rest().size(), size_t(2));   // the one that did not fit and the one after it
+	CHECK_EQ(run.offer().choices.size(), size_t(1));
+}
+
+TEST(a_queue_run_that_does_not_fit_is_blocked_and_offers_the_drives_that_do) {
+	std::vector<DownloadSpec> jobs(2);
+	jobs[0].kind = "pmfile";
+	jobs[0].url = "a";
+	jobs[0].size = 5 * GB;
+	jobs[1].kind = "pmfile";
+	jobs[1].url = "b";
+	jobs[1].size = 6 * GB;
+	QueueRun run(jobs, "/data/dl");
+	run.next();
+	run.accept(ok("{\"ok\":true,\"free\":1073741824,\"free_now\":2147483648,\"pending\":1073741824,\"need\":11811160064,\"fits\":false,\"why\":\"space\","
+	              "\"fat32\":false,\"cluster\":4096,\"root\":\"/data\",\"drives\":["
+	              "{\"root\":\"/mnt/usb0\",\"folder\":\"/mnt/usb0/dl\",\"free\":107374182400,\"need\":11811160064,\"fits\":true},"
+	              "{\"root\":\"/mnt/usb1\",\"folder\":\"/mnt/usb1/dl\",\"free\":10737418240,\"need\":11811160064,\"fits\":false},"
+	              "{\"root\":\"/mnt/ext0\",\"folder\":\"/mnt/ext0/dl\",\"free\":214748364800,\"need\":11811160064,\"fits\":true}]}"));
+	CHECK(!run.next() && run.done());
+	CHECK(run.blocked() && run.queued() == 0 && !run.succeeded());
+	CHECK_EQ(run.rest().size(), size_t(2));   // nothing was queued: all of it is left
+	// the offer says what is needed and what is there, lists the drives that hold it, the roomiest first, and not the one that does not
+	const SpaceOffer offer = run.offer();
+	CHECK_EQ(offer.heading, std::string("Not enough space"));
+	CHECK_EQ(offer.body, std::string("It needs 11.0 GB, and Internal storage has 1.0 GB free."));
+	CHECK_EQ(offer.choices.size(), size_t(2));
+	CHECK_EQ(offer.choices[0].label, std::string("Extended drive 0"));
+	CHECK_EQ(offer.choices[0].folder, std::string("/mnt/ext0/dl"));
+	CHECK_EQ(offer.choices[0].detail, std::string("200 GB free"));
+	CHECK_EQ(offer.choices[1].label, std::string("USB 0"));
+	CHECK(offer.none.empty());
+}
+
+TEST(a_queue_run_where_no_drive_has_room_says_how_far_off_the_roomiest_is) {
+	std::vector<DownloadSpec> jobs(1);
+	jobs[0].kind = "pmfile";
+	jobs[0].url = "a";
+	jobs[0].size = 50 * GB;
+	QueueRun run(jobs, "/data/dl");
+	run.next();
+	run.accept(ok("{\"ok\":true,\"free\":1073741824,\"need\":53687091200,\"fits\":false,\"why\":\"space\",\"root\":\"/data\",\"drives\":["
+	              "{\"root\":\"/mnt/usb0\",\"folder\":\"/mnt/usb0/dl\",\"free\":21474836480,\"need\":53687091200,\"fits\":false},"
+	              "{\"root\":\"/mnt/usb1\",\"folder\":\"/mnt/usb1/dl\",\"free\":10737418240,\"need\":53687091200,\"fits\":false}]}"));
+	const SpaceOffer offer = run.offer();
+	CHECK(run.blocked());
+	CHECK(offer.choices.empty());
+	CHECK_EQ(offer.none, std::string("USB 0 has the most room and would still need 30.0 GB more."));
+	// only one drive on the console: say so
+	QueueRun alone(jobs, "/data/dl");
+	alone.next();
+	alone.accept(ok("{\"ok\":true,\"free\":1,\"need\":53687091200,\"fits\":false,\"why\":\"space\",\"root\":\"/data\",\"drives\":[]}"));
+	CHECK(alone.offer().choices.empty());
+	CHECK_EQ(alone.offer().none, std::string("There is no other drive to use."));
+}
+
+TEST(a_queue_run_that_a_fat32_drive_cannot_take_says_so_and_offers_the_others) {
+	std::vector<DownloadSpec> jobs(1);
+	jobs[0].kind = "pmfile";
+	jobs[0].url = "a";
+	jobs[0].size = 5 * GB;
+	QueueRun run(jobs, "/mnt/usb0/dl");
+	run.next();
+	run.accept(ok("{\"ok\":true,\"free\":999999999999,\"need\":5368709120,\"fits\":false,\"why\":\"fat32\",\"fat32\":true,\"root\":\"/mnt/usb0\",\"drives\":["
+	              "{\"root\":\"/data\",\"folder\":\"/data/dl\",\"free\":107374182400,\"need\":5368709120,\"fits\":true}]}"));
+	const SpaceOffer offer = run.offer();
+	CHECK_EQ(offer.heading, std::string("Too big for this drive"));
+	CHECK_EQ(offer.body, std::string("USB 0 is FAT32, which cannot hold a file of 4 GB or more."));
+	CHECK_EQ(offer.choices.size(), size_t(1));
+	CHECK_EQ(offer.choices[0].label, std::string("Internal storage"));
 }
 
 TEST(a_failed_space_check_does_not_stop_the_downloads_and_other_failures_are_reported) {

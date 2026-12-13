@@ -134,7 +134,10 @@ Request signin_cancel(const std::string &provider);
 Request logout(const std::string &provider);
 Request settings();
 Request settings_change(const SettingsChange &change);
-Request space(const std::string &folder, int64_t need, int64_t archive);
+// Room for downloads about to be queued. need: their bytes, archive: how many of those are archives (unpacked too, so they
+// need room twice), files: how many files (each takes part of a cluster more), largest: the biggest one (FAT32 holds under 4 GiB),
+// drives: also say which other drives hold them (the same accounting). Fields that are 0 are not sent.
+Request space(const std::string &folder, int64_t need, int64_t archive, int64_t files = 0, int64_t largest = 0, bool drives = false);
 Request dirs(const std::string &path);
 Request mkdir(const std::string &path);
 

@@ -197,8 +197,15 @@ Request settings_change(const SettingsChange &change) {
 	return post_request("settings", std::move(form));
 }
 
-Request space(const std::string &folder, int64_t need, int64_t archive) {
-	return get_request("space?folder=" + encode_component(folder) + "&need=" + number(need) + "&archive=" + number(archive));
+Request space(const std::string &folder, int64_t need, int64_t archive, int64_t files, int64_t largest, bool drives) {
+	std::string path = "space?folder=" + encode_component(folder) + "&need=" + number(need) + "&archive=" + number(archive);
+	if (files > 0)
+		path += "&files=" + number(files);
+	if (largest > 0)
+		path += "&largest=" + number(largest);
+	if (drives)
+		path += "&drives=1";
+	return get_request(path);
 }
 
 Request dirs(const std::string &path) { return get_request("dirs?path=" + encode_component(path), 10000); }
