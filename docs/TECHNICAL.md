@@ -508,8 +508,11 @@ could not be written is not started (`500 record`).
 
 A note is only about what is left after it, so: deleting those files again turns a `P` into an `X` while it runs (and the
 items stay partial meanwhile); when that deletion takes nothing the note is the `P` it was; when it takes everything the note
-is gone. A download that is accepted at, below or around the place of a note writes over what was left, so the note goes
-(and the items are listed again); the new files are not marked as partly deleted.
+is gone. A download that finishes successfully (downloaded and, if it unpacks, unpacked) wrote its own file new: the notes at or
+inside that file's path go (and the items are listed again). Nothing goes when it is accepted, cancelled or fails, nor when it
+found its file there already. A note around it stays: a new file in a folder that was partly deleted does not bring back what
+is missing, so the folder and what is in it stay `partial` until the rest is deleted (then a new download is whole). A link's
+download, whose name is not known when it is accepted, counts with the path it has when it ends.
 
 Each deletion is logged with its path and bytes (`installs: deleted ... at the user's request (N bytes, M downloads)`),
 and a refusal or a partial deletion says so in the log.
@@ -571,12 +574,17 @@ the console registered runs from it, or from anything inside it:
    must not name them either, and `/data/shadowmount/config.ini` gives the folders SMP scans (`[scan]` `path=`, which
    replace the built-in `/data/homebrew`, `/data/etaHEN/games`, `/mnt/usb0-7` and `/mnt/ext0-1` with their `homebrew` and
    `etaHEN/games`, and `depth=`, 1 or 2, or the old `recursive_scan=1`, which is 2): a game folder or image that lies within the reach of a scan folder will be run
-   by SMP, so it stays (`in_place`). A settings file that cannot be understood is `unchecked`.
+   by SMP, so it stays (`in_place`). A settings file that cannot be understood is `unchecked`. This errs safe: a single
+   value this parser rejects (a scan path or `global_path` that is not absolute, or too long; a `recursive_scan` that is not
+   on/off; a line too long to read), even one SMP itself might accept, makes every deletion with a game folder or image in it
+   (or a fakelib, see 5) refuse as `unchecked` ("Its settings could not be read.") until the file is fixed.
 5. The folder SMP lays over every backported game, its global fakelib (`[fakelib]` `global_path=`, or the old
    `global_fakelib_path=`; `/data/shadowmount/fakelib` without either), is also read from `config.ini`, whether or not
    the feature is on: files that hold it or lie inside it stay (`in_place`: "ShadowMountPlus uses a folder in these files for
    its fakelib files, so they stay."). No list of SMP names it, so this is checked even when no game is in the files
-   (an unreadable settings file is only a doubt when there is a game to be sure about).
+   (an unreadable settings file is a doubt when there is a game to be sure about, or when the files hold what a fakelib is
+   made of: a folder called `fakelib` or `fakelib2`, or `.prx`/`.sprx` files; packages and archives without either stay
+   deletable).
 
 The decision to delete a package or an archive without SMP is deliberate: nothing a game runs from is in them. The
 console's own records (`app.db`) carry no path and are not used.

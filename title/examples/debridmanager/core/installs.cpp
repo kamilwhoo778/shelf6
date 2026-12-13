@@ -254,7 +254,9 @@ void InstallsMonitor::follow_deletes() {
 	}
 }
 
-// The run of the service whose entries the list carries now (0 when it lists none)
+// The run of the service whose entries the list carries now (0 when it lists none). Taking the last entry's epoch relies on the
+// service giving every entry its own single epoch (one per start, interrupted entries included): it never lists entries of an
+// earlier run under their old epoch.
 int64_t InstallsMonitor::current_epoch() const {
 	return value_.deletes.empty() ? 0 : value_.deletes.back().epoch;
 }
