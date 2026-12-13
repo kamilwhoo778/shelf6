@@ -375,7 +375,7 @@ int smp_dismiss(const char *path, sbuf *out);  // POST /api/installs/dismiss: of
 int smp_delete_files(const char *path, int job_id, int preview, const char *token, sbuf *out);
 int smp_job_deleting(int job_id);              // 1 while a deletion the user asked for is going to take this download's files
 int smp_path_deleting(const char *path);          // 1 while a deletion the user asked for is going to take files at or around this path
-void smp_output_renewed(const char *path);        // a download that writes at this path was accepted: notes that files there are only partly left are dropped
+void smp_output_renewed(const char *path);        // a download finished successfully at this path: notes at or inside it that files are only partly left are dropped
 int smp_scan(void);                           // asks ShadowMountPlus to scan again (after a title update): 1 when it answered
 int smp_game_path(const char *title_id, char *path, size_t len); // where it lists a title from: 1 when it answered, path "" if not listed
 void smp_icon(http_req *r);                   // GET /api/installs/icon?path=

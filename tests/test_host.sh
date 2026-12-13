@@ -2899,12 +2899,42 @@ if [[ $(id -u) != 0 ]]; then
     check "partial: (the deletion ends)" cwait_delete "$c17_id" 20
     cexpect "partial: ... it could not remove more (failed, kept)" "kept failed" "$(rp "$(cresult "$c17_id")" 'd["code"], d["state"]' | cut -d' ' -f2-)"
     check "partial: ... the note is the P it was, and the item still says it is partly there and is not being deleted" bash -c "grep -q '^P	$c17\$' '$work/app-clean/installs.txt' && ! grep -q '^X' '$work/app-clean/installs.txt' && [[ \$(cfield CleanPart partial) == True && \$(cfield CleanPart deleting) == False ]]"
-    # a download that is accepted into that place writes over what was left: the note goes (the new files are not partly deleted)
-    c17new=$(cpost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/2048" --data-urlencode "folder=$cdl" \
+    # a download into a folder inside it, accepted and then cancelled, does not make the game whole: the note stays the P it was, the
+    # item stays partial and cannot be installed, and so it is after a restart
+    chmod 755 "$c17"   # a download can make its folder in it now (sce_sys still keeps its files)
+    c17new=$(cpost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((40 * 1048576))?rate=2000000" \
+        --data-urlencode "folder=$cdl" -d subdir=clean17/CleanPart/newer -d name=fresh.bin | jq_ 'd["id"]')
+    check "partial: (a download into a folder inside it is accepted)" bash -c "[[ $c17new =~ ^[0-9]+\$ ]]"
+    sleep 1
+    check "partial: ... while it downloads, the note is still the P (installs.txt)" grep -q "^P	$c17\$" "$work/app-clean/installs.txt"
+    cpost jobs/cancel -d id="$c17new" > /dev/null
+    check "partial: (it is cancelled)" cwait_job "$c17new" cancelled 20
+    cpost jobs/remove -d id="$c17new" > /dev/null
+    cpost installs/rescan -X POST > /dev/null; sleep 3
+    check "partial: a cancelled download inside it leaves the note the P it was" bash -c "grep -q '^P	$c17\$' '$work/app-clean/installs.txt' && ! grep -q '^X' '$work/app-clean/installs.txt'"
+    cexpect "partial: ... the item is still partly there and cannot be installed" "True False" "$(cfield CleanPart partial) $(cfield CleanPart can_install)"
+    r=$(cpost installs/add -w ' %{http_code}' --data-urlencode "path=$c17")
+    cexpect "partial: ... and installing it is refused (409, partial)" "409 partial" "$(rp "$r" 'd["code"]')"
+    kill "$cpid" 2>/dev/null || true
+    wait "$cpid" 2>/dev/null || true
+    env "${cenv[@]}" "$bin" >> "$work/app-clean.log" 2>&1 &
+    cpid=$!
+    pids+=($cpid)
+    for _ in $(seq 50); do curl -s "$cbase/api/status" > /dev/null && break; sleep 0.1; done
+    check "partial: (after a restart it is listed again)" cwait_item CleanPart 20
+    check "partial: ... after a restart the note is still the P" grep -q "^P	$c17\$" "$work/app-clean/installs.txt"
+    cexpect "partial: ... the item is still partly there and cannot be installed" "True False" "$(cfield CleanPart partial) $(cfield CleanPart can_install)"
+    r=$(cpost installs/add -w ' %{http_code}' --data-urlencode "path=$c17")
+    cexpect "partial: ... and installing it is still refused (409, partial)" "409 partial" "$(rp "$r" 'd["code"]')"
+    # one that finishes there does not either: a new file in the folder does not bring back what is missing from it
+    c17fin=$(cpost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/2048" --data-urlencode "folder=$cdl" \
         -d subdir=clean17/CleanPart/newer -d name=fresh.bin | jq_ 'd["id"]')
-    check "partial: a download accepted into the place drops the note that it is partly there (installs.txt)" bash -c "! grep -q '^[XP]	$c17\$' '$work/app-clean/installs.txt'"
-    cpost jobs/cancel -d id="$c17new" > /dev/null; sleep 1; cpost jobs/remove -d id="$c17new" > /dev/null
-    chmod 755 "$c17" "$c17/sce_sys"
+    check "partial: (a download into a folder inside it finishes)" cwait_job "$c17fin" done 30
+    sleep 1; cpost installs/rescan -X POST > /dev/null; sleep 3
+    check "partial: ... the note is still the P: a finished download inside it is not the whole of it" grep -q "^P	$c17\$" "$work/app-clean/installs.txt"
+    cexpect "partial: ... the item is still partly there and cannot be installed" "True False" "$(cfield CleanPart partial) $(cfield CleanPart can_install)"
+    cpost jobs/remove -d id="$c17fin" > /dev/null
+    chmod 755 "$c17/sce_sys"
     r=$(cdelp "$c17")
     cexpect "partial: once the folder can be written to, deleting again takes the rest" "200 True -" "$(rp "$r" 'd["ok"], d["error"] or "-"')"
     check "partial: ... and the folder is gone, and nothing is written down about it any more" bash -c "test ! -e '$c17' && ! grep -q 'CleanPart' '$work/app-clean/installs.txt'"
@@ -3158,6 +3188,14 @@ check "fakelib: ... when it uses another folder they may go (200)" test "$(rp "$
 rm -f "$cdata/shadowmount/config.ini"
 r=$(cquery -d "job=$c28job")
 check "fakelib: ... and with no settings its own folder is not in them (200)" test "$(rp "$r" 'd["ok"]')" = "200 True"
+printf '[fakelib]\nglobal_path = relative/libs\n' > "$cdata/shadowmount/config.ini"
+r=$(cquery -d "job=$c28job")
+check "fakelib: settings that cannot be read, and .sprx files in them: they stay (409, unchecked)" \
+    test "$(rp "$r" 'd["code"], d["error"]')" = "409 unchecked Debrid Manager can't check that the console doesn't run a game from these files, so they stay. Its settings could not be read."
+mv "$cdl/clean28/mylibs/libkernel.sprx" "$cdl/clean28/mylibs/libkernel.bin"
+r=$(cquery -d "job=$c28job")
+check "fakelib: ... a package with no such files may still go while they cannot be read (200)" test "$(rp "$r" 'd["ok"]')" = "200 True"
+rm -f "$cdata/shadowmount/config.ini"
 cdelj "$c28job" > /dev/null
 
 # what is measured last is what goes: a file that comes while ShadowMountPlus is being asked about the games is in the last measure
@@ -3212,6 +3250,50 @@ r=$(cresult "$c30_id")
 check "resume: it took both downloads of the folder (done, 2)" test "$(rp "$r" 'd["ok"], d["removed_jobs"]')" = "200 True 2"
 cpost jobs/cancel -d "id=$c30y" > /dev/null; sleep 1; cpost jobs/remove -d "id=$c30y" > /dev/null
 rm -rf "$cdl/mvsrc"
+
+# --- a download whose own file is exactly where a deletion left a note: only one that finishes makes it whole again. A deletion of a
+# package is stopped by a crash (its X note stays), and the package is gone as the crash left it.
+cmkpack clean31.zip "pkg,CLEAN31-A.pkg,PPSA9CV01,base,01.000.000"
+c31job=$(cfetch clean31.zip clean31)
+check "renewed: (a package)" cwait_item CLEAN31-A.pkg 15
+c31a=$(cpath CLEAN31-A.pkg)
+cp "$c31a" "$work/served/clean31-a.pkg"   # the same package, to be downloaded again
+true > "$work/clean-hold"
+r=$(cquery --data-urlencode "path=$c31a"); c31_tok=$(rp "$r" 'd["token"]'); c31_tok=${c31_tok#* }
+r=$(cpost installs/delete -w ' %{http_code}' --data-urlencode "path=$c31a" -d "token=$c31_tok")
+check "renewed: (the deletion is accepted and waits)" test "$(rp "$r" 'd["deleting"]')" = "202 True"
+kill -9 "$cpid" 2>/dev/null || true
+wait "$cpid" 2>/dev/null || true
+rm -f "$work/clean-hold"
+env "${cenv[@]}" "$bin" >> "$work/app-clean.log" 2>&1 &
+cpid=$!
+pids+=($cpid)
+for _ in $(seq 50); do curl -s "$cbase/api/status" > /dev/null && break; sleep 0.1; done
+check "renewed: (after the crash the package is listed, partly there)" bash -c "cwait_item CLEAN31-A.pkg 20 && [[ \$(cfield CLEAN31-A.pkg partial) == True ]] && grep -q '^X	$c31a\$' '$work/app-clean/installs.txt'"
+rm -f "$c31a"
+# the same file downloaded again, cancelled before it ends: the note stays
+c31x=$(cpost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((40 * 1048576))?rate=2000000" \
+    --data-urlencode "folder=$cdl" -d subdir=clean31 -d name=CLEAN31-A.pkg | jq_ 'd["id"]')
+check "renewed: (a download of exactly that file is accepted)" bash -c "[[ $c31x =~ ^[0-9]+\$ ]]"
+sleep 1
+cpost jobs/cancel -d id="$c31x" > /dev/null
+check "renewed: (it is cancelled)" cwait_job "$c31x" cancelled 20
+cpost jobs/remove -d id="$c31x" > /dev/null
+cpost installs/rescan -X POST > /dev/null; sleep 3
+check "renewed: a cancelled download of exactly that file leaves the note (installs.txt)" grep -q "^X	$c31a\$" "$work/app-clean/installs.txt"
+# downloaded again to the end: what is there is new, so the note goes and the package is whole
+c31y=$(cpost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/local/clean31-a.pkg" \
+    --data-urlencode "folder=$cdl" -d subdir=clean31 -d name=CLEAN31-A.pkg | jq_ 'd["id"]')
+check "renewed: (the download of exactly that file finishes)" cwait_job "$c31y" done 30
+sleep 1; cpost installs/rescan -X POST > /dev/null
+check "renewed: (the package is listed again)" cwait_item CLEAN31-A.pkg 20
+check "renewed: one that finished drops the note (installs.txt)" bash -c "! grep -q 'CLEAN31-A' '$work/app-clean/installs.txt'"
+cwait_field CLEAN31-A.pkg partial False 10 > /dev/null || true
+cexpect "renewed: ... and the package is whole: not partial, installable, not being deleted" "False True False" \
+    "$(cfield CLEAN31-A.pkg partial) $(cfield CLEAN31-A.pkg can_install) $(cfield CLEAN31-A.pkg deleting)"
+cpost jobs/remove -d id="$c31y" > /dev/null
+r=$(cdel CLEAN31-A.pkg)
+check "renewed: (it can be deleted)" test "$(rp "$r" 'd["ok"]')" = "200 True"
 
 # --- refused: what is not a download's file (a path outside, a link, the download folder itself, '..'), nothing changes
 cmkpack clean8.zip "game,CleanSwap,PPSA9C801,01.000.000"

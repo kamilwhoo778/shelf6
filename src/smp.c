@@ -2316,15 +2316,19 @@ static void roots_dirty(const char *root) {
     pthread_mutex_unlock(&g_lock);
 }
 
-// A download was accepted that will write at path: what an earlier deletion left there is written over or sits beside what comes, so
-// the notes that files at or around path are only partly there are dropped (and the items listed again), or the new, whole files
-// would be marked as partly deleted too. A deletion that is running keeps its own note.
+// A download finished successfully and wrote its file at path (dl.c tells this once it is downloaded and, if it unpacks, unpacked;
+// never when it is accepted, cancelled or fails): what an earlier deletion left at that path or inside it is written over, so the notes
+// that files there are only partly left are dropped (and the items listed again). Notes around path stay: one new file in a folder
+// that was partly deleted does not bring back what is missing from it, and the folder stays partial until the rest is deleted. A
+// deletion that is running keeps its own note.
 void smp_output_renewed(const char *path) {
     if (!path || path[0] != '/') return;
+    char real[PATH_MAX];
+    if (!realpath(path, real)) real[0] = 0;
     int dropped = 0;
     pthread_mutex_lock(&g_lock);
     for (int i = g_npend - 1; i >= 0; i--)
-        if (!g_pend[i].live && overlaps(path, g_pend[i].path)) {
+        if (!g_pend[i].live && (inside(path, g_pend[i].path) || (real[0] && inside(real, g_pend[i].path)))) {
             for (int k = 0; k < g_nitems; k++)
                 if (overlaps(g_items[k].path, g_pend[i].path)) roots_dirty_locked(g_items[k].root);
             pend_drop_locked(i);
@@ -2934,6 +2938,7 @@ typedef struct {
     int ngames, games_over;         // game folders and images in it (and around it): what could run from it
     char games[SC_GAMES][1800];
     int folder_games;               // game folders (not images) inside it
+    int libs;                       // a folder called fakelib or fakelib2, or .prx or .sprx files, in it: what a fakelib is made of
     char token[24];
     int del_id;                     // SC_COMMIT: the record of the deletion that was queued
 } scope_t;
@@ -3050,9 +3055,11 @@ static void walk(const char *path, int depth, walk_t *w) {
         if (S_ISREG(st.st_mode)) {
             w->bytes += st.st_size;
             if (is_image_name(base_name(path))) game_found(w->sc, path);
+            if (ends_with(path, ".prx") || ends_with(path, ".sprx")) w->sc->libs = 1;
         }
         return;
     }
+    if (is_fakelib_name(base_name(path))) w->sc->libs = 1;
     if (depth > 40 || st.st_dev != w->dev) {
         w->incomplete = 1;
         return;
@@ -3235,12 +3242,13 @@ static int prove_no_game(const scope_t *sc, refusal *r) {
         return -1;
     }
     // The folder it lays over backported games (its global fakelib) is something the console runs from, though no list names it: it
-    // stays when the files hold it or sit inside it. (A game in the files is what needs it to answer; this only reads its settings,
-    // and an unreadable file is only a doubt when there is a game to be sure about.)
+    // stays when the files hold it or sit inside it. (A game in the files is what needs it to answer; this only reads its settings.
+    // An unreadable file is a doubt when there is a game to be sure about, or when the files hold what a fakelib is made of: a folder
+    // called fakelib or fakelib2, or .prx or .sprx files. Packages and archives without either stay deletable.)
     {
         scan_cfg *fc = malloc(sizeof *fc);
-        int touched = 0;
-        if (fc && !scan_load(fc) && fc->fakelib[0]) {
+        int touched = 0, unread = !fc || scan_load(fc);
+        if (!unread && fc->fakelib[0]) {
             char rr[PATH_MAX];
             touched = scope_touches(sc, fc->fakelib) || (realpath(fc->fakelib, rr) && scope_touches(sc, rr));
         }
@@ -3248,6 +3256,10 @@ static int prove_no_game(const scope_t *sc, refusal *r) {
         if (touched) {
             refuse(r, 409, "in_place", "ShadowMountPlus uses a folder in these files for its fakelib files, so they stay.");
             return 1;
+        }
+        if (unread && sc->libs) {
+            refuse(r, 409, "unchecked", CANT_CHECK " Its settings could not be read.");
+            return -1;
         }
     }
     if (!sc->ngames) return 0; // nothing a game can run from
@@ -3532,7 +3544,7 @@ static int scope_smp_busy(scope_t *sc, refusal *r) {
 static int scope_measure(scope_t *sc, refusal *r) {
     sc->bytes = 0;
     sc->files = sc->folders = 0;
-    sc->ngames = sc->games_over = sc->folder_games = 0;
+    sc->ngames = sc->games_over = sc->folder_games = sc->libs = 0;
     for (int i = 0; i < sc->nt; i++) {
         struct stat st;
         walk_t w;

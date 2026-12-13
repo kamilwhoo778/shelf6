@@ -76,6 +76,8 @@ typedef struct job {
     int unpacked;    // an archive that was unpacked completely (no warning): what it held is on disk now, runtime only
     long long unpack_need; // bytes unpacking it needs, once the archive has said so (runtime only): moving it counts on this
     long long unpack_largest; // the biggest file in it (runtime only): a FAT32 drive does not take one of 4 GiB
+    int renewed;     // it finished successfully and smp.c is still to be told what it wrote (runtime only, see renew_outputs)
+    int found_there; // its file was there already and it did not write it: its end tells smp.c nothing (runtime only)
 } job;
 
 static job *g_jobs[MAX_JOBS];
@@ -1996,14 +1998,38 @@ static int same_set(const job *o, const job *j, const char *dir, const char *key
 static void completed_locked(job *j) {
     j->complete = 1;
     j->waiting_parts = 0;
+    j->renewed = !j->found_there;
     j->finished_ms = plat_now_ms();
     j->remove_after_ms = g_auto_remove ? j->finished_ms + test_env_int("DEBRID_TEST_AUTO_REMOVE_MS", 30000) : 0;
 }
 
-// The file is there: unpack it if it is an archive, once the other parts of its set are there too.
-static void finish_download(job *j) {
+// The jobs that finished successfully (downloaded and, if they unpack, unpacked) tell smp.c what they wrote, at their own path as it
+// is now (a link's name is known by then, and a job that was moved has its new place): notes that an earlier deletion left only part
+// of the files at or inside that path are dropped there. Never around it: one new file in a folder that was partly deleted does not
+// bring back what is missing from it. A job that is cancelled or fails tells nothing. Called without g_lock (smp.c takes its own lock
+// and writes a file).
+static void renew_outputs(void) {
+    pthread_mutex_lock(&g_lock);
+    int n = 0;
+    for (int i = 0; i < g_njobs; i++) n += g_jobs[i]->renewed != 0;
+    char (*paths)[1800] = n ? malloc((size_t)n * sizeof *paths) : NULL;
+    int k = 0;
+    for (int i = 0; paths && i < g_njobs; i++)
+        if (g_jobs[i]->renewed) {
+            g_jobs[i]->renewed = 0;
+            snprintf(paths[k++], sizeof paths[0], "%s", g_jobs[i]->path);
+        }
+    pthread_mutex_unlock(&g_lock);
+    for (int i = 0; i < k; i++) smp_output_renewed(paths[i]);
+    free(paths);
+}
+
+// The file is there (wrote: this job wrote it, else it found it there): unpack it if it is an archive, once the other parts of its set
+// are there too.
+static void finish_download(job *j, int wrote) {
     char dir[1800], key[600];
     pthread_mutex_lock(&g_lock);
+    j->found_there = !wrote;
     j->flags = 0;
     j->complete = j->waiting_parts = 0;
     j->unpacked = 0;
@@ -2030,6 +2056,7 @@ static void finish_download(job *j) {
     save_queue_locked();
     pthread_cond_broadcast(&g_cv);
     pthread_mutex_unlock(&g_lock);
+    renew_outputs();
 }
 
 static void post_progress(void *ctx, long long done, long long total) {
@@ -2116,6 +2143,7 @@ static void run_unpack(job *j) {
     j->finished_ms = plat_now_ms();
     save_queue_locked();
     pthread_mutex_unlock(&g_lock);
+    renew_outputs();
 }
 
 // ---------- moving a download to another drive ----------
@@ -2421,7 +2449,7 @@ static void run_job(job *j) {
         j->total = j->done = st.st_size;
         snprintf(j->note, sizeof j->note, "already there, not downloaded again");
         pthread_mutex_unlock(&g_lock);
-        finish_download(j);
+        finish_download(j, 0);
         return;
     }
     plat_log("job %d: start %s", j->id, j->path);
@@ -2494,7 +2522,7 @@ static void run_job(job *j) {
             pthread_mutex_lock(&g_lock);
             j->note[0] = 0;
             pthread_mutex_unlock(&g_lock);
-            finish_download(j);
+            finish_download(j, 1);
             return;
         }
         if (r == T_NOSPACE) { // retrying cannot help: the user picks another folder (or makes room)
@@ -2691,11 +2719,7 @@ int dl_add(const char *kind, long long item_id, long long file_id, const char *u
     int id = j->id;
     save_queue_locked();
     pthread_cond_broadcast(&g_cv);
-    char at[1900]; // where it writes (a link whose name is not known yet: its folder)
-    snprintf(at, sizeof at, "%s", j->name[0] ? j->path : "");
-    if (!j->name[0] && j->subdir[0]) snprintf(at, sizeof at, "%s/%s", j->folder, j->subdir);
     pthread_mutex_unlock(&g_lock);
-    smp_output_renewed(at); // what an earlier deletion left there is not what this makes (file I/O: not under the lock)
     plat_log("job %d: queued %s", id, j->path);
     return id;
 }
