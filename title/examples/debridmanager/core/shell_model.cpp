@@ -31,17 +31,23 @@ const char *provider_id(SectionId id) {
 	}
 }
 
-SectionId cycle_section(SectionId current, int delta) {
-	int n = (static_cast<int>(current) + delta) % kSectionCount;
-	if (n < 0)
-		n += kSectionCount;
-	return static_cast<SectionId>(n);
-}
-
 SectionId step_section(SectionId current, int delta) {
 	int n = std::clamp(static_cast<int>(current) + delta, 0, kSectionCount - 1);
 	return static_cast<SectionId>(n);
 }
+
+// ---------- tabs ----------
+
+int tab_after(const Tabs &tabs, int delta, bool dialog_open) {
+	if (dialog_open || tabs.count < 2 || delta == 0)
+		return -1;
+	int n = (tabs.index + (delta > 0 ? 1 : -1)) % tabs.count;
+	if (n < 0)
+		n += tabs.count;
+	return n;
+}
+
+const char *tab_hint(const Tabs &tabs, bool dialog_open) { return dialog_open || tabs.count < 2 ? nullptr : tabs.hint; }
 
 // ---------- back ----------
 

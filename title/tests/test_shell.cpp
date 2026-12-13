@@ -5,6 +5,7 @@
 #include "source.hpp"
 
 #include <cmath>
+#include <vector>
 
 using namespace dm;
 
@@ -20,15 +21,10 @@ static json::Value parse_or_die(const char *text) {
 	return r.value;
 }
 
-TEST(sections_cycle_and_step) {
+TEST(sections_step_on_the_rail_and_stop_at_its_ends) {
 	CHECK_EQ(kSectionCount, 6);
-	CHECK(cycle_section(SectionId::TorBox, 1) == SectionId::RealDebrid);
-	CHECK(cycle_section(SectionId::Settings, 1) == SectionId::TorBox);
-	CHECK(cycle_section(SectionId::TorBox, -1) == SectionId::Settings);
-	CHECK(cycle_section(SectionId::Downloads, -1) == SectionId::Premiumize);
-	CHECK(cycle_section(SectionId::Downloads, 6) == SectionId::Downloads);
-	CHECK(cycle_section(SectionId::Downloads, -13) == SectionId::Premiumize);
-	// the rail stops at its ends
+	CHECK(step_section(SectionId::TorBox, 1) == SectionId::RealDebrid);
+	// the rail stops at its ends (L1 and R1 no longer move it: see the tabs tests)
 	CHECK(step_section(SectionId::TorBox, -1) == SectionId::TorBox);
 	CHECK(step_section(SectionId::Settings, 1) == SectionId::Settings);
 	CHECK(step_section(SectionId::Install, 1) == SectionId::Settings);
@@ -269,6 +265,101 @@ TEST(startup_screen_the_page_closes_by_itself_when_the_screen_carries_on) {
 	d.no_loader = false;
 	d.reason = "The payload loader did not accept the Debrid Manager service. Start it again, then choose Try again.";
 	CHECK(screen.update(d, false, false, false) == E::GuideEnded);
+}
+
+// ---------- L1 / R1 belong to tabbed views: Settings' five pages, never the left menu ----------
+
+// What the shell does with L1/R1 (kit/app.cpp update_shell and draw_hints ask exactly these functions): a section is whatever tabs() it reports
+// and whether a dialog is open; the shell goes to tab_after() and the hint bar to tab_hint(). The sections that have tabs are those that say so.
+struct FakeShellSection {
+	SectionId id;
+	Tabs tabs;       // none (count 0) unless the section has tabbed pages
+	bool dialog = false;
+};
+
+// One frame of the shell, as app.cpp does it: R1 (+1) or L1 (-1) pressed with `zone`, returns where the pages and the rail are afterwards
+struct ShellAfter {
+	SectionId section;
+	Zone zone;
+	int page;
+};
+static ShellAfter press(std::vector<FakeShellSection> &sections, SectionId current, Zone zone, int delta) {
+	FakeShellSection &s = sections[static_cast<size_t>(current)];
+	const int target = tab_after(s.tabs, delta, s.dialog);
+	if (target >= 0)
+		s.tabs.index = target;   // goto_tab
+	return {current, zone, s.tabs.index};
+}
+
+static std::vector<FakeShellSection> all_sections() {
+	std::vector<FakeShellSection> v;
+	for (int i = 0; i < kSectionCount; i++) {
+		FakeShellSection s;
+		s.id = static_cast<SectionId>(i);
+		if (s.id == SectionId::Settings)
+			s.tabs = Tabs{5, 0, "Switch page"};   // Accounts, Downloads, Display, Service and updates, About
+		v.push_back(s);
+	}
+	return v;
+}
+
+TEST(tabs_in_settings_step_and_wrap_from_the_content_and_from_the_rail) {
+	for (Zone zone : {Zone::Content, Zone::Rail}) {
+		std::vector<FakeShellSection> sections = all_sections();
+		ShellAfter a = press(sections, SectionId::Settings, zone, -1);   // L1 on the first page wraps to the last
+		CHECK_EQ(a.page, 4);
+		CHECK(a.section == SectionId::Settings);
+		CHECK(a.zone == zone);
+		a = press(sections, SectionId::Settings, zone, 1);               // R1 on the last page wraps to the first
+		CHECK_EQ(a.page, 0);
+		for (int expect : {1, 2, 3, 4, 0, 1})
+			CHECK_EQ(press(sections, SectionId::Settings, zone, 1).page, expect);
+		for (int expect : {0, 4, 3, 2, 1, 0})
+			CHECK_EQ(press(sections, SectionId::Settings, zone, -1).page, expect);
+	}
+}
+
+TEST(tabs_elsewhere_l1_and_r1_change_nothing) {
+	for (SectionId id : {SectionId::TorBox, SectionId::RealDebrid, SectionId::Premiumize, SectionId::Downloads, SectionId::Install}) {
+		for (Zone zone : {Zone::Content, Zone::Rail}) {
+			std::vector<FakeShellSection> sections = all_sections();
+			for (int delta : {1, -1}) {
+				const ShellAfter a = press(sections, id, zone, delta);
+				CHECK(a.section == id);      // the left menu stays where it was
+				CHECK(a.zone == zone);       // and so does the focus
+				CHECK_EQ(a.page, 0);
+			}
+			CHECK_EQ(tab_after(sections[static_cast<size_t>(id)].tabs, 1, false), -1);
+			CHECK(tab_hint(sections[static_cast<size_t>(id)].tabs, false) == nullptr);
+		}
+	}
+	CHECK_EQ(tab_after(Tabs{}, 1, false), -1);
+	CHECK_EQ(tab_after(Tabs{1, 0, "Switch page"}, 1, false), -1);   // a single tab has nowhere to go
+	CHECK_EQ(tab_after(Tabs{5, 2, "Switch page"}, 0, false), -1);
+}
+
+TEST(tabs_under_a_dialog_or_the_sign_in_card_l1_and_r1_do_nothing) {
+	std::vector<FakeShellSection> sections = all_sections();
+	sections[static_cast<size_t>(SectionId::Settings)].tabs.index = 2;
+	sections[static_cast<size_t>(SectionId::Settings)].dialog = true;   // a confirmation, the picker, the viewer or the sign-in card
+	for (Zone zone : {Zone::Content, Zone::Rail})
+		for (int delta : {1, -1})
+			CHECK_EQ(press(sections, SectionId::Settings, zone, delta).page, 2);
+	CHECK(tab_hint(sections[static_cast<size_t>(SectionId::Settings)].tabs, true) == nullptr);
+}
+
+TEST(tabs_the_hint_says_switch_page_in_settings_and_nowhere_else) {
+	const Tabs settings{5, 3, "Switch page"};
+	CHECK_EQ(std::string(tab_hint(settings, false)), std::string("Switch page"));
+	CHECK(tab_hint(settings, true) == nullptr);          // not while a dialog is open
+	CHECK(tab_hint(Tabs{}, false) == nullptr);           // no tabs: no hint
+	CHECK_EQ(std::string(Tabs{}.hint), std::string("Switch page"));
+	// "Switch section" is gone from every hint: nothing in the shell's words says it
+	const std::vector<FakeShellSection> sections = all_sections();
+	for (const FakeShellSection &s : sections) {
+		const char *h = tab_hint(s.tabs, false);
+		CHECK(h == nullptr || std::string(h) != "Switch section");
+	}
 }
 
 TEST(downloads_progress_adds_up_active_jobs) {

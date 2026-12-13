@@ -21,10 +21,23 @@ const char *section_label(SectionId id);
 // The service's id for a provider section ("torbox", "realdebrid", "premiumize"), nullptr for the others
 const char *provider_id(SectionId id);
 inline bool is_provider(SectionId id) { return provider_id(id) != nullptr; }
-// L1 is -1, R1 is +1. Wraps around both ends.
-SectionId cycle_section(SectionId current, int delta);
 // Moving the rail highlight with up/down: stops at the ends instead of wrapping
 SectionId step_section(SectionId current, int delta);
+
+// ---------- tabs ----------
+
+// debrid-manager: L1 and R1 belong to tabbed views, never to the left menu (up/down on it moves between sections). A section with tabs
+// (Settings: Accounts, Downloads, Display, Service and updates, About) reports them; the shell steps through them.
+struct Tabs {
+	int count = 0;                    // 0: the section has no tabs (the default of every section)
+	int index = 0;                    // the one shown
+	const char *hint = "Switch page"; // what the hint bar says for L1/R1
+};
+// Where L1 (delta -1) or R1 (+1) goes: the tab before or after `tabs.index`, wrapping at both ends; -1 when nothing happens: the
+// section has no tabs (or one), or a dialog or the sign-in card is open
+int tab_after(const Tabs &tabs, int delta, bool dialog_open);
+// The words for the L1/R1 hint, nullptr when the buttons do nothing now (so no hint)
+const char *tab_hint(const Tabs &tabs, bool dialog_open);
 
 // ---------- back ----------
 

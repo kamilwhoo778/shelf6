@@ -41,7 +41,7 @@ A left rail lists TorBox, Real-Debrid, Premiumize, Downloads, Install and Settin
 | ✕ | select, or the card's main action |
 | ○ | close the panel or dialog; on a screen, back to the list of sections |
 | △ / □ | search and sort in libraries; the other actions of a card elsewhere (the hint bar says which). From the left menu they work for the whole section: Search and Sort in a signed-in library, Clear finished in Downloads, Look again in Install |
-| L1 / R1 | previous and next section (not while a dialog or panel is open) |
+| L1 / R1 | previous and next page of a tabbed view: the five pages of Settings, from the left menu or from the page itself (not while a dialog or panel is open). Nowhere else; up and down on the left menu change section |
 | L2 / R2 | page up and down a library (hold to go faster) |
 | OPTIONS | the menu: Go to top, Refresh library and Close |
 | L3 + R3 held for a second | show or hide the frame-time readout (never saved) |

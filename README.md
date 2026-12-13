@@ -13,7 +13,7 @@ Debrid Manager is a full-screen app on the PS5 home screen. Sign in to your debr
 
 ## What it does
 
-- **Made for the controller.** The whole app is driven with the controller, and the buttons you can press are always shown at the bottom of the screen. L1 and R1 switch between TorBox, Real-Debrid, Premiumize, Downloads, Install and Settings.
+- **Made for the controller.** The whole app is driven with the controller, and the buttons you can press are always shown at the bottom of the screen. The left menu moves with up and down, and L1 and R1 switch the pages of Settings.
 - **Your whole library, loaded for you.** The cloud library of each connected service loads by itself, page after page. There is no Load more button. Search it, sort it by title, size or date, and narrow it with PS4, PS5, FPKG, PKG and PPSA filters (these look at names, they do not check a package). L2 and R2 move a screen at a time. Go to top and Refresh library are in OPTIONS.
 - **Sign in without typing.** Scan the QR code on the screen with a phone and approve it there.
 - **Downloads that keep going.** Download one file or a whole item. Downloads continue with the app closed. On the author's wired PS5 a 17.4 GB package finished in 190 seconds, about 91 MB/s, with the app closed. Your speed depends on the provider, your network and the storage you save to.

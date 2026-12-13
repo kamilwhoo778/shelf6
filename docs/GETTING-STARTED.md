@@ -35,7 +35,7 @@ The service, `debrid-manager.elf`, is inside the app. You do not send it to the 
 
 1. Make sure the payload loader is running, then open **Debrid Manager** from the home screen. The mark on the start screen turns while the app looks for its service. When none is running, the app sends the one it carries to the payload loader and waits for it to answer.
 2. If something is missing, the start screen says what in plain words. With no payload loader it stays short and offers **Getting started** (the steps below) and **Try again**. For other problems, fix what it says, then choose **Try again** or open the app again.
-3. The app opens on the first section. L1 and R1 move between sections, and the bottom of the screen always shows what each button does. Once a service is connected, its library loads by itself; L2 and R2 move a screen at a time, and **OPTIONS** has **Go to top** and **Refresh library**.
+3. The app opens on the first section. Up and down on the list of sections on the left choose a section, and the bottom of the screen always shows what each button does. Once a service is connected, its library loads by itself; L2 and R2 move a screen at a time, and **OPTIONS** has **Go to top** and **Refresh library**.
 
 Closing the app does not stop the service: downloads and installs carry on. A console restart does, so start the loader again and open the app.
 

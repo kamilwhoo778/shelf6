@@ -396,15 +396,13 @@ void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb)
 	const int shown_at_start = current_;
 
 	const bool dialog = section.dialog_open();
-	// L1 and R1 cycle the sections from anywhere (not under a dialog)
-	if (!dialog) {
-		if (input.is_pressed(hui::Action::page_next)) {
-			switch_section(static_cast<int>(cycle_section(current(), 1)), true, fb);
-			fb.play(Cue::tab);
-		} else if (input.is_pressed(hui::Action::page_prev)) {
-			switch_section(static_cast<int>(cycle_section(current(), -1)), true, fb);
-			fb.play(Cue::tab);
-		}
+	// debrid-manager: L1 and R1 belong to tabbed views: they switch the page of a section that has tabs (Settings), from the rail or from the
+	// content, and do nothing anywhere else (up and down on the rail move between sections). Not under a dialog or the sign-in card.
+	{
+		const int dir = input.is_pressed(hui::Action::page_next) ? 1 : input.is_pressed(hui::Action::page_prev) ? -1 : 0;
+		const int target = dir != 0 ? tab_after(section.tabs(), dir, dialog) : -1;
+		if (target >= 0)
+			section.goto_tab(target, fb);   // its own sound
 	}
 
 	Section &now = *sections_[static_cast<size_t>(current_)];
@@ -1079,9 +1077,9 @@ void App::draw_hints(DrawList &list, float alpha) const {
 			for (const RailShortcut &shortcut : rail_shortcuts(current(), section.rail_facts()))
 				hints.push_back({shortcut.button == RailButton::Triangle ? Button::triangle : Button::square, shortcut.label});
 		}
-		// debrid-manager: L1/R1 are ignored while a dialog or panel is open, so the hint goes too
-		if (!section.dialog_open())
-			hints.push_back({Button::l1, "Switch section", Button::r1});
+		// debrid-manager: L1/R1 switch the pages of a tabbed section (Settings) and do nothing elsewhere, nor while a dialog or panel is open
+		if (const char *label = tab_hint(section.tabs(), section.dialog_open()))
+			hints.push_back({Button::l1, label, Button::r1});
 		hints.push_back({Button::options, "Menu"});
 	}
 	hui::ui::GlyphStyle style = hui::ui::GlyphStyle::dark();

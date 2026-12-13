@@ -172,6 +172,12 @@ public:
 	bool focusable() const override { return true; }
 	bool dialog_open() const override { return confirm_open_ || confirm_amount_ > 0.02f || card_.visible() || picker_.visible() || viewer_.visible(); }
 	bool wants_rail() const override { return want_rail_; }
+	// L1 and R1 switch the five pages, from the rail (with Settings selected) as well as from the page itself
+	Tabs tabs() const override { return {kPages, static_cast<int>(page_)}; }
+	void goto_tab(int index, hui::ui::Feedback &fb) override {
+		if (index >= 0 && index < kPages)
+			goto_page(static_cast<Page>(index), fb);
+	}
 	std::span<const Hint> hints(bool) const override { return hints_; }
 	Rect focus_rect() const override { return focus_rect_; }
 
@@ -1056,7 +1062,7 @@ void SettingsSection::build_hints() {
 		return;
 	}
 	if (bar_) {
-		hints_.push_back({Button::dpad, "Switch page"});
+		hints_.push_back({Button::dpad, "Choose"});   // (L1/R1 "Switch page" is the shell's)
 		return;
 	}
 	if (rows_.empty())

@@ -157,10 +157,16 @@ public:
 	virtual bool back() { return false; }
 	// How many pages deep the section is (0: its first page)
 	virtual int depth() const { return 0; }
-	// A dialog or the details panel is open: ○ closes it before anything else, and L1/R1 are ignored
+	// A dialog or the details panel is open: ○ closes it before anything else, and L1/R1 are ignored (tabs)
 	virtual bool dialog_open() const { return false; }
 	// ← at the leftmost control: the section asks for the rail
 	virtual bool wants_rail() const { return false; }
+
+	// debrid-manager: L1/R1 switch tabs, and only tabs (never the rail's sections). A section with tabbed pages (Settings) says how many and
+	// which is shown (core/shell_model.hpp Tabs, count 0 = none, the default), and goto_tab() shows another one, with its own sound and
+	// reset. The shell calls it for L1/R1 whether the pad is on the rail or in the content, except while a dialog is open.
+	virtual Tabs tabs() const { return {}; }
+	virtual void goto_tab(int index, hui::ui::Feedback &feedback) {}
 
 	// The hints specific to this section (✕ Select, △ Search, ...). The shell adds ○ Back, L1/R1 and OPTIONS.
 	virtual std::span<const hui::ui::Hint> hints(bool focused) const { return {}; }

@@ -498,9 +498,9 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("atmosphere-focus-right", "The same screen with the focus moved to the right column: the light has followed", "cross,down,right", library_torbox) \
 	DM_SCENE_AT("atmosphere-focus-travel", "The focus has just moved from the left card to the right one (4 frames in): the bloom is on its way, the card lifts on the same spring", "cross,down,right", 166, library_torbox) \
 	DM_SCENE("atmosphere-focus-reduced", "The same with Reduce motion on: the light still sits on the focused card, no breathing, no travel", "cross,down,right", library_torbox_reduced) \
-	DM_SCENE_AT("transition-section-out", "R1 was pressed: the TorBox content fading out and sliding up, nothing of Real-Debrid yet (3 frames into the move)", "r1", 153, library_torbox) \
-	DM_SCENE_AT("transition-section-mid", "The swap point of the move: the old content is gone and the new one has not come yet, never two texts on top of each other (5 frames in)", "r1", 155, library_torbox) \
-	DM_SCENE_AT("transition-section-in", "Real-Debrid rising into place and fading in, nothing of TorBox left (7 frames in)", "r1", 157, library_torbox) \
+	DM_SCENE_AT("transition-section-out", "Down was pressed on the left menu: the TorBox content fading out and sliding up, nothing of Real-Debrid yet (3 frames into the move)", "down", 153, library_torbox) \
+	DM_SCENE_AT("transition-section-mid", "The swap point of the move: the old content is gone and the new one has not come yet, never two texts on top of each other (5 frames in)", "down", 155, library_torbox) \
+	DM_SCENE_AT("transition-section-in", "Real-Debrid rising into place and fading in, nothing of TorBox left (7 frames in)", "down", 157, library_torbox) \
 	DM_SCENE_AT("transition-panel-mid", "The details panel half open: scaling up from 96% and fading in over the dimmed grid", "cross,down,down,right,cross", 178, library_torbox) \
 	DM_SCENE_AT("frametime-overlay", "L3 + R3 held for a second: the frame-time readout top right (average, worst, a missed 16.7 ms flag) over the library", "", 300, frametime_overlay) \
 	DM_SCENE("library-details", "TorBox details panel of the long-named entry: Download all, As one ZIP and its files", "cross,down,down,right,cross", library_torbox) \
@@ -524,6 +524,9 @@ SceneSetup install_no_smp(const SceneEnv &env) { return install_scene(env, "inst
 	DM_SCENE("library-install", "Stream Install of a pkg file asks first, with what the install does", "cross,down,down,right,cross,down,triangle", library_torbox) \
 	DM_SCENE("library-sort", "The Sort menu (square): six orders, the current one marked", "cross,square,down", library_torbox) \
 	DM_SCENE("library-filters", "The quick filters PS5 and PKG on: the list narrows, the count reads N of M entries", "cross,up,right,cross,right,right,cross", library_torbox) \
+	DM_SCENE("settings-tabs-rail", "Settings selected on the left menu, R1 pressed twice: the Display page is shown, the tab strip followed, and the hint bar says L1/R1 Switch page", "r1,r1", settings_page) \
+	DM_SCENE("settings-tabs-wrap", "In the Accounts page, L1 is pressed: it wraps to the last page, About", "cross,l1", settings_page) \
+	DM_SCENE("library-no-tabs", "R1 then L1 in TorBox: nothing changes, the section stays and the hint bar has no L1/R1", "r1,l1", library_torbox) \
 	DM_SCENE("settings-accounts", "Settings > Accounts: TorBox signed in with its name, plan and expiry, Real-Debrid signed out, Premiumize not available in this build", "cross,down", settings_accounts) \
 	DM_SCENE("settings-signout", "Sign out asks first, with the safe choice focused", "cross,cross", settings_accounts) \
 	DM_SCENE("signin-qr", "A provider's sign-in card: the QR code, the user code in mono, the address, the amber scan line and the waiting dots", "cross,cross", signin_qr) \
