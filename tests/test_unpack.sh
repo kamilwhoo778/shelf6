@@ -138,5 +138,27 @@ case_dir; cp "$fx"/old.part*.rar "$c/"
 run "$c" old.part1.rar 1 1000
 check "too little space: refused, nothing removed (rc $rc $out)" bash -c "[[ $rc == 2 && '$out' == *space* ]] && [[ -f $c/old.part1.rar ]]"
 
+# The room it takes is what the archive says comes out of it, not the size of the download: a few KB of zeros that
+# unpack to 5 MB, and a rar set whose files are larger than its parts.
+case_dir; head -c 5000000 /dev/zero > "$work/zeros.bin"; mkzip "$c/zeros.zip" "zeros.bin=$work/zeros.bin"; rm -f "$work/zeros.bin"
+run "$c" zeros.zip 1 1000000
+check "zip of 5 MB of zeros, 1 MB free: refused for what is in it, naming it (rc $rc $out)" \
+    bash -c "[[ $rc == 2 && '$out' == *'needs 5 MB, 1 MB free'* ]] && [[ -f $c/zeros.zip && \$(ls $c | wc -l) -eq 1 ]]"
+run "$c" zeros.zip 1 4999999
+check "zip: one byte short is refused (rc $rc)" test $rc -eq 2
+run "$c" zeros.zip 1 5000000
+check "zip: exactly what it unpacks to is enough (rc $rc $out)" bash -c "[[ $rc == 0 && -s $c/zeros.bin && ! -e $c/zeros.zip ]]"
+
+case_dir; cp "$fx"/new.part*.rar "$c/"
+run "$c" new.part01.rar 1 135000
+check "rar, eight parts: more free than the parts weigh (132088) but less than what comes out is refused (rc $rc $out)" \
+    bash -c "[[ $rc == 2 && '$out' == *needs* ]] && [[ -f $c/new.part01.rar && \$(ls $c | wc -l) -eq 8 ]]"
+run "$c" new.part01.rar 1 1000000
+check "rar, eight parts: with room for what comes out it unpacks (rc $rc $out)" test $rc -eq 0
+
+case_dir; cp "$fx"/old.part*.rar "$c/"
+run "$c" old.part1.rar 1 20111
+check "rar, three parts: the room of its real size (20111) is enough, though the parts weigh more (rc $rc $out)" test $rc -eq 0
+
 echo "$fails failure(s)"
 exit "$fails"

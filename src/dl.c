@@ -74,6 +74,7 @@ typedef struct job {
     char *move_to;   // state "moving": the folder it is going to
     int64_t x_done, x_total; // unpacking or moving
     int unpacked;    // an archive that was unpacked completely (no warning): what it held is on disk now, runtime only
+    long long unpack_need; // bytes unpacking it needs, once the archive has said so (runtime only): moving it counts on this
 } job;
 
 static job *g_jobs[MAX_JOBS];
@@ -131,46 +132,54 @@ static dev_t device_of(const char *path) {
     return st.st_dev;
 }
 
-static long long reserve(void) {
-#ifndef __PROSPERO__
-    const char *v = getenv("DEBRID_SPACE_RESERVE"); // tests
-    if (v) return atoll(v);
-#endif
-    return SPACE_RESERVE;
-}
+#define FAT32_LIMIT (4ll * 1024 * 1024 * 1024) // FAT32 cannot hold a file of 4 GiB or more
 
-// What a download of total bytes needs: an archive is on the drive together with what comes out of it.
-static long long need_of(long long total, const char *name) {
+static long long round_up(long long n, long long unit) { return unit > 1 && n > 0 ? (n + unit - 1) / unit * unit : n; }
+
+// What a download of total bytes needs on a drive whose files take whole clusters: its size, and an archive that
+// will be unpacked is on the drive together with what comes out of it (its real size is only known later).
+static long long need_of(long long cluster, long long total, const char *name) {
     char key[600];
-    return g_unpack && arc_kind(name, key, sizeof key) ? total * 2 : total;
+    long long one = round_up(total, cluster);
+    return g_unpack && arc_kind(name, key, sizeof key) ? one + total : one;
 }
 
-// Free bytes at folder that no other job is going to use. all: count the queued jobs too (when adding one);
-// otherwise only those at work (when one starts: the queued ones are checked when their turn comes). -1 = unknown.
-static long long space_left_locked(const char *folder, const job *skip, int all) {
-    long long left = plat_free_space(folder);
-    if (left < 0) return -1;
+// The bytes that busy jobs on folder's drive still have to write, so that what is counted as free is not
+// promised twice. all: count the queued jobs too (when adding one); otherwise only those at work (when one starts:
+// the queued ones are checked when their turn comes).
+static long long pending_locked(const char *folder, long long cluster, const job *skip, int all) {
     dev_t dev = device_of(folder);
+    long long sum = 0;
     for (int i = 0; i < g_njobs; i++) {
         job *j = g_jobs[i];
         if (j == skip || !busy(j) || (!all && j->state == J_QUEUED) || j->total <= 0 || device_of(j->folder) != dev)
             continue;
-        long long still = j->state == J_UNPACKING ? j->total : need_of(j->total, j->name) - j->done;
-        if (still > 0) left -= still;
+        long long still = j->state == J_UNPACKING ? j->total : need_of(cluster, j->total, j->name) - j->done;
+        if (still > 0) sum += still;
     }
-    left -= reserve();
+    return sum;
+}
+
+// Free bytes at folder that no other job is going to use, less what the console keeps for itself. -1 = unknown.
+static long long space_left_locked(const char *folder, const job *skip, int all) {
+    long long left = plat_free_space(folder);
+    if (left < 0) return -1;
+    long long cluster;
+    int fat32;
+    plat_fs_info(folder, &cluster, &fat32);
+    left -= pending_locked(folder, cluster, skip, all);
+    left -= plat_space_reserve();
     return left > 0 ? left : 0;
 }
 
-static void size_text(long long b, char *out, size_t len) {
-    if (b >= 1000000000ll) snprintf(out, len, "%.1f GB", (double)b / 1e9);
-    else snprintf(out, len, "%.0f MB", (double)b / 1e6);
+static void fat32_message(char *out, size_t len) {
+    snprintf(out, len, "this drive is FAT32 and cannot hold a file of 4 GB or more");
 }
 
 static void space_message(char *out, size_t len, long long need, long long left) {
     char a[32], b[32];
-    size_text(need, a, sizeof a);
-    size_text(left, b, sizeof b);
+    fmt_size(need, a, sizeof a);
+    fmt_size(left, b, sizeof b);
     snprintf(out, len, "not enough space on this drive: needs %s, %s free", a, b);
 }
 
@@ -1153,14 +1162,18 @@ static int transfer(job *j, const char *url, char *err, size_t errlen) {
         char part_now[1900];
         snprintf(part_now, sizeof part_now, "%s.part", j->path);
         struct stat ps;
-        long long on_disk = stat(part_now, &ps) == 0 ? (long long)ps.st_blocks * 512 : 0;
+        long long on_disk = stat(part_now, &ps) == 0 ? (long long)ps.st_blocks * 512 : 0, cluster;
+        int fat32;
+        plat_fs_info(j->folder, &cluster, &fat32);
         pthread_mutex_lock(&g_lock);
         j->total = total;
-        long long need = need_of(total, j->name) - (on_disk < total ? on_disk : total);
+        long long need = need_of(cluster, total, j->name) - (on_disk < total ? on_disk : total);
         long long left = space_left_locked(j->folder, j, 0);
         pthread_mutex_unlock(&g_lock);
-        if (left >= 0 && need > left) {
-            space_message(err, errlen, need, left);
+        int too_big = fat32 && total >= FAT32_LIMIT;
+        if (too_big || (left >= 0 && need > left)) {
+            if (too_big) fat32_message(err, errlen);
+            else space_message(err, errlen, need, left);
             curl_easy_cleanup(x->slots[0].h);
             curl_multi_cleanup(x->multi);
             pthread_mutex_destroy(&x->state_lock);
@@ -2006,6 +2019,13 @@ static void post_progress(void *ctx, long long done, long long total) {
 
 static int post_stopped(void *ctx) { return ((job *)ctx)->stop || g_quit; }
 
+static void post_need(void *ctx, long long bytes) {
+    job *j = ctx;
+    pthread_mutex_lock(&g_lock);
+    if (bytes > j->unpack_need) j->unpack_need = bytes;
+    pthread_mutex_unlock(&g_lock);
+}
+
 static void run_unpack(job *j) {
     char dir[1800], key[600], err[400] = "", password[256] = "";
     pthread_mutex_lock(&g_lock);
@@ -2014,7 +2034,10 @@ static void run_unpack(job *j) {
     if (j->password) snprintf(password, sizeof password, "%s", j->password);
     pthread_mutex_unlock(&g_lock);
     plat_log("job %d: unpacking %s", j->id, j->path);
-    arc_cb cb = {post_progress, post_stopped, j};
+    pthread_mutex_lock(&g_lock);
+    j->unpack_need = 0;
+    pthread_mutex_unlock(&g_lock);
+    arc_cb cb = {post_progress, post_stopped, j, post_need};
     int rc = ok ? arc_unpack(dir, key, password[0] ? password : NULL, delete_after, &cb, err, sizeof err) : ARC_FAILED;
     memset(password, 0, sizeof password);
     pthread_mutex_lock(&g_lock);
@@ -2082,6 +2105,7 @@ static int job_files(const job *j, char (*out)[1900], int max) {
 }
 
 #define MAX_MOVE 200
+static char g_files[MAX_MOVE][1900]; // the files of a job being looked at, used only with g_lock held
 
 static int copy_file(job *j, const char *from, const char *to, char *err, size_t errlen) {
     int in = open(from, O_RDONLY), out = in >= 0 ? open(to, O_WRONLY | O_CREAT | O_TRUNC, 0666) : -1;
@@ -2201,6 +2225,28 @@ static void *post_worker(void *arg) {
     }
 }
 
+// What it takes to have job j (and the files it has on disk, bytes of them) on the drive of folder: the whole download,
+// whatever part of it has arrived; an archive that will be unpacked also needs what comes out of it, which is the
+// real size once unpacking has read it from the archive.
+static long long move_need_locked(const job *j, long long bytes, const char *folder) {
+    long long cluster;
+    int fat32;
+    plat_fs_info(folder, &cluster, &fat32);
+    if (j->unpack_need > 0 && g_unpack) return round_up(bytes > j->total ? bytes : j->total, cluster) + j->unpack_need;
+    return j->total > 0 ? need_of(cluster, j->total, j->name) : round_up(bytes, cluster);
+}
+
+// What it takes to move job j to another drive, as dl_move counts it. Called with g_lock held.
+static long long move_need_of_job_locked(const job *j) {
+    int n = job_files(j, g_files, MAX_MOVE);
+    long long bytes = 0;
+    for (int i = 0; i < n; i++) {
+        struct stat st;
+        if (!stat(g_files[i], &st)) bytes += st.st_size;
+    }
+    return move_need_locked(j, bytes, j->folder);
+}
+
 int dl_move(int id, const char *folder, char *err, size_t errlen) {
     if (!plat_path_allowed(folder)) {
         snprintf(err, errlen, "folder not allowed (use /data/... or a USB drive /mnt/usbN/...)");
@@ -2209,7 +2255,7 @@ int dl_move(int id, const char *folder, char *err, size_t errlen) {
     char clean[1024];
     snprintf(clean, sizeof clean, "%s", folder);
     for (size_t n = strlen(clean); n > 1 && clean[n - 1] == '/';) clean[--n] = 0;
-    static char files[MAX_MOVE][1900];
+    char (*files)[1900] = g_files;
     pthread_mutex_lock(&g_lock);
     job *j = NULL;
     for (int i = 0; i < g_njobs; i++)
@@ -2228,10 +2274,20 @@ int dl_move(int id, const char *folder, char *err, size_t errlen) {
         }
         int same_drive = device_of(clean) == device_of(j->folder);
         long long left = space_left_locked(clean, j, 1);
-        // The whole download has to fit there, whatever part of it has arrived.
-        long long need = j->total > 0 ? need_of(j->total, j->name) : bytes;
+        long long need = move_need_locked(j, bytes, clean);
         if (same_drive) need = need > have ? need - have : 0;
-        if (left >= 0 && need > left) {
+        long long largest = j->total;
+        for (int i = 0; i < n; i++) {
+            struct stat st;
+            if (!stat(files[i], &st) && st.st_size > largest) largest = st.st_size;
+        }
+        long long cluster;
+        int fat32;
+        plat_fs_info(clean, &cluster, &fat32);
+        if (fat32 && largest >= FAT32_LIMIT) {
+            fat32_message(err, errlen);
+            rc = -2;
+        } else if (left >= 0 && need > left) {
             space_message(err, errlen, need, left);
             rc = -2;
         } else if (same_drive) {
@@ -2536,11 +2592,15 @@ int dl_add(const char *kind, long long item_id, long long file_id, const char *u
         return -1;
     }
     if (size > 0) { // refuse what cannot fit, before anything is downloaded
-        long long want = need_of(size, clean_name), have = space_left_locked(tmp.folder, NULL, 1);
-        if (have >= 0 && want > have) {
+        long long cluster;
+        int fat32;
+        plat_fs_info(tmp.folder, &cluster, &fat32);
+        long long want = need_of(cluster, size, clean_name), have = space_left_locked(tmp.folder, NULL, 1);
+        if ((fat32 && size >= FAT32_LIMIT) || (have >= 0 && want > have)) {
             pthread_mutex_unlock(&g_lock);
             *need = want, *left = have;
-            space_message(err, errlen, want, have);
+            if (fat32 && size >= FAT32_LIMIT) fat32_message(err, errlen);
+            else space_message(err, errlen, want, have);
             return -2;
         }
     }
@@ -2779,13 +2839,83 @@ void dl_settings_json(sbuf *o) {
     pthread_mutex_unlock(&g_lock);
 }
 
-// need: bytes of the downloads about to be queued, archive: how many of those bytes are archives.
-void dl_space_json(sbuf *o, const char *folder, long long need, long long archive) {
+// What a drive can take: its raw free space, what busy jobs on it still have to write, what is left for a new download,
+// what the new downloads need there (cluster rounding included) and whether they fit.
+typedef struct {
+    long long free_now, pending, free, need, cluster;
+    int fat32, too_big, fits;
+} space_view;
+
+// need: bytes of the downloads about to be queued, archive: how many of those bytes are archives (they are unpacked
+// too, so they need room twice), files: how many files they make up (each takes a part of a cluster more than its
+// size), largest: the size of the biggest one (FAT32 cannot hold 4 GiB).
+static void space_view_locked(space_view *v, const char *folder, long long need, long long archive, long long files,
+                              long long largest) {
+    plat_fs_info(folder, &v->cluster, &v->fat32);
+    v->free_now = plat_free_space(folder);
+    v->pending = v->free_now < 0 ? 0 : pending_locked(folder, v->cluster, NULL, 1);
+    v->free = v->free_now < 0 ? -1 : v->free_now - v->pending - plat_space_reserve();
+    if (v->free_now >= 0 && v->free < 0) v->free = 0;
+    v->need = need + (g_unpack && archive > 0 ? archive : 0) + (files > 0 ? files * (v->cluster / 2) : 0);
+    v->too_big = v->fat32 && largest >= FAT32_LIMIT;
+    v->fits = !v->too_big && (v->free < 0 || v->need <= v->free);
+}
+
+// The folder on drive root that stands for folder on its own drive (from): the same path below the drive, or the
+// download folder's own name when folder is the drive itself.
+static void folder_on_drive(const char *root, const char *from, const char *folder, char *out, size_t len) {
+    const char *rel = folder + strlen(from);
+    while (*rel == '/') rel++;
+    if (!*rel) {
+        const char *d = plat_default_folder(), *slash = strrchr(d, '/');
+        rel = slash && slash[1] ? slash + 1 : "debrid-downloads";
+    }
+    snprintf(out, len, "%s/%s", root, rel);
+}
+
+static void space_view_json(sbuf *o, const space_view *v) {
+    sb_printf(o, "\"free\":%lld,\"free_now\":%lld,\"pending\":%lld,\"need\":%lld,\"fits\":%s,\"fat32\":%s,\"cluster\":%lld",
+              v->free, v->free_now, v->pending, v->need, v->fits ? "true" : "false", v->fat32 ? "true" : "false", v->cluster);
+}
+
+void dl_space_json(sbuf *o, const char *folder, long long need, long long archive, long long files, long long largest,
+                   int drives) {
+    char roots[66][300];
+    int n = plat_roots(roots, 66), home = -1;
+    for (int i = 0; i < n; i++) { // the drive that holds folder: the longest root it is inside
+        size_t l = strlen(roots[i]);
+        if (!strncmp(folder, roots[i], l) && (!folder[l] || folder[l] == '/') && (home < 0 || l > strlen(roots[home])))
+            home = i;
+    }
     pthread_mutex_lock(&g_lock);
-    long long left = space_left_locked(folder, NULL, 1);
-    if (g_unpack && archive > 0) need += archive;
-    sb_printf(o, "{\"ok\":true,\"free\":%lld,\"need\":%lld,\"fits\":%s}", left, need,
-              left < 0 || need <= left ? "true" : "false");
+    space_view v;
+    space_view_locked(&v, folder, need, archive, files, largest);
+    sb_puts(o, "{\"ok\":true,");
+    space_view_json(o, &v);
+    sb_printf(o, ",\"why\":\"%s\",\"root\":", v.fits ? "" : v.too_big ? "fat32" : "space");
+    sb_json_str(o, home >= 0 ? roots[home] : "");
+    if (drives) { // every other drive, with what these downloads need there and whether they fit
+        sb_puts(o, ",\"drives\":[");
+        int first = 1;
+        for (int i = 0; i < n; i++) {
+            if (i == home) continue;
+            char target[1400];
+            folder_on_drive(roots[i], home >= 0 ? roots[home] : "", folder, target, sizeof target);
+            space_view dv;
+            space_view_locked(&dv, target, need, archive, files, largest);
+            if (dv.free_now < 0) continue; // cannot tell what is there: not offered
+            sb_puts(o, first ? "{\"root\":" : ",{\"root\":");
+            first = 0;
+            sb_json_str(o, roots[i]);
+            sb_puts(o, ",\"folder\":");
+            sb_json_str(o, target);
+            sb_puts(o, ",");
+            space_view_json(o, &dv);
+            sb_puts(o, "}");
+        }
+        sb_puts(o, "]");
+    }
+    sb_puts(o, "}");
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -2826,6 +2956,8 @@ void dl_jobs_json(sbuf *o) {
         sb_printf(o, ",\"nospace\":%s,\"needpass\":%s,\"x_done\":%lld,\"x_total\":%lld",
                   j->flags & F_NOSPACE ? "true" : "false", j->flags & F_PASSWORD ? "true" : "false",
                   (long long)j->x_done, (long long)j->x_total);
+        // What it takes to put it on another drive, so the title can say which drives hold it
+        if (j->flags & F_NOSPACE) sb_printf(o, ",\"need\":%lld", move_need_of_job_locked(j));
         sb_puts(o, "}");
     }
     sb_puts(o, "]}");

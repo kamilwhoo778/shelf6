@@ -13,10 +13,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/time.h>
+#if defined(__linux__)
+#include <sys/vfs.h>
+#else
+#include <sys/mount.h>
+#include <sys/param.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -83,6 +90,96 @@ long long plat_free_space(const char *path) {
         *slash = 0;
     }
     return (long long)vs.f_bavail * (long long)vs.f_frsize;
+}
+
+// What a drive is made of: the size of its allocation unit (a file takes whole units) and whether it is FAT32, which
+// cannot hold a file of 4 GiB or more. FAT32 is "msdosfs" on the console.
+void plat_fs_info(const char *path, long long *cluster, int *fat32) {
+    char p[1900];
+    snprintf(p, sizeof p, "%s", path);
+    *cluster = 4096, *fat32 = 0;
+#ifndef __PROSPERO__
+    const char *fake = getenv("DEBRID_TEST_FS_FILE"); // tests: lines of "<folder> <file system> <cluster bytes>"
+    FILE *f = fake ? fopen(fake, "r") : NULL;
+    if (f) {
+        char dir[1024], kind[32];
+        long long bytes, found = -2;
+        while (fscanf(f, "%1023s %31s %lld", dir, kind, &bytes) == 3) {
+            size_t n = strlen(dir);
+            if (!strncmp(path, dir, n) && (!path[n] || path[n] == '/')) {
+                found = bytes;
+                *fat32 = !strcmp(kind, "msdosfs");
+            }
+        }
+        fclose(f);
+        if (found != -2) {
+            if (found > 0) *cluster = found;
+            return;
+        }
+    }
+#endif
+    struct statvfs vs;
+    while (statvfs(p, &vs) != 0) { // not made yet: ask about the folder above
+        char *slash = strrchr(p, '/');
+        if (!slash || slash == p) return;
+        *slash = 0;
+    }
+    if (vs.f_bsize > 0) *cluster = (long long)vs.f_bsize;
+    struct statfs sf;
+    if (statfs(p, &sf) != 0) return;
+#if defined(__linux__)
+    *fat32 = sf.f_type == 0x4d44; // MSDOS_SUPER_MAGIC (vfat; exFAT is another type)
+#else
+    *fat32 = !strcmp(sf.f_fstypename, "msdosfs") || !strcmp(sf.f_fstypename, "msdos");
+#endif
+}
+
+// What a drive keeps free for the console itself. A host test can set it (even to 0).
+long long plat_space_reserve(void) {
+#ifndef __PROSPERO__
+    const char *v = getenv("DEBRID_SPACE_RESERVE");
+    if (v) return atoll(v);
+#endif
+    return 256ll * 1024 * 1024;
+}
+
+#ifdef __PROSPERO__
+static int by_name(const void *a, const void *b) { return strcasecmp(*(char *const *)a, *(char *const *)b); }
+#endif
+
+int plat_roots(char (*out)[300], int max) {
+    int n = 0;
+#ifdef __PROSPERO__
+    if (max > 0) snprintf(out[n++], 300, "/data");
+    DIR *d = opendir("/mnt");
+    struct stat mnt;
+    if (d && stat("/mnt", &mnt)) closedir(d), d = NULL;
+    if (d) {
+        struct dirent *e;
+        char *names[64];
+        int found = 0;
+        while ((e = readdir(d)) && found < 64) {
+            char p[300];
+            snprintf(p, sizeof p, "/mnt/%s", e->d_name);
+            struct stat st; // an empty mount point lives on /mnt's own device: no drive there
+            if (plat_path_allowed(p) && !stat(p, &st) && S_ISDIR(st.st_mode) && st.st_dev != mnt.st_dev)
+                names[found++] = strdup(p);
+        }
+        closedir(d);
+        qsort(names, (size_t)found, sizeof *names, by_name);
+        for (int i = 0; i < found; i++) {
+            if (n < max) snprintf(out[n++], 300, "%s", names[i]);
+            free(names[i]);
+        }
+    }
+#else
+    const char *roots = getenv("TORBOX_ROOTS"); // colon-separated list for host testing
+    char buf[1024];
+    snprintf(buf, sizeof buf, "%s", roots ? roots : "/tmp");
+    for (char *save, *t = strtok_r(buf, ":", &save); t && n < max; t = strtok_r(NULL, ":", &save))
+        snprintf(out[n++], 300, "%s", t);
+#endif
+    return n;
 }
 
 const char *plat_app_dir(void) { return g_app_dir; }

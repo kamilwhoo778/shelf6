@@ -34,7 +34,7 @@ app_env=(TORBOX_API_BASE=http://127.0.0.1:$mport/v1/api RD_API_BASE=http://127.0
     TORBOX_ROOTS=$work TORBOX_PORT=$port TORBOX_LOW_SPEED_TIME=2 TORBOX_STALL_MS=4000 TORBOX_RETRY_MAX_MS=500 TORBOX_LEGACY_PORT=0
     TORBOX_SHSRV_PORT=$sport TORBOX_INSTALL_QUIET_MS=1500 TORBOX_INSTALL_STALL_MS=6000 TORBOX_INSTALL_CANCEL_MS=2000 TORBOX_INSTALL_SAVE_MS=300
     TORBOX_TEST_NET_DOWN_FILE=$work/net-down DEBRID_TEST_KILL_SOCKET_FILE=$work/kill-socket
-    DEBRID_TEST_FREE_FILE=$work/free DEBRID_SPACE_RESERVE=0 DEBRID_TEST_OTHER_DRIVE=$work/drive2
+    DEBRID_TEST_FREE_FILE=$work/free DEBRID_TEST_FS_FILE=$work/fs DEBRID_SPACE_RESERVE=0 DEBRID_TEST_OTHER_DRIVE=$work/drive2
     DEBRID_HOMEBREW_DIR=$work/homebrew DEBRID_SMP_PORT=$smpport DEBRID_TEST_TITLE_FAIL_VERIFY=$work/fail-verify
     DEBRID_TEST_TITLE_FAIL_MOVE_STAGED=$work/fail-move-staged DEBRID_TEST_TITLE_FAIL_MOVE_LIVE=$work/fail-move-live)
 start_app() { # [VAR=value ...]: starts the app with the test's settings (and these extra ones)
@@ -958,6 +958,135 @@ for target in "$work/dl/moved" "$work/drive2/moved"; do
     check "move to ${target#"$work/"}: bytes exact" verify "$target/half.bin" $((40 * 1048576))
     post jobs/clear > /dev/null
 done
+
+# ---------- smart space: honest numbers before anything starts, the drives that fit ----------
+# smart-space: begin
+sq() { curl -s "$base/api/space?$1" | jq_ "$2"; } # query, expression over d: GET space
+spc=$work/spc
+mkdir -p "$spc/a" "$spc/b" "$spc/fat" "$spc/clus" "$spc/zs" "$spc/zbig" "$spc/zsmall"
+space_free() { # the free file: what each folder pretends to have; clus is the argument
+    printf '%s 100000000\n%s 30000000\n%s 100000000000000\n%s %s\n%s 1000000\n%s 100000000\n%s 2000000\n' \
+        "$spc/a" "$spc/b" "$spc/fat" "$spc/clus" "$1" "$spc/zs" "$spc/zbig" "$spc/zsmall" > "$work/free"
+}
+space_free 1000000
+# (the cluster of the drives that nothing says about is the test machine's own: 1 MiB on a Mac)
+printf '%s msdosfs 32768\n%s exfat 131072\n' "$spc/fat" "$spc/clus" > "$work/fs"
+for f in a b zs zbig zsmall; do printf '%s ufs 4096\n' "$spc/$f" >> "$work/fs"; done
+
+# The free space now and the free space after the queue are two numbers.
+r=$(sq "folder=$spc/a&need=0" '[d["free_now"], d["free"], d["pending"], d["why"], d["fits"]]')
+check "smart space: nothing pending, free now and free after the queue are the same ($r)" test "$r" = "[100000000, 100000000, 0, '', True]"
+slow=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/20000000?rate=2000000" -d name=slow.bin -d size=20000000 \
+    --data-urlencode "folder=$spc/a" | jq_ 'd["id"]')
+sleep 1
+r=$(sq "folder=$spc/a&need=0" '[d["free_now"], 0 < d["pending"] <= 20000000, d["free"] + d["pending"] == d["free_now"], d["root"] == "'"$work"'"]')
+check "smart space: while it arrives free now stays and free after the queue is lower by what is still to come ($r)" test "$r" = "[100000000, True, True, True]"
+post jobs/cancel -d "id=$slow" > /dev/null
+
+# Queued jobs count against their drive; the answer says which limit stopped it.
+first=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/20000000?rate=1000000" -d name=q1.bin -d size=20000000 \
+    --data-urlencode "folder=$spc/b" | jq_ 'd["id"]')
+code=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/20000000?rate=1000000" -d name=q2.bin -d size=20000000 \
+    --data-urlencode "folder=$spc/b" -o "$work/spc-b.json" -w '%{http_code}')
+check "smart space: a second download that no longer fits beside the queued one is refused ($code)" bash -c \
+    "[[ $code == 507 ]] && grep -q 'not enough space' $work/spc-b.json"
+r=$(sq "folder=$spc/b&need=5000000" '[d["fits"], d["why"]]')
+check "smart space: what fits beside it fits ($r)" test "$r" = "[True, '']"
+r=$(sq "folder=$spc/b&need=15000000" '[d["fits"], d["why"]]')
+check "smart space: what does not says it is the space ($r)" test "$r" = "[False, 'space']"
+post jobs/cancel -d "id=$first" > /dev/null
+
+# FAT32 cannot hold a file of 4 GiB: refused before it is queued, whatever the free space; elsewhere the size is fine.
+before=$(get jobs | jq_ 'len(d["jobs"])')
+code=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/4294967296?rate=1000" -d name=huge.bin -d size=4294967296 \
+    --data-urlencode "folder=$spc/fat" -o "$work/spc-fat.json" -w '%{http_code}')
+r=$(jq_ '[d["nospace"], "FAT32" in d["error"]]' < "$work/spc-fat.json")
+check "smart space: a file of 4 GiB on a FAT32 drive is refused before queueing, in words ($code $r)" test "$code $r" = "507 [True, True]"
+check "smart space: ... and nothing was queued" test "$(get jobs | jq_ 'len(d["jobs"])')" = "$before"
+r=$(sq "folder=$spc/fat&need=4294967296&largest=4294967296" '[d["fits"], d["why"], d["fat32"], d["cluster"]]')
+check "smart space: space says fat32 rather than space, with room to spare ($r)" test "$r" = "[False, 'fat32', True, 32768]"
+r=$(sq "folder=$spc/fat&need=4294967295&largest=4294967295" 'd["fits"]')
+check "smart space: one byte under 4 GiB fits FAT32 ($r)" test "$r" = True
+r=$(sq "folder=$spc/clus&need=100&largest=4294967296" 'd["fits"]')
+check "smart space: the same big file fits a drive that is not FAT32 ($r)" test "$r" = True
+# Its size not known beforehand: found out when it starts.
+id=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/4294967296?rate=1000" -d name=late-huge.bin \
+    --data-urlencode "folder=$spc/fat" | jq_ 'd["id"]')
+check "smart space: a file found to be 4 GiB when it starts stops on a FAT32 drive" wait_job "$id" failed 20
+check "smart space: ... flagged as a space problem, with the reason, nothing written" bash -c \
+    "[[ '$(job_field "$id" nospace)' == True && '$(job_field "$id" err)' == *FAT32* && ! -e $spc/fat/late-huge.bin.part ]]"
+post jobs/cancel -d "id=$id" > /dev/null
+
+# Small files take whole clusters: 100 bytes need a 128 KiB cluster, so 100000 bytes free are not enough.
+space_free 100000
+code=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/100" -d name=tiny.bin -d size=100 \
+    --data-urlencode "folder=$spc/clus" -o "$work/spc-clus.json" -w '%{http_code}')
+r=$(jq_ 'd["need"]' < "$work/spc-clus.json")
+check "smart space: 100 bytes need a whole 128 KiB cluster, 100000 free is not enough ($code, needs $r)" test "$code $r" = "507 131072"
+r=$(sq "folder=$spc/clus&need=100000&files=10" 'd["need"]')
+check "smart space: ten files add half a cluster each to the need ($r)" test "$r" = "$((100000 + 10 * 65536))"
+r=$(sq "folder=$spc/a&need=100000&files=10" 'd["need"] < 200000')
+check "smart space: ... and on a drive with small clusters hardly anything ($r)" test "$r" = True
+
+# Unpacking: the archive says how much comes out of it. A few KB of zeros that unpack to 5 MB do not fit 1 MB free;
+# the download stays, and moved to a drive with room it unpacks there.
+space_free 1000000
+python3 -I - "$work/served" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1] + "/bomb.zip", "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("bomb.bin", b"\0" * 5000000)
+PY
+id=$(fetch "$spc/zs" bomb.zip)
+check "smart space: an archive that unpacks to more than the room stops before unpacking" wait_job "$id" failed 30
+check "smart space: ... flagged as space, with the real size in words, the archive kept" bash -c \
+    "[[ '$(job_field "$id" nospace)' == True && '$(job_field "$id" err)' == *'needs 5 MB, 1 MB free'* && -f $spc/zs/bomb.zip && ! -e $spc/zs/bomb.bin ]]"
+need=$(job_field "$id" need)
+check "smart space: the job says what moving it takes: its size plus the 5 MB, not twice its size ($need)" test "$need" -ge 5000000 -a "$need" -lt 5100000
+code=$(post jobs/move -d "id=$id" --data-urlencode "folder=$spc/zsmall" -o "$work/spc-move.json" -w '%{http_code}')
+r=$(jq_ '"needs 5 MB" in d["error"]' < "$work/spc-move.json")
+check "smart space: a drive with 2 MB free is refused for it, in words ($code $r)" test "$code $r" = "507 True"
+check "smart space: ... and the job is still where it was" test "$(job_field "$id" state)" = failed
+post jobs/move -d "id=$id" --data-urlencode "folder=$spc/zbig" > /dev/null
+check "smart space: moved to a drive with room it is unpacked there" wait_job "$id" done 30
+check "smart space: ... the file is whole and nothing is left on the first drive" bash -c \
+    "[[ \$(wc -c < $spc/zbig/bomb.bin) -eq 5000000 && -z \$(ls $spc/zs) ]]"
+post jobs/clear > /dev/null
+rm -f "$work/served/bomb.zip" "$work/free" "$work/fs"
+
+# The other drives. A second copy of the service with three drives: ra, rb (another device as far as the accounting
+# goes) and rc (FAT32).
+mkdir -p "$spc/ra" "$spc/rb" "$spc/rc"
+printf '%s 1000000\n%s 9000000\n%s 3000000\n' "$spc/ra" "$spc/rb" "$spc/rc" > "$work/free2"
+printf '%s exfat 131072\n%s exfat 32768\n%s msdosfs 32768\n' "$spc/ra" "$spc/rb" "$spc/rc" > "$work/fs2"
+dport=18095
+env "${app_env[@]}" TORBOX_APP_DIR="$work/app-drives" TORBOX_ROOTS="$spc/ra:$spc/rb:$spc/rc" TORBOX_PORT=$dport \
+    DEBRID_TEST_FREE_FILE="$work/free2" DEBRID_TEST_FS_FILE="$work/fs2" DEBRID_TEST_OTHER_DRIVE="$spc/rb" \
+    TORBOX_DOWNLOADS="$spc/ra/debrid-downloads" "$bin" >> "$work/app-drives.log" 2>&1 &
+drives_pid=$!
+pids+=($drives_pid)
+for _ in $(seq 50); do curl -s "http://127.0.0.1:$dport/api/status" > /dev/null && break; sleep 0.1; done
+dq() { curl -s "http://127.0.0.1:$dport/api/space?$1" | jq_ "$2"; }
+r=$(dq "folder=$spc/ra/debrid-downloads&need=5000000&drives=1" \
+    '[d["root"].split("/")[-1], d["fits"], [(x["root"].split("/")[-1], "/".join(x["folder"].split("/")[-2:]), x["free"], x["fits"]) for x in d["drives"]]]')
+check "smart space: drives: the folder's own drive named, the others listed with folder, free space and verdict ($r)" \
+    test "$r" = "['ra', False, [('rb', 'rb/debrid-downloads', 9000000, True), ('rc', 'rc/debrid-downloads', 3000000, False)]]"
+r=$(dq "folder=$spc/ra/x&need=100&largest=4294967296&drives=1" '[(x["root"].split("/")[-1], x["fits"]) for x in d["drives"]]')
+check "smart space: drives: a FAT32 drive does not take a file of 4 GiB whatever its room ($r)" test "$r" = "[('rb', True), ('rc', False)]"
+r=$(dq "folder=$spc/ra/Games/PS5&need=1&drives=1" '[x["folder"].replace("'"$spc"'", "") for x in d["drives"]]')
+check "smart space: drives: the same relative folder on each ($r)" test "$r" = "['/rb/Games/PS5', '/rc/Games/PS5']"
+r=$(dq "folder=$spc/ra&need=1&drives=1" '[x["folder"].replace("'"$spc"'", "") for x in d["drives"]]')
+check "smart space: drives: a folder that is the drive itself gets the download folder's name ($r)" test "$r" = "['/rb/debrid-downloads', '/rc/debrid-downloads']"
+r=$(dq "folder=$spc/ra/debrid-downloads&need=1" '"drives" in d')
+check "smart space: drives are only listed when asked for ($r)" test "$r" = False
+# A download queued on ra counts against ra (and rc, which shares its device here), not against rb.
+code=$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Debrid-Manager: 1' -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/900000?rate=100000" \
+    -d name=on-ra.bin -d size=900000 --data-urlencode "folder=$spc/ra/debrid-downloads" "http://127.0.0.1:$dport/api/download")
+sleep 0.5
+r=$(dq "folder=$spc/ra/debrid-downloads&need=0&drives=1" '[d["pending"] > 0, d["free"] < 1000000, [x["free"] for x in d["drives"]][0], [x["free"] for x in d["drives"]][1] < 3000000]')
+check "smart space: drives: a queued download counts against its own drive ($code $r)" test "$code $r" = "200 [True, True, 9000000, True]"
+kill "$drives_pid" 2>/dev/null || true
+rm -f "$work/free2" "$work/fs2"
+# smart-space: end
 
 check "unpacking on real zip and rar files (tests/test_unpack.sh)" bash -c "'$BASH' '$here/tests/test_unpack.sh' > $work/unpack.log 2>&1"
 

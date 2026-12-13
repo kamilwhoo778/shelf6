@@ -352,44 +352,13 @@ static void route_streams(http_req *r) {
 static int cmp_str(const void *a, const void *b) { return strcasecmp(*(char *const *)a, *(char *const *)b); }
 
 static void add_roots(sbuf *b) {
+    char roots[66][300];
+    int n = plat_roots(roots, 66);
     sb_puts(b, "\"roots\":[");
-    int first = 1;
-#ifdef __PROSPERO__
-    sb_puts(b, "\"/data\"");
-    first = 0;
-    DIR *d = opendir("/mnt");
-    struct stat mnt;
-    if (d && stat("/mnt", &mnt)) closedir(d), d = NULL;
-    if (d) {
-        struct dirent *e;
-        char *names[64];
-        int n = 0;
-        while ((e = readdir(d)) && n < 64) {
-            char p[300];
-            snprintf(p, sizeof p, "/mnt/%s", e->d_name);
-            struct stat st; // an empty mount point lives on /mnt's own device: no drive there
-            if (plat_path_allowed(p) && !stat(p, &st) && S_ISDIR(st.st_mode) && st.st_dev != mnt.st_dev)
-                names[n++] = strdup(p);
-        }
-        closedir(d);
-        qsort(names, n, sizeof *names, cmp_str);
-        for (int i = 0; i < n; i++) {
-            sb_puts(b, ",");
-            sb_json_str(b, names[i]);
-            free(names[i]);
-        }
+    for (int i = 0; i < n; i++) {
+        if (i) sb_puts(b, ",");
+        sb_json_str(b, roots[i]);
     }
-#else
-    const char *roots = getenv("TORBOX_ROOTS");
-    char buf[1024];
-    snprintf(buf, sizeof buf, "%s", roots ? roots : "/tmp");
-    for (char *save, *t = strtok_r(buf, ":", &save); t; t = strtok_r(NULL, ":", &save)) {
-        if (!first) sb_puts(b, ",");
-        sb_json_str(b, t);
-        first = 0;
-    }
-#endif
-    (void)first;
     sb_puts(b, "]");
 }
 
@@ -706,17 +675,20 @@ static void route_settings(http_req *r) {
 }
 
 static void route_space(http_req *r) {
-    char folder[1024] = "", need[32] = "", archive[32] = "";
+    char folder[1024] = "", need[32] = "", archive[32] = "", files[32] = "", largest[32] = "", drives[8] = "";
     form_get(r->query, "folder", folder, sizeof folder);
     form_get(r->query, "need", need, sizeof need);
     form_get(r->query, "archive", archive, sizeof archive);
+    form_get(r->query, "files", files, sizeof files);
+    form_get(r->query, "largest", largest, sizeof largest);
+    form_get(r->query, "drives", drives, sizeof drives);
     if (!plat_path_allowed(folder)) {
         json_err(r->fd, 403, "this folder is outside /data and the USB drives");
         return;
     }
     sbuf b;
     sb_init(&b);
-    dl_space_json(&b, folder, atoll(need), atoll(archive));
+    dl_space_json(&b, folder, atoll(need), atoll(archive), atoll(files), atoll(largest), drives[0] == '1');
     http_send_json(r->fd, 200, &b);
     sb_free(&b);
 }

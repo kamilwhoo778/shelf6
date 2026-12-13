@@ -45,6 +45,7 @@ int sb_puts(sbuf *b, const char *s);
 int sb_printf(sbuf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 void sb_json_str(sbuf *b, const char *s); // appends a quoted, escaped JSON string
 int mkdir_p(const char *path);
+void fmt_size(long long b, char *out, size_t len); // "1.2 GB", "300 MB"
 void sanitize_name(char *s);              // a safe file name component (also for exFAT)
 int sanitize_relpath(const char *in, char *out, size_t len); // "a/b/c" made of sanitized components
 int url_decode(char *s);
@@ -220,6 +221,11 @@ int writer_finish(writer *w, int do_fsync);
 
 // ---- disk space (platform.c) ----
 long long plat_free_space(const char *path); // free bytes where path is, or would be; -1 = cannot tell
+// The drive's allocation unit (4096 when unknown) and whether it is FAT32 (a file of 4 GiB or more cannot go there).
+void plat_fs_info(const char *path, long long *cluster, int *fat32);
+long long plat_space_reserve(void); // bytes a drive keeps free for the console
+// The drives the service may write to: "/data" first, then the USB and extended ones that are there. Returns how many.
+int plat_roots(char (*out)[300], int max);
 
 // ---- unpacking archives (extract.c) ----
 // A zip or rar, or one part of a split rar? key then says which set it belongs to (same folder and key).
@@ -228,6 +234,7 @@ typedef struct {
     void (*progress)(void *ctx, long long done, long long total); // bytes of the archive read
     int (*stop)(void *ctx);                                       // 1 = give up
     void *ctx;
+    void (*need)(void *ctx, long long bytes); // optional: the room unpacking a set takes, when the archive says it
 } arc_cb;
 // PASSWORD: one is needed, or is wrong. MISSING: not all parts of the set are there (yet).
 enum { ARC_OK, ARC_FAILED, ARC_NOSPACE, ARC_STOPPED, ARC_PASSWORD, ARC_MISSING };
@@ -248,7 +255,9 @@ int dl_add(const char *kind, long long item_id, long long file_id, const char *u
 int dl_move(int id, const char *folder, char *err, size_t errlen);
 int dl_password(int id, const char *password); // for a job whose archive needs one: unpacks again
 void dl_settings_json(sbuf *out);
-void dl_space_json(sbuf *out, const char *folder, long long need, long long archive);
+// The room on folder's drive for downloads about to be queued (see dl.c); drives: also say what each other drive has
+void dl_space_json(sbuf *out, const char *folder, long long need, long long archive, long long files, long long largest,
+                   int drives);
 void dl_default_folder(char *out, size_t len);
 void dl_jobs_json(sbuf *out);
 int dl_busy(void);

@@ -10,6 +10,7 @@ long long plat_free_space(const char *path) {
     (void)path;
     return g_free;
 }
+long long plat_space_reserve(void) { return 0; } // the numbers given on the command line are what is left
 void plat_log(const char *fmt, ...) { (void)fmt; }
 
 int main(int argc, char **argv) {

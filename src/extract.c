@@ -13,6 +13,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <locale.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -462,6 +463,35 @@ static void read_zip(const volumes *set, const char *password, writer_to *w) {
     archive_read_free(a);
 }
 
+// What a zip holds once unpacked, from its headers: nothing is unpacked. -1 = it cannot be told (an entry that does not
+// say its size, a damaged archive).
+static long long zip_unpacked_size(const char *path) {
+    struct archive *a = archive_read_new();
+    if (!a) return -1;
+    archive_read_support_format_zip(a);
+    long long total = 0;
+    int ok = archive_read_open_filename(a, path, 256 * 1024) == ARCHIVE_OK;
+    for (int n = 0; ok && n < MAX_ENTRIES; n++) {
+        struct archive_entry *e;
+        int r = archive_read_next_header(a, &e);
+        if (r == ARCHIVE_EOF) break;
+        if (r < ARCHIVE_WARN) {
+            ok = 0;
+            break;
+        }
+        mode_t type = archive_entry_filetype(e);
+        if (type != AE_IFREG || archive_entry_hardlink(e) || archive_entry_symlink(e)) continue; // as read_zip does
+        if (!archive_entry_size_is_set(e) || archive_entry_size(e) < 0 || archive_entry_size(e) > LLONG_MAX - total) {
+            ok = 0;
+            break;
+        }
+        total += (long long)archive_entry_size(e);
+        archive_read_data_skip(a);
+    }
+    archive_read_free(a);
+    return ok ? total : -1;
+}
+
 // Unpacks the set's volumes into out. ARC_OK, or why not. rar says which of the two formats the set is.
 static int unpack_set(const volumes *set, int rar, const char *out, const char *password, progress *pg, char *err,
                       size_t errlen) {
@@ -470,12 +500,20 @@ static int unpack_set(const volumes *set, int rar, const char *out, const char *
         struct stat st;
         if (stat(set->v[i].path, &st) == 0) packed += st.st_size;
     }
+    // The archive says how much comes out of it (RAR and zip headers); else it is taken to be about as large as what goes in.
+    long long unpacked = rar ? rar_unpacked_size(set->v[0].path, password) : zip_unpacked_size(set->v[0].path);
+    long long need = unpacked > 0 ? unpacked : packed;
+    if (pg->cb && pg->cb->need) pg->cb->need(pg->cb->ctx, need);
     long long space = plat_free_space(out);
-    if (space >= 0 && space < packed) { // what comes out is at least about as large as what goes in
-        snprintf(err, errlen, "not enough space to unpack: %lld MB free", space / 1000000);
+    if (space >= 0) space = space > plat_space_reserve() ? space - plat_space_reserve() : 0;
+    if (space >= 0 && space < need) {
+        char a[32], b[32];
+        fmt_size(need, a, sizeof a);
+        fmt_size(space, b, sizeof b);
+        snprintf(err, errlen, "not enough space to unpack: needs %s, %s free", a, b);
         return ARC_NOSPACE;
     }
-    long long total = rar ? rar_unpacked_size(set->v[0].path, password) : packed;
+    long long total = rar ? unpacked : packed;
     pg->done = 0, pg->total = total > 0 ? total : 0;
     writer_to w = {.out = out, .pg = pg, .fd = -1, .rc = ARC_OK, .rar_progress = rar, .err = err, .errlen = errlen};
     w.disk = disk_open();

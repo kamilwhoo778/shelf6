@@ -205,3 +205,10 @@ void safe_device_url(const char *url, const char *hosts, const char *fallback, c
     }
     snprintf(out, len, "%s", ok ? url : fallback);
 }
+
+// "1.2 GB" or "300 MB" (decimal units, as the title shows sizes), for the sentences that say how much is needed
+void fmt_size(long long b, char *out, size_t len) {
+    if (b >= 1000000000ll) snprintf(out, len, "%.1f GB", (double)b / 1e9);
+    else if (b >= 1000000ll) snprintf(out, len, "%.0f MB", (double)b / 1e6);
+    else snprintf(out, len, "%.0f KB", (double)b / 1e3);
+}
