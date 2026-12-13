@@ -1,6 +1,8 @@
-Debrid Manager 2.0.3
+Debrid Manager 2.0.4
 
-- Debrid Manager has moved to GitLab: gitlab.com/johninnld/debrid-manager-ps5. Updates and downloads now come from there.
-- Versions 2.0.0 to 2.0.2 looked for updates on GitHub, where the project no longer is. Install 2.0.3 by hand once: copy the PPSA83626 folder over the old one. Your accounts and downloads carry over.
-- After that, updates arrive in the app again.
-- If you install the service through Payload Manager, change its source to gitlab.com/johninnld/debrid-manager-ps5/-/raw/main/payloads.json.
+- Clean up what you downloaded. In Install, press OPTIONS on an item, or open it, to choose Remove from list or Delete downloaded files. In Downloads, Square offers the same for a finished, failed or paused download.
+- Remove from list only takes the entry away; the files stay on the console.
+- Delete downloaded files first says exactly what would go, how much space that frees and whether the game stays installed. Keep is always selected first, so a stray press never deletes.
+- Deleting runs in the background, and a note says how much space was freed.
+- When in doubt, nothing is deleted: for example when the console runs the game straight from those files, or when ShadowMountPlus isn't running to confirm that it doesn't. The app never uninstalls a game.
+- If the console turns off or the app restarts during a deletion, what is left is marked as incomplete and cannot be installed. Delete it again to finish.
