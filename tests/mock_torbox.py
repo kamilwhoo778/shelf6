@@ -30,6 +30,10 @@ GitLab (what the update check and the title update read), under /gitlab so that 
       (/control?upcoming=vX.Y.Z, =none clears it) and with assets.links[] (name, url, direct_asset_url, link_type)
   /control?gl_status=429 makes that answer an error with that status (0 = back to normal)
   /control?gl_host=https://example.org says the release's files are there instead (none = here again)
+  /control?gl_redirect=http://other.example:1/gitlab makes the release asset addresses redirect to that base instead of
+      this mock's own (none = here again); gl_redirect_name=<asset name> limits that to the asset of that name (none = all)
+  /control?gl_hops=N makes each release asset address go through N more redirects first (the last one goes on to where
+      the first would have: the upload, or the gl_redirect address)
   GET /gitlab/johninnld/debrid-manager-ps5/-/releases/<tag>/downloads/<name>   302 to the upload of that name, which is
   GET /gitlab/-/project/<id>/uploads/<hash>/<name>   the file (Range and HEAD like GitLab's)
 Title package: /control?title_zip=<file in MOCK_DIR> adds the PPSA83626.zip asset to that release, and
@@ -188,7 +192,7 @@ PM_TRANSFERS = [
     {"id": "t4", "name": "Broken", "status": "error", "progress": 0.0, "message": "Host error", "folder_id": None,
      "file_id": None, "created_at": 1764300000},
 ]
-RELEASE = {"tag": "v9.9.9", "upcoming": "", "status": 0, "host": ""}
+RELEASE = {"tag": "v9.9.9", "upcoming": "", "status": 0, "host": "", "redirect": "", "redirect_name": "", "hops": 0}
 GITLAB_PROJECT = "90242554"
 GITLAB_HITS = {"redirect": 0, "upload": 0, "head": 0}  # the redirects followed and the files served, for the tests
 # The release's title package: /control?title_zip=<file in MOCK_DIR>&title_digest=sidecar|none|badsidecar|sums|badsums|sumsother
@@ -467,6 +471,12 @@ class Handler(BaseHTTPRequestHandler):
                 RELEASE["host"] = q["gl_host"] if q["gl_host"] != "none" else ""
             if "gl_status" in q:
                 RELEASE["status"] = int(q["gl_status"])
+            if "gl_redirect" in q:
+                RELEASE["redirect"] = q["gl_redirect"] if q["gl_redirect"] != "none" else ""
+            if "gl_redirect_name" in q:
+                RELEASE["redirect_name"] = q["gl_redirect_name"] if q["gl_redirect_name"] != "none" else ""
+            if "gl_hops" in q:
+                RELEASE["hops"] = int(q["gl_hops"])
             if "rd_ttl" in q:
                 RD["ttl"] = int(q["rd_ttl"])
             if "rd_429" in q:
@@ -596,14 +606,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, releases[: int(q.get("per_page", 20))])
         m = re.match(r"^/johninnld/debrid-manager-ps5/-/releases/([^/]+)/downloads/([^/]+)$", path)
         if m:
-            import hashlib
             GITLAB_HITS["redirect"] += 1
-            where = "/gitlab/-/project/%s/uploads/%s/%s" % (GITLAB_PROJECT, hashlib.md5((m.group(1) + m.group(2)).encode()).hexdigest(), m.group(2))
-            self.send_response(302)
-            self.send_header("Location", where)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
+            tag, name = m.group(1), m.group(2)
+            if RELEASE["hops"]:  # on through this many more redirects first
+                return self.redirect_to("/gitlab/-/hop/%d/%s/%s" % (RELEASE["hops"], tag, name))
+            return self.redirect_to(self.upload_address(tag, name))
+        m = re.match(r"^/-/hop/(\d+)/([^/]+)/([^/]+)$", path)
+        if m:
+            GITLAB_HITS["redirect"] += 1
+            left, tag, name = int(m.group(1)), m.group(2), m.group(3)
+            if left > 1:
+                return self.redirect_to("/gitlab/-/hop/%d/%s/%s" % (left - 1, tag, name))
+            return self.redirect_to(self.upload_address(tag, name))
         m = re.match(r"^/-/project/\d+/uploads/[0-9a-f]+/([^/]+)$", path)
         if m and m.group(1) == "PPSA83626.zip" and TITLE["zip"]:
             GITLAB_HITS["head" if self.command == "HEAD" else "upload"] += 1
@@ -615,6 +629,24 @@ class Handler(BaseHTTPRequestHandler):
             GITLAB_HITS["upload"] += 1
             return self.send_title_sums(TITLE["digest"])
         return self.send_json(404, {"message": "404 Not found"})
+
+    def upload_address(self, tag, name):
+        """Where a release asset's address finally redirects to: the upload, here, or (gl_redirect) at another address."""
+        import hashlib
+        up = "/-/project/%s/uploads/%s/%s" % (GITLAB_PROJECT, hashlib.md5((tag + name).encode()).hexdigest(), name)
+        if RELEASE["redirect"] and RELEASE["redirect_name"] in ("", name):
+            return RELEASE["redirect"] + up
+        return "/gitlab" + up
+
+    def redirect_to(self, where):
+        self.send_response(302)
+        self.send_header("Location", where)
+        self.send_header("Content-Type", "text/html")
+        body = b"<html><body>You are being redirected.</body></html>"  # a page of its own, which the app must not keep
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def do_HEAD(self):
         u = urlparse(self.path)

@@ -254,11 +254,14 @@ typedef struct {
     sbuf *sb; // when set, the answer goes here instead (at most cap bytes)
     long long got, cap;
     int too_big;
+    CURL *c; // the transfer, to tell a redirect's own little page (not kept) from the file
 } sink;
 
 static size_t sink_write(char *data, size_t size, size_t count, void *arg) {
     sink *s = arg;
     size_t n = size * count;
+    long code = 0;
+    if (s->c && curl_easy_getinfo(s->c, CURLINFO_RESPONSE_CODE, &code) == CURLE_OK && code >= 300 && code < 400) return n;
     if (s->got + (long long)n > s->cap) {
         s->too_big = 1;
         return 0;
@@ -278,49 +281,80 @@ static int sink_progress(void *arg, curl_off_t dltotal, curl_off_t dlnow, curl_o
     return 0;
 }
 
-// The release's files are fetched from gitlab.com only: https, and that host or a subdomain of it.
-static int gitlab_only(const char *url) {
+// url starts with scheme and names domain or a subdomain of it as its host.
+static int on_domain(const char *url, const char *scheme, const char *domain) {
     char host[256];
-    if (!url || strncmp(url, "https://", 8)) return 0;
+    if (!url || strncmp(url, scheme, strlen(scheme))) return 0;
     net_host_of(url, host, sizeof host);
-    size_t n = strlen(host), d = strlen("gitlab.com");
-    if (n == d && !strcmp(host, "gitlab.com")) return 1;
-    return n > d && host[n - d - 1] == '.' && !strcmp(host + n - d, "gitlab.com");
+    size_t n = strlen(host), d = strlen(domain);
+    if (n == d && !strcmp(host, domain)) return 1;
+    return n > d && host[n - d - 1] == '.' && !strcmp(host + n - d, domain);
 }
+
+// The release's files are fetched from gitlab.com only: https, and that host or a subdomain of it. The same goes for
+// every address a redirect sends the download on to (see perform_hops).
+static int gitlab_only(const char *url) { return on_domain(url, "https://", "gitlab.com"); }
 
 // On the console only GitLab's own addresses are fetched from; the host tests use a local server, except with
 // DEBRID_TEST_GITLAB_ONLY set, which applies the console's rule so that the tests can see an address being refused.
+// Its value 1 means gitlab.com over https; any other value is a host name that stands in for gitlab.com over plain
+// http (the local mock cannot do TLS), so that a redirect on to another name can be seen being refused.
 static int url_allowed(const char *url) {
 #ifdef __PROSPERO__
     return gitlab_only(url);
 #else
-    if (getenv("DEBRID_TEST_GITLAB_ONLY")) return gitlab_only(url);
+    const char *only = getenv("DEBRID_TEST_GITLAB_ONLY");
+    if (only) return strcmp(only, "1") ? on_domain(url, "http://", only) : gitlab_only(url);
     return url && *url;
 #endif
 }
 
-// A handle for GETting url, following redirects (a release asset's address answers with one, to the file's own).
-static CURL *open_get(const char *url) {
+#define MAX_HOPS 5 // redirects followed from a release asset's address (GitLab's makes one, to the file's upload)
+
+// A handle for GETting an address. Redirects are not followed by libcurl, which would go on to any https address:
+// perform_hops() follows them, and looks at every address on the way.
+static CURL *open_get(void) {
     CURL *c = curl_easy_init();
     if (!c) return NULL;
     net_apply(c);
-    curl_easy_setopt(c, CURLOPT_URL, url);
-    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(c, CURLOPT_MAXREDIRS, 5L);
-#ifdef __PROSPERO__
-    curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "https");
-#endif
+    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(c, CURLOPT_FAILONERROR, 1L);
     curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "identity");
     return c;
 }
 
-// GETs url (following redirects) into a file or an sbuf. 0 ok; otherwise err says why.
+// Performs the request set up on c for url and follows its redirects by hand, up to MAX_HOPS: every address, the
+// first and each one it is sent on to, has to pass url_allowed(), so that a release asset cannot lead the download to
+// another host. 0 when the final answer is a success; otherwise why says in plain words what went wrong.
+static int perform_hops(CURL *c, const char *url, char *why, size_t wlen) {
+    char next[1024];
+    if (!url_allowed(url)) return say(why, wlen, "the release points to an address that is not allowed");
+    snprintf(next, sizeof next, "%s", url);
+    for (int hops = 0;; hops++) {
+        curl_easy_setopt(c, CURLOPT_URL, next);
+        CURLcode rc = curl_easy_perform(c);
+        long code = 0;
+        curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+        if (rc != CURLE_OK) {
+            if (code) return say(why, wlen, "the server answered HTTP %ld", code);
+            return say(why, wlen, "%s", curl_easy_strerror(rc));
+        }
+        if (code < 300 || code >= 400) return 0;
+        char *to = NULL;
+        if (code == 300 || code == 304 || code == 305 || curl_easy_getinfo(c, CURLINFO_REDIRECT_URL, &to) != CURLE_OK || !to || !*to)
+            return say(why, wlen, "the server answered HTTP %ld", code);
+        if (hops >= MAX_HOPS) return say(why, wlen, "the release's file is sent on too many times");
+        if (strlen(to) >= sizeof next || !url_allowed(to))
+            return say(why, wlen, "the release's file is sent on to an address that is not allowed");
+        snprintf(next, sizeof next, "%s", to);
+    }
+}
+
+// GETs url (following redirects, each one checked) into a file or an sbuf. 0 ok; otherwise err says why.
 static int fetch(const char *url, FILE *f, sbuf *sb, long long cap, int track, char *err, size_t elen) {
-    if (!url_allowed(url)) return say(err, elen, "the release points to an address that is not allowed");
-    CURL *c = open_get(url);
+    CURL *c = open_get();
     if (!c) return say(err, elen, "out of memory");
-    sink s = {f, sb, 0, cap, 0};
+    sink s = {f, sb, 0, cap, 0, c};
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1024L);
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 60L);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, sink_write);
@@ -329,28 +363,24 @@ static int fetch(const char *url, FILE *f, sbuf *sb, long long cap, int track, c
         curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
         curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, sink_progress);
     }
-    CURLcode rc = curl_easy_perform(c);
-    long status = 0;
-    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+    char why[200] = "";
+    int rc = perform_hops(c, url, why, sizeof why);
     curl_easy_cleanup(c);
     if (s.too_big) return say(err, elen, "the title package is larger than the allowed size");
-    if (rc != CURLE_OK) {
-        if (status) return say(err, elen, "the server answered HTTP %ld", status);
-        return say(err, elen, "%s", curl_easy_strerror(rc));
-    }
-    return 0;
+    return rc ? say(err, elen, "%s", why) : 0;
 }
 
-// The size of the file at url as its server says it (a HEAD request that follows the redirects): 0 when it does not.
-// GitLab's release data has no sizes, and the download wants to know the size to check the free space before it starts.
+// The size of the file at url as its server says it (a HEAD request that follows the redirects, each one checked): 0
+// when it does not. GitLab's release data has no sizes, and the download wants to know the size to check the free
+// space before it starts.
 static long long remote_size(const char *url) {
-    if (!url_allowed(url)) return 0;
-    CURL *c = open_get(url);
+    CURL *c = open_get();
     if (!c) return 0;
     curl_off_t len = -1;
+    char why[200];
     curl_easy_setopt(c, CURLOPT_NOBODY, 1L);
     curl_easy_setopt(c, CURLOPT_TIMEOUT, 30L);
-    if (curl_easy_perform(c) == CURLE_OK) curl_easy_getinfo(c, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &len);
+    if (!perform_hops(c, url, why, sizeof why)) curl_easy_getinfo(c, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &len);
     curl_easy_cleanup(c);
     return len > 0 ? (long long)len : 0;
 }

@@ -641,6 +641,43 @@ check "title update: ... gitlab.com's name inside the path is refused" host_case
 check "title update: ... gitlab.com as the user name of another host is refused" host_case "https://gitlab.com@example.org"
 check "title update: ... gitlab.com over plain http is refused" host_case http://gitlab.com
 curl -s "http://127.0.0.1:$mport/control?gl_host=none" > /dev/null
+# Every address that a redirect sends the download on to is looked at too, not only the first. The mock cannot be
+# gitlab.com (it has no TLS), so "127.0.0.1" stands in for it here (DEBRID_TEST_GITLAB_ONLY=127.0.0.1, over http): the
+# mock's own addresses are allowed, and "localhost" (the same server under another name) is not.
+kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
+start_app DEBRID_TEST_GITLAB_ONLY=127.0.0.1
+gl_stat() { curl -s "http://127.0.0.1:$mport/control/stats" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["gitlab"][sys.argv[1]])' "$1"; }
+gl_control() { curl -s -G "http://127.0.0.1:$mport/control" "$@" > /dev/null; }
+redirect_case() { # where the asset addresses redirect to (none: the mock's own), which asset (none: all), more hops, the error text ("": installs)
+    make_live 02.000.000
+    gl_control --data-urlencode "gl_redirect=$1" --data-urlencode "gl_redirect_name=$2" --data-urlencode "gl_hops=$3"
+    scenario v9.9.9 good sidecar
+    local up0 head0 redir0; up0=$(gl_stat upload); head0=$(gl_stat head); redir0=$(gl_stat redirect)
+    local code; code=$(post title/update -X POST -o /dev/null -w '%{http_code}')
+    [[ $code == 200 ]] || { echo "     POST answered $code"; return 1; }
+    if [[ -z $4 ]]; then
+        wait_tphase done 30 || { echo "     phase is $(tget phase), error: $(tget error)"; return 1; }
+        # the checksum file, the size (HEAD) and the package: each went through all the redirects
+        [[ $(( $(gl_stat redirect) - redir0 )) == $(( 3 * ($3 + 1) )) ]] || { echo "     redirects: $(( $(gl_stat redirect) - redir0 ))"; return 1; }
+        grep -q 09.009.009 "$brew/PPSA83626/sce_sys/param.json"
+        return
+    fi
+    wait_tphase failed 30 || { echo "     phase is $(tget phase)"; return 1; }
+    [[ $(tget error) == *"$4"* ]] || { echo "     error: $(tget error)"; return 1; }
+    live_is 02.000.000 && nothing_left_over && [[ ! -e $brew/.PPSA83626.previous ]] || return 1
+    # nothing was fetched from the other address: with the package's own redirect only, the checksum file alone was served
+    if [[ $2 == none ]]; then [[ $(gl_stat upload) == "$up0" && $(gl_stat head) == "$head0" ]] || { echo "     files were served"; return 1; }
+    else [[ $(( $(gl_stat upload) - up0 )) == 1 && $(gl_stat head) == "$head0" ]] || { echo "     served: $(( $(gl_stat upload) - up0 )) files, $(( $(gl_stat head) - head0 )) HEADs"; return 1; }
+    fi
+}
+check "title update: (redirects) an address on the same host is followed, over several hops" redirect_case none none 4 ""
+check "title update: ... a redirect to another host name is refused, and nothing was fetched from it" redirect_case "http://localhost:$mport/gitlab" none 0 "sent on to an address that is not allowed"
+check "title update: ... another host at the end of a chain of redirects is refused too" redirect_case "http://localhost:$mport/gitlab" none 3 "sent on to an address that is not allowed"
+check "title update: ... a redirect for the package alone (the checksum file was fine) is refused, for its size and its download" redirect_case "http://localhost:$mport/gitlab" PPSA83626.zip 0 "sent on to an address that is not allowed"
+check "title update: ... a redirect to https when the rule is http is refused" redirect_case "https://127.0.0.1:$mport/gitlab" none 0 "sent on to an address that is not allowed"
+check "title update: ... the allowed name as only the user name of another host is refused" redirect_case "http://127.0.0.1@localhost:$mport/gitlab" none 0 "sent on to an address that is not allowed"
+check "title update: ... too many redirects are refused" redirect_case none none 5 "sent on too many times"
+gl_control --data-urlencode "gl_redirect=none" --data-urlencode "gl_redirect_name=none" --data-urlencode "gl_hops=0"
 kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
 start_app
 rm -rf "$brew"; scenario v9.9.9 good sidecar

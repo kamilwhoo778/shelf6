@@ -53,7 +53,7 @@ carries its files as asset links: `PPSA83626.zip` (the title with the service in
 catalog. The update check reads `GET https://gitlab.com/api/v4/projects/90242554/releases?per_page=5`: a JSON array,
 newest first, whose first release that is not `upcoming_release` is the latest (`tag_name`, `name`, `released_at`,
 `assets.links[]`). Each link has a `name` and a `direct_asset_url`, an address on gitlab.com that answers with a
-redirect to the file (the download follows it). GitLab's release data has no size and no digest: the title package's
+redirect to the file (the download follows it, checking each address). GitLab's release data has no size and no digest: the title package's
 checksum is the content of its `PPSA83626.zip.sha256` asset (`<64 hex>  PPSA83626.zip`), or, when a release has no such
 asset, the package's line in its `SHA256SUMS` asset; its size is asked of the server with a HEAD request before the
 download. A release's assets are never replaced or re-uploaded after it is published, so the published checksums stay
@@ -251,7 +251,8 @@ ShadowMountPlus did not answer or the title could not be started (the title is t
 The job: download to `<app dir>/title-update/`; check the SHA-256 against the release's `PPSA83626.zip.sha256` asset
 (or the package's line in its `SHA256SUMS`; with neither the update is refused before downloading, and a `.sha256` that
 does not match is refused, not checked against `SHA256SUMS` instead; on the console an address must be https on
-gitlab.com, or it is refused as not allowed, and a redirect is followed over https only); check every entry before unpacking
+gitlab.com, or it is refused as not allowed; redirects are followed by hand, at most 5, and each address they lead to is held to
+the same rule, so that a release asset cannot send the download to another host); check every entry before unpacking
 (a name starts with `PPSA83626/`, no `..`, no absolute name, no backslash, no links or devices, 2 GiB package, 4 GiB
 unpacked, `eboot.bin` and `sce_sys/param.json` present, `titleId` `PPSA83626`, `contentVersion` equal to the release's
 tag); unpack to `/data/homebrew/.PPSA83626.staged` with files the service creates itself (mode 755 or 644, never
