@@ -1,8 +1,10 @@
-Debrid Manager 2.0.1
+Debrid Manager 2.0.2
 
-- Debrid Manager has a new home: github.com/Debrid-Manager/debrid-manager-ps5. Updates and downloads now come from there.
-- The app has its own title ID now, PPSA83626, so it can be listed in the homebrew stores. Version 2.0.0 used one that another app already had.
-- Version 2.0.0 cannot see this update. Install 2.0.1 by hand once: it arrives as a new tile. Your accounts and downloads carry over. Then delete the old Debrid Manager tile.
-- After that, updates arrive in the app again.
-- If you install the service through Payload Manager, change its source to raw.githubusercontent.com/Debrid-Manager/debrid-manager-ps5/main/payloads.json.
-- Debrid Manager is now MIT licensed.
+- Your libraries refresh themselves, so new cloud downloads show up without a button. A small line says how fresh the list is, and a short note tells you when something new arrived. OPTIONS > Refresh library still reloads everything.
+- Before a download is queued, Debrid Manager checks it fits, including the room to unpack an archive. If it doesn't, it offers the drives that do, roomiest first, or lets you pick a folder.
+- A download that runs out of room, or a file too large for a FAT32 USB drive, offers another drive instead of just failing.
+- The free space is clearer: "free after downloads" while downloads are still coming, and the Downloads screen shows both what is free now and what is left after the queue.
+- Triangle and Square work straight from the left menu: Search and Sort in a library, Clear finished in Downloads, Look again in Install.
+- L1 and R1 switch the Settings pages. Elsewhere they no longer jump through the left menu.
+- Without a payload loader the app says so in one line, with a Getting started page, and carries on by itself as soon as a loader or the service appears.
+- Long web addresses in What's new and other texts now wrap instead of being cut off.
