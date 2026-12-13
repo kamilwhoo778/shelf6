@@ -1042,6 +1042,7 @@ check "smart space: ... flagged as space, with the real size in words, the archi
     "[[ '$(job_field "$id" nospace)' == True && '$(job_field "$id" err)' == *'needs 5 MB, 1 MB free'* && -f $spc/zs/bomb.zip && ! -e $spc/zs/bomb.bin ]]"
 need=$(job_field "$id" need)
 check "smart space: the job says what moving it takes: its size plus the 5 MB, not twice its size ($need)" test "$need" -ge 5000000 -a "$need" -lt 5100000
+check "smart space: the jobs list names the folder the job is in (the title works the other drives out from it)" test "$(job_field "$id" folder)" = "$spc/zs"
 code=$(post jobs/move -d "id=$id" --data-urlencode "folder=$spc/zsmall" -o "$work/spc-move.json" -w '%{http_code}')
 r=$(jq_ '"needs 5 MB" in d["error"]' < "$work/spc-move.json")
 check "smart space: a drive with 2 MB free is refused for it, in words ($code $r)" test "$code $r" = "507 True"

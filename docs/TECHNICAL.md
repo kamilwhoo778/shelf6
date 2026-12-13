@@ -37,7 +37,7 @@ and every call it makes is in this table, with the tests, ShadowMountPlus's use 
 | `GET/POST signin`, `POST signin/cancel`, `POST logout` | device-code sign-in |
 | `POST download`, `POST install`, `POST stream`, `GET streams`, `POST stream/remove` | downloads and Stream Install |
 | `GET jobs`, `POST jobs/<action>` | the queue: pause, resume, cancel, remove, retry, password, move |
-| `GET/POST settings`, `GET space`, `GET dirs`, `POST mkdir` | settings and the folder picker |
+| `GET/POST settings`, `GET space`, `GET dirs`, `POST mkdir` | settings, the room on a drive (see *Disk space*) and the folder picker |
 | `GET installs`, `GET installs/destinations`, `GET installs/icon`, `GET installs/art`, `POST installs/add`, `POST installs/cancel`, `POST installs/dismiss`, `POST installs/rescan` | the Install screen (see *Installing finished downloads*) |
 | `GET/POST update` | the service's own update check and install through Payload Manager |
 | `GET/POST title/update` | the title's update (see *Title updates*) |
@@ -127,6 +127,51 @@ game takes space.
 - *Stop* in Downloads stops sending the package. The PS5's own download list has the final word.
 - API: `POST /api/install` (kind `rd`, `pm`, `pmfile`, `url`, or a TorBox kind with `id=` and `file_id=`),
   `GET /api/streams`, `POST /api/stream/remove`.
+
+## Disk space
+
+The service decides whether something fits, and says so before anything is queued or unpacked; the title only asks and
+shows the answer. The same arithmetic serves the header figure, the queue check, the check at the start of a download, a move
+to another folder, unpacking and the offer of another drive (`src/dl.c`, `src/extract.c`, `src/platform.c`).
+
+- **What a download needs.** `need_of()`: its size rounded up to the drive's allocation unit (`statvfs` `f_bsize`, 4096
+  when the drive does not say; `plat_fs_info()`), plus the size again when it is an archive that will be unpacked
+  (the packed size is the estimate until the archive can be read). Queued and running jobs on the same drive count
+  against the room (`pending_locked()`: per drive, what each still has to write); the free figure is
+  `statvfs` minus those minus a reserve of 256 MiB (`plat_space_reserve()`, `DEBRID_SPACE_RESERVE` on the PC build).
+- **FAT32.** `msdosfs` (`f_fstypename`; on Linux the `f_type` of vfat) holds files up to 4 GiB minus one byte. A single download of
+  4 GiB or more is refused whatever the room: at queueing (`507`, and `why: "fat32"` in the `space` answer) and again when
+  the size becomes known ("this drive is FAT32 and cannot hold a file of 4 GB or more"). Only whole downloads are
+  checked, not the files inside an archive.
+- **Unpacking.** `unpack_set()` in `src/extract.c` reads the real unpacked size without extracting: RAR through
+  `rar_unpacked_size()`, ZIP from libarchive's headers (a size that is not set means "unknown", and the packed size
+  rule is used). It checks it against `plat_free_space()` minus the reserve. A refusal ends as `ARC_NOSPACE`: the job is
+  flagged `nospace`, the archive is kept, and its `need` (the size plus what comes out) is in `GET jobs`. 7z is not an
+  unpack format of the service, so no 7z header is read.
+- **Moving.** `POST jobs/move` re-checks against the new folder with the same rules (what is already written moves
+  with it, so only the rest counts; a job stopped by unpacking is counted with its unpacked size) and answers `507` when it
+  does not fit. A race, such as another download taking the room first, fails safely at the next check and the title
+  asks again.
+- **`GET space?folder=&need=&archive=&files=&largest=&drives=`.** `need` bytes to hold in `folder`, of which `archive` are
+  archives to unpack (counted again when unpacking is on), in `files` files (each takes half an allocation unit more) and
+  the biggest of them `largest` bytes. The answer: `free` (after the queue), `free_now` (plain `statvfs`), `pending`
+  (what the queue still takes), `need` (as counted, with the unpacking and the files), `fits`, `fat32`, `cluster`,
+  `why` (`""`, `"space"` or `"fat32"`) and `root` (the drive's mount point). With `drives=1`, also `drives`: one entry for each
+  other drive (`/data` and each `/mnt/*` mount point; on the PC build the colon-separated `TORBOX_ROOTS`), with its
+  `root`, the `folder` a download would go to there (the same relative folder as the one asked about, below that drive's root;
+  a folder that is a drive's root gets the default folder's name), `free`, `free_now`, `pending`, `need`, `fits`, `fat32` and
+  `cluster`. A drive the service cannot measure is left out.
+- **The title.** `core/library.cpp` `QueueRun` asks `space` (with `drives=1`) before it posts anything. When the answer says it
+  does not fit, or the service refuses a download as `nospace`, the run ends blocked with the answer; `LibraryHub` keeps
+  the rest as a question (`space_offer()`, `choose_space()`, `choose_space_folder()`, `dismiss_space()`), and
+  `core/space_offer.cpp` turns the answer into the offer (the drives that fit, roomiest first, or how far off the roomiest
+  is). In Downloads a job with `nospace` offers **Choose another drive**: `space` is asked about the job's `folder` and `need`
+  (both in `GET jobs`) and the chosen drive's folder goes to `POST jobs/move`. The dialog is `kit/space_dialog.cpp`.
+  The header text is `strip_space()` and the Downloads line `downloads_space_line()`.
+- **Tests.** `DEBRID_TEST_FREE_FILE` (lines of `<folder> <free bytes>`), `DEBRID_TEST_FS_FILE` (`<folder> <fstype> <allocation
+  unit>`; a PC reports its own allocation unit, 1 MiB on APFS) and `DEBRID_TEST_OTHER_DRIVE` (a folder prefix counted as
+  another device) stand in for the console's drives in `tests/test_host.sh`; the archives for the unpack cases are made
+  by `tests/test_unpack.sh`.
 
 ## Files on the console
 
@@ -534,7 +579,8 @@ src/smp.c        installing finished downloads through ShadowMountPlus: classifi
 src/installed.c  what is installed (app.db, /user/app, /user/patch, /user/addcont) and what a .pkg is, read-only
 title/           the full-screen title (see title/README.md); core/ is its logic, kit/ its screens, tests/ its host tests
 tools/           embed.py (CA bundle), package_title.py (the release package), check_client_id.py, payload_catalog.py
-src/extract.c    unpacks downloaded archives (zip: the SDK's libarchive, or src/aeszip.c for AES; rar: src/rar.cpp with UnRAR)
+src/extract.c    unpacks downloaded archives (zip: the SDK's libarchive, or src/aeszip.c for AES; rar: src/rar.cpp with UnRAR); reads the
+                 real unpacked size first (see Disk space)
 third_party/unrar  UnRAR source from RARLAB, unmodified; its licence is third_party/unrar/license.txt
 ```
 
