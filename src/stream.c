@@ -771,6 +771,7 @@ typedef struct {
     long code;
     int bad;
     int quick, streak; // failures in a row: quick tries first, then a growing wait
+    net_sock_info si;  // its receive buffer
     int64_t retry_at_ms;
 } raconn;
 
@@ -846,7 +847,7 @@ static int ra_begin(CURLM *m, raconn *c, const char *direct) {
     free(c->url);
     c->url = strdup(direct);
     c->code = 0, c->bad = 0, c->came = 0, c->total = -1;
-    net_apply_dl(c->h, NULL);
+    net_apply_dl(c->h, &c->si);
     curl_easy_setopt(c->h, CURLOPT_URL, direct);
     curl_easy_setopt(c->h, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(c->h, CURLOPT_RANGE, range);
@@ -861,9 +862,38 @@ static int ra_begin(CURLM *m, raconn *c, const char *direct) {
     return curl_multi_add_handle(m, c->h) == CURLM_OK ? 0 : -1;
 }
 
+// What the speed came from, for the log: a thread that waits is held up by the server or the installer, one that works without
+// a processor by whatever else runs on the console.
+typedef struct {
+    int64_t at_us, waited_us;
+    plat_use use;
+} ra_tally;
+
+static ra_tally ra_tally_now(int64_t waited_us) {
+    ra_tally t = {plat_now_us(), waited_us, {0, 0, 0}};
+    plat_thread_use(&t.use);
+    return t;
+}
+
+static void ra_cost(const ra_tally *from, const ra_tally *to, const raconn *conn, const char *host, char *out, size_t len) {
+    int64_t all = to->at_us - from->at_us, worked = all - (to->waited_us - from->waited_us), cpu = to->use.cpu_us - from->use.cpu_us;
+    int buffer = 0, before = 0;
+    for (int i = 0; i < MAX_CONNS; i++)
+        if (conn[i].si.after) buffer = conn[i].si.after, before = conn[i].si.before;
+    if (all < 1) all = 1;
+    if (worked < 0) worked = 0;
+    if (worked > all) worked = all;
+    if (cpu < 0) cpu = 0;
+    if (cpu > all) cpu = all;
+    snprintf(out, len, "from %s, receive buffer %d KiB (%d before); the thread: working %d%%, on a processor %d%%, pushed off %lld times, "
+             "%lld page faults; app %s", host[0] ? host : "nowhere", buffer / 1024, before / 1024, (int)(worked * 100 / all),
+             (int)(cpu * 100 / all), (long long)(to->use.pushed - from->use.pushed), (long long)(to->use.faults - from->use.faults),
+             title_running() ? "open" : "closed");
+}
+
 static void *ra_thread(void *arg) {
     stream_t *s = arg;
-    char tok[33], kind[12];
+    char tok[33], kind[12], host[256] = "", cost[512];
     raconn conn[MAX_CONNS];
     memset(conn, 0, sizeof conn);
     pthread_mutex_lock(&g_lock);
@@ -876,7 +906,9 @@ static void *ra_thread(void *arg) {
     pthread_mutex_unlock(&g_lock);
     for (int i = 0; i < MAX_CONNS; i++) conn[i].win = win, conn[i].size = size;
     CURLM *m = curl_multi_init();
-    int64_t idle_since = plat_now_ms(), report_ms = idle_since, fetched = 0, fetched_at_report = 0;
+    int64_t idle_since = plat_now_ms(), report_ms = idle_since, fetched = 0, fetched_at_report = 0, waited_us = 0;
+    const ra_tally began = ra_tally_now(0);
+    ra_tally reported = began;
     plat_log("stream %.8s: read-ahead started, %d connections%s%s", tok, sv->conns, sv->name[0] ? " to " : "", sv->name);
     while (win && m && link) {
         int64_t now = plat_now_ms();
@@ -920,9 +952,11 @@ static void *ra_thread(void *arg) {
         s->ahead = ready > 0 ? ready : 0;
         for (int i = 0; i < sv->conns; i++) in_flight += conn[i].on;
         if (now - report_ms >= 10000) { // what limits the speed: few MB ahead = the network, many = the installer
-            plat_log("stream %.8s: read-ahead %d/%d connections, %lld MB ready ahead, fetching %.1f MB/s", tok, in_flight, sv->conns,
-                     (long long)(s->ahead / 1000000), (fetched - fetched_at_report) / 1e3 / (double)(now - report_ms));
-            report_ms = now, fetched_at_report = fetched;
+            const ra_tally t = ra_tally_now(waited_us);
+            ra_cost(&reported, &t, conn, host, cost, sizeof cost);
+            plat_log("stream %.8s: read-ahead %d/%d connections, %lld MB ready ahead, fetching %.1f MB/s %s", tok, in_flight, sv->conns,
+                     (long long)(s->ahead / 1000000), (fetched - fetched_at_report) / 1e3 / (double)(now - report_ms), cost);
+            report_ms = now, fetched_at_report = fetched, reported = t;
         }
         for (int i = 0; i < sv->conns && s->direct; i++) {
             raconn *c = &conn[i];
@@ -932,6 +966,7 @@ static void *ra_thread(void *arg) {
             c->end = k - 1; // no more than there is memory for
             if (c->end < c->k || !request_go_locked(s, sv, c->k <= base + 1)) break;
             if (ra_begin(m, c, s->direct)) break;
+            net_host_of(s->direct, host, sizeof host);
             for (k = c->k; k <= c->end; k++) win[k % RA_WIN].state = 1;
             c->on = 1;
         }
@@ -978,8 +1013,12 @@ static void *ra_thread(void *arg) {
         if (failed_url && elsewhere && next_server(tok, &failed_url)) refused = 0;
         if (failed_url && refused && !newer_direct(tok, &failed_url)) refresh_link(tok, 0, kind, link, &failed_url);
         if (failed_url) memset(failed_url, 0, strlen(failed_url)), free(failed_url);
+        const int64_t waits_from = plat_now_us();
         curl_multi_poll(m, NULL, 0, 50, NULL);
+        waited_us += plat_now_us() - waits_from;
     }
+    const ra_tally ended = ra_tally_now(waited_us);
+    ra_cost(&began, &ended, conn, host, cost, sizeof cost);
     for (int i = 0; i < MAX_CONNS; i++) {
         if (conn[i].on && m) curl_multi_remove_handle(m, conn[i].h);
         if (conn[i].h) curl_easy_cleanup(conn[i].h);
@@ -999,7 +1038,7 @@ static void *ra_thread(void *arg) {
     pthread_mutex_unlock(&g_lock);
     if (m) curl_multi_cleanup(m);
     free(link);
-    plat_log("stream %.8s: read-ahead stopped (%lld MB fetched)", tok, (long long)(fetched / 1000000));
+    plat_log("stream %.8s: read-ahead stopped (%lld MB fetched %s)", tok, (long long)(fetched / 1000000), cost);
     return NULL;
 }
 

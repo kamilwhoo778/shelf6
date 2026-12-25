@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -369,6 +370,19 @@ int64_t plat_now_us(void) {
     struct timeval tv;
     gettimeofday(&tv, NULL);
     return (int64_t)tv.tv_sec * 1000000 + tv.tv_usec;
+}
+
+void plat_thread_use(plat_use *u) {
+    *u = (plat_use){-1, -1, -1};
+#ifdef RUSAGE_THREAD
+    struct rusage r;
+    if (getrusage(RUSAGE_THREAD, &r)) return;
+    u->cpu_us = ((int64_t)r.ru_utime.tv_sec + r.ru_stime.tv_sec) * 1000000 + r.ru_utime.tv_usec + r.ru_stime.tv_usec;
+    u->pushed = r.ru_nivcsw, u->faults = r.ru_minflt + r.ru_majflt;
+#else
+    struct timespec t;
+    if (!clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)) u->cpu_us = (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+#endif
 }
 
 void plat_sleep_ms(int ms) { usleep((useconds_t)ms * 1000); }

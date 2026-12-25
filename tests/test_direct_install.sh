@@ -560,6 +560,15 @@ EOF
 }
 check "install: progress grows smoothly and speed is shown ($samples)" smooth "$samples"
 check "install: slow one finishes" wait_install "$stok" installed 90
+# What a slow install was waiting for, in the log: the server, the receive buffer, and how much of the time the thread worked,
+# how much of that it had a processor, and whether the title was open.
+measured() {
+    local l; l=$(grep "stream ${stok:0:8}: read-ahead stopped" "$app/log.txt" | tail -1)
+    [[ $l =~ from\ 127\.0\.0\.1,\ receive\ buffer\ [1-9][0-9]*\ KiB ]] && [[ $l =~ working\ ([0-9]+)%,\ on\ a\ processor\ ([0-9]+)% ]] &&
+        ((BASH_REMATCH[1] <= 100 && BASH_REMATCH[2] <= 100)) && [[ $l =~ app\ (open|closed) ]]
+}
+for _ in $(seq 100); do grep -q "stream ${stok:0:8}: read-ahead stopped" "$app/log.txt" && break; sleep 0.1; done
+check "install: the log says what its speed came from" measured
 # A server restart in the middle: progress carries on from where it was, and the install still finishes.
 mkpkg restart.pkg PPSA71106 base 01.000 $((70 * M))
 rtok=$(token "$(post install -d kind=url --data-urlencode "url=$(local_url restart.pkg)?rate=4000000" -d name=restart.pkg)")

@@ -29,6 +29,11 @@ void plat_local_ip(char *out, size_t len);
 int plat_start_thread(void *(*fn)(void *), void *arg); // detached, THREAD_STACK
 int64_t plat_now_ms(void);
 int64_t plat_now_us(void);
+// What the calling thread has used so far: time on a processor, how often it was pushed off one, and page faults (-1 = not known).
+typedef struct {
+    int64_t cpu_us, pushed, faults;
+} plat_use;
+void plat_thread_use(plat_use *u);
 void plat_sleep_ms(int ms);
 int plat_is_usb_path(const char *path);
 // The console's IPv4 address, "" when it has none: it goes away on the way into rest mode and comes back on
