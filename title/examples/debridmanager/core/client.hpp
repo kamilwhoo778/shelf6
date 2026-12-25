@@ -19,6 +19,7 @@ struct Request {
 	int total_ms = kDefaultTotalMs;
 	// debrid-manager: Task 10b. The answer is a file (an icon, a picture), not JSON: Reply::body holds its bytes
 	bool binary = false;
+	bool own_lane = false;   // a sign-in: sent at once, not behind the slow requests that ask a provider (see Worker::lane_loop)
 };
 
 struct Reply {

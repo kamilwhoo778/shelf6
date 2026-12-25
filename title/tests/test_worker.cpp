@@ -704,6 +704,53 @@ TEST(worker_heartbeat_beats_from_its_own_thread_while_a_slow_call_holds_the_work
 	CHECK_EQ(beats.load(), after_stop);   // stopped with the worker
 }
 
+// 2026-12-25: signing in to Premiumize on the console showed no code. The service had it, but the request for it waited behind a slow one.
+TEST(worker_sign_in_does_not_wait_behind_a_slow_call) {
+	FakeNet net;
+	net.service(8089, kAppVersion);
+	SteadyClock clock;
+	WorkerIntervals fast;
+	fast.health_ms = 20;
+	fast.jobs_active_ms = 20;
+	fast.jobs_idle_ms = 20;
+	std::atomic<bool> slow_started{false};
+	struct SlowTransport : FakeTransport {
+		std::atomic<bool> *started;
+		HttpResponse get(const std::string &path, int total) override {
+			if (path == "hold") {
+				*started = true;
+				std::this_thread::sleep_for(std::chrono::milliseconds(1200));   // a provider that is slow to answer
+				return answer(200, "{\"ok\":true}");
+			}
+			if (path.compare(0, 7, "signin?") == 0)
+				return answer(200, "{\"ok\":true,\"phase\":\"waiting\",\"user_code\":\"ab12-cd34\"}");
+			return FakeTransport::get(path, total);
+		}
+	};
+	Worker worker(net, clock, SupervisorConfig(), [&](int) {
+		auto t = std::make_unique<SlowTransport>();
+		t->started = &slow_started;
+		return std::unique_ptr<Transport>(std::move(t));
+	}, fast);
+	worker.start();
+	CHECK(wait_until([&] { return worker.snapshot()->connected(); }));
+	const uint64_t slow = worker.submit(Request{false, "hold", {}, kLongTotalMs});
+	CHECK(wait_until([&] { return slow_started.load(); }));
+	const uint64_t code = worker.submit(api::signin_status("premiumize"));
+	std::vector<ActionResult> got;
+	auto collect = [&] {
+		auto r = worker.take_results();
+		got.insert(got.end(), r.begin(), r.end());
+		return !got.empty();
+	};
+	CHECK(wait_until(collect, 600));   // while the slow call still runs
+	CHECK(!got.empty() && got[0].id == code);
+	CHECK(!got.empty() && got[0].reply.json.str("user_code") == "ab12-cd34");
+	CHECK(wait_until([&] { collect(); return got.size() >= 2; }));   // and the slow one is answered too
+	CHECK(got.size() == 2 && got[1].id == slow);
+	worker.stop();
+}
+
 TEST(worker_heartbeat_does_not_beat_without_a_service_or_without_a_beat_function) {
 	FakeNet net;   // nothing runs
 	SteadyClock clock;

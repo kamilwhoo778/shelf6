@@ -39,6 +39,7 @@ void Worker::start() {
 		beat_stop_ = false;
 	}
 	thread_ = std::thread([this] { loop(); });
+	lane_thread_ = std::thread([this] { lane_loop(); });
 	if (heartbeat_)
 		beat_thread_ = std::thread([this] { beat_loop(); });
 }
@@ -54,6 +55,7 @@ void Worker::stop() {
 		stop_ = true;
 	}
 	wake_.notify_all();
+	lane_wake_.notify_all();
 	{
 		std::lock_guard<std::mutex> lock(beat_mutex_);
 		beat_stop_ = true;
@@ -61,6 +63,8 @@ void Worker::stop() {
 	beat_wake_.notify_all();
 	if (thread_.joinable())
 		thread_.join();
+	if (lane_thread_.joinable())
+		lane_thread_.join();
 	if (beat_thread_.joinable())
 		beat_thread_.join();
 	abort_requests(false);   // what the program does after this (a new worker, a probe) is not cut short
@@ -78,6 +82,41 @@ void Worker::beat_loop() {
 		if (beat_stop_)
 			return;
 	}
+}
+
+// The sign-in's requests, in their order, on a thread and a connection of their own. The worker thread can sit in a provider's
+// slow answer for 20 s, and the card would show no code all that time.
+void Worker::lane_loop() {
+	std::unique_ptr<Transport> transport;
+	int transport_port = 0;
+	std::unique_lock<std::mutex> lock(mutex_);
+	while (true) {
+		lane_wake_.wait(lock, [this] { return stop_ || !lane_queue_.empty(); });
+		if (stop_)
+			return;
+		std::pair<uint64_t, Request> item = std::move(lane_queue_.front());
+		lane_queue_.pop_front();
+		lock.unlock();
+		const int port = beat_port_.load();   // 0 while the service is not connected
+		if (port > 0 && (!transport || transport_port != port)) {
+			transport = factory_(port);
+			transport_port = port;
+		}
+		ActionResult result;
+		result.id = item.first;
+		result.reply = port > 0 && transport ? call(*transport, item.second) : not_running();
+		result.request = std::move(item.second);
+		result.finished_ms = clock_.now_ms();
+		lock.lock();
+		add_result(std::move(result));
+	}
+}
+
+// Under mutex_
+void Worker::add_result(ActionResult result) {
+	results_.push_back(std::move(result));
+	if (results_.size() > kMaxResults)
+		results_.erase(results_.begin(), results_.begin() + (results_.size() - kMaxResults));
 }
 
 void Worker::service_restarting() {
@@ -119,9 +158,14 @@ uint64_t Worker::submit(Request request) {
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
 		id = next_id_++;
-		queue_.emplace_back(id, std::move(request));
+		// without the threads (a test that steps by hand) everything goes one way
+		if (request.own_lane && lane_thread_.joinable())
+			lane_queue_.emplace_back(id, std::move(request));
+		else
+			queue_.emplace_back(id, std::move(request));
 	}
 	wake_.notify_all();
+	lane_wake_.notify_all();
 	return id;
 }
 
@@ -234,9 +278,7 @@ void Worker::run_actions(int64_t now) {
 		result.finished_ms = clock_.now_ms();
 		{
 			std::lock_guard<std::mutex> lock(mutex_);
-			results_.push_back(std::move(result));
-			if (results_.size() > kMaxResults)
-				results_.erase(results_.begin(), results_.begin() + (results_.size() - kMaxResults));
+			add_result(std::move(result));
 		}
 		// Whatever the action changed shows in the next poll
 		next_jobs_ = 0;

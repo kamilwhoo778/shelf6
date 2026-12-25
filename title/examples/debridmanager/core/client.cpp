@@ -186,9 +186,14 @@ Request stream_remove(const std::string &id, bool force) {
 	return post_request("stream/remove", std::move(form));
 }
 
-Request signin_status(const std::string &provider) { return get_request("signin?provider=" + encode_component(provider)); }
-Request signin_start(const std::string &provider) { return post_request("signin", {{"provider", provider}}, kLongTotalMs); }
-Request signin_cancel(const std::string &provider) { return post_request("signin/cancel", {{"provider", provider}}); }
+// Signing in: what the card waits for must not wait behind a list that a provider is slow to give
+static Request in_own_lane(Request r) {
+	r.own_lane = true;
+	return r;
+}
+Request signin_status(const std::string &provider) { return in_own_lane(get_request("signin?provider=" + encode_component(provider))); }
+Request signin_start(const std::string &provider) { return in_own_lane(post_request("signin", {{"provider", provider}}, kLongTotalMs)); }
+Request signin_cancel(const std::string &provider) { return in_own_lane(post_request("signin/cancel", {{"provider", provider}})); }
 Request logout(const std::string &provider) { return post_request("logout", {{"provider", provider}}); }
 
 Request settings() { return get_request("settings"); }

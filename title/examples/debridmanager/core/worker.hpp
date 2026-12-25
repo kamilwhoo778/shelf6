@@ -126,6 +126,8 @@ public:
 private:
 	void loop();
 	void beat_loop();
+	void lane_loop();
+	void add_result(ActionResult result);
 	void publish();
 	void note_boot(const DaemonStatus &status);
 	void run_actions(int64_t now);
@@ -172,6 +174,9 @@ private:
 	Heartbeat heartbeat_;
 	std::atomic<int> beat_port_{0};   // where to beat; 0: nowhere (not connected)
 	std::thread beat_thread_;
+	std::thread lane_thread_;            // the sign-in's requests (lane_loop)
+	std::condition_variable lane_wake_;  // with mutex_
+	std::deque<std::pair<uint64_t, Request>> lane_queue_; // under mutex_
 	std::mutex beat_mutex_;
 	std::condition_variable beat_wake_;
 	bool beat_stop_ = false;
