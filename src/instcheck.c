@@ -184,7 +184,7 @@ int instcheck_run(const inst_source *src, int (*base_waiting)(const char *title_
     out->was_installed = INST_UNKNOWN;
     int rc = read_package(src, out, err, errlen);
     if (rc == 1) return -1;
-    if (rc == PKG_NOT_A_PACKAGE) {
+    if (rc == PKG_NOT_A_PACKAGE || out->meta.full_size > out->size) { // something else, or the first part of a split one
         refuse(out, "not_a_package", "This file is not a whole package.");
         return 0;
     }

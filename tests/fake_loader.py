@@ -13,7 +13,8 @@ each package), installs.txt ("<name> ok|bad|cancelled <bytes>"). WORK/mode, when
 program and not run it. When an install finishes, the console's own records are written (tests/make_console_records.py).
 
 A package's name picks what happens: refuse (the call fails with 80B2116F), hang (the call never returns), drop (the helper
-dies part-way), partial (the console stops pulling), cancel (it hangs up part-way), error (it reports 80990015), early (says
+dies part-way), partial (the console stops pulling for good), pause (it stops for 9 s), cancel (it hangs up part-way),
+comeback (it hangs up part-way and goes on 5 s later), error (it reports 80990015), early (says
 playable long before the end), stale (first says what the installed copy says), gone (the task is gone once it is done),
 norecord (finishes without a record). Anything else installs. The words and their order (transferring, promoting, playable)
 are what a PS5 on 13.60 said during a real install.
@@ -139,6 +140,16 @@ class Task:
                 r.close()
                 self.word, how = "none", "cancelled"
                 return
+            if "comeback" in self.name:
+                rq = urllib.request.Request(self.url, headers={"Range": "bytes=65536-%d" % end})
+                r = urllib.request.urlopen(rq, timeout=60)
+                r.read(1 << 20)
+                r.close()
+                self.word = "none"
+                time.sleep(5)
+                self.word = "transferring"
+            if "pause" in self.name:
+                time.sleep(9)
             failed = []
 
             def worker():

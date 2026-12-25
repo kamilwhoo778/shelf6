@@ -33,7 +33,10 @@ def sfo(values):
     return b"\0PSF" + struct.pack("<IIII", 0x101, key_off, key_off + len(keys), len(values)) + entries + keys + vals
 
 
-def real_pkg(title_id, kind, version, content_id=None, size=70000):
+FULL_SIZE = 0x430  # what the header says the whole package measures (checked against packages for the PS4)
+
+
+def real_pkg(title_id, kind, version, content_id=None, size=70000, full=None):
     label = "DLCAAAAAAAAAAAAA" if kind == "dlc" else "FIXTURE000000000"
     cid = content_id or "UP0000-%s_00-%s" % (title_id, label)
     param = sfo([("TITLE_ID", title_id), ("TITLE", "Game " + title_id), ("CATEGORY", CATEGORY[kind]), ("APP_VER", version), ("CONTENT_ID", cid)])
@@ -48,7 +51,10 @@ def real_pkg(title_id, kind, version, content_id=None, size=70000):
     struct.pack_into(">I", head, 0x114, len(param))
     head[0x200:] = param
     body = bytes(i % 251 for i in range(len(head), max(size, len(head) + 1)))
-    return bytes(head) + body, cid
+    data = bytearray(bytes(head) + body)
+    if len(data) >= FULL_SIZE + 8:
+        struct.pack_into(">Q", data, FULL_SIZE, full or len(data))
+    return bytes(data), cid
 
 
 def pkg_image(cid, ctype, flags, param, wrap=None, entry_count=1, table_pos=0x100, sfo_pos=0x200, sfo_size=None, entry_id=0x1000):
@@ -146,7 +152,8 @@ if __name__ == "__main__":
     elif cmd == "install":
         root, tid, kind, ver, *rest = sys.argv[2:]
         o = opts(rest)
-        data, cid = real_pkg(tid, kind, ver, o.get("content_id"), int(o.get("size", 70000)))
+        # the copy the console keeps can be smaller than its header says
+        data, cid = real_pkg(tid, kind, ver, o.get("content_id"), int(o.get("size", 70000)), full=5000000)
         if kind == "dlc":
             d = os.path.join(root, "addcont", tid, cid[20:])
             os.makedirs(d, exist_ok=True)

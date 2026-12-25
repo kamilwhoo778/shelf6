@@ -1217,12 +1217,13 @@ for f in a b zs zbig zsmall; do printf '%s ufs 4096\n' "$spc/$f" >> "$work/fs"; 
 # The free space now and the free space after the queue are two numbers.
 r=$(sq "folder=$spc/a&need=0" '[d["free_now"], d["free"], d["pending"], d["why"], d["fits"]]')
 check "smart space: nothing pending, free now and free after the queue are the same ($r)" test "$r" = "[100000000, 100000000, 0, '', True]"
-slow=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/20000000?rate=2000000" -d name=slow.bin -d size=20000000 \
+slow=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/20000000?rate=400000" -d name=slow.bin -d size=20000000 \
     --data-urlencode "folder=$spc/a" | jq_ 'd["id"]')
 sleep 1
 r=$(sq "folder=$spc/a&need=0" '[d["free_now"], 0 < d["pending"] <= 20000000, d["free"] + d["pending"] == d["free_now"], d["root"] == "'"$work"'"]')
 check "smart space: while it arrives free now stays and free after the queue is lower by what is still to come ($r)" test "$r" = "[100000000, True, True, True]"
 post jobs/cancel -d "id=$slow" > /dev/null
+wait_job "$slow" cancelled 10 || true # until it has ended, what it still had to write counts
 
 # Queued jobs count against their drive; the answer says which limit stopped it.
 first=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/20000000?rate=1000000" -d name=q1.bin -d size=20000000 \

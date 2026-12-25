@@ -136,8 +136,9 @@ with the title closed.
 **Three parts of the service, and a helper:**
 
 - `src/instcheck.c` reads the package's header through its link, a few ranges of 256 KiB, and says what it is and what to
-  ask. Refused: `not_a_package` (not a whole package, such as one part of a split one) and `base_missing` (an update or DLC
-  without its game; not when the game is waiting in the list). Questions, which the player may say yes to:
+  ask. Refused: `not_a_package` (not a whole package, such as one part of a split one: for a first part, the header names a
+  size larger than the file) and `base_missing` (an update or DLC without its game; not when the game is waiting or
+  installing in the list). Questions, which the player may say yes to:
   `already_installed`, `older`, `replaces`, `unknown_installed`, `unreadable` and `space`.
 - `src/instqueue.c` keeps the list and installs one package at a time. At its turn a package's link is asked for again and,
   unless it was just checked, the package too; a new question makes it `needs_answer`, and the next one goes. The list
@@ -150,14 +151,19 @@ with the title closed.
   no_helper`, with the reason.
 - `src/stream.c` serves the bytes (below).
 
-**When it says Installed.** The installer finishing is not enough: `src/installed.c` must find that content and version in the
-console's own records (see *Without ShadowMountPlus*). Otherwise it is `unconfirmed` after two minutes. An error of
-the console is `failed` with its code. Rest mode or a lost connection part-way fails nothing: a new helper follows the
-same install by its content id.
+**When it says Installed.** Two things are needed: the console said that it finished, and `src/installed.c` finds that content
+and version in the console's own records (see *Without ShadowMountPlus*). Otherwise it is `unconfirmed` after two minutes:
+the records alone could be about the copy that was there before. An error of the console is `failed` with its code. A
+package that Stream Install sent up to 2.0.4 is `unconfirmed` too, because that version only knew that the PS5 had read it.
+
+**When it gives up.** An install that the PS5 has not read from for three minutes is `failed`, or `stopped` after 15 seconds
+when the PS5 closed the connection. Time in rest mode or without a network does not count, and neither does a pause while
+the console still says that it works on it, up to 30 minutes. When the PS5 reads again, the install goes on. If the helper
+is gone, a new one follows the same install by its content id.
 
 **States** (`install` in `GET streams`): `waiting`, `starting`, `installing`, `finishing`, `installed`, `failed`, `stopped`,
 `needs_answer` (with `questions`), `unconfirmed`, and `held` (an update or DLC whose game did not install; it goes on when that
-game is added again).
+game is added again, goes on after all, or is installed some other way, which is looked at every 30 seconds).
 
 **Reading from the service you pay for.** These numbers are fixed, not a setting; they come from tuning against the real
 services in [Ghostlight](https://gitlab.com/johninnld/ghostlight):

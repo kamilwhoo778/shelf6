@@ -43,6 +43,7 @@ typedef struct {
     inst_status st;          // the console's latest word on it
     int64_t st_ms, change_ms; // when that came, and when it last said something new
     int unfinished_seen, all_seen, errors_seen;
+    int done_seen;           // the console said that it has finished: without that it is never called installed
     int64_t finishing_ms, look_ms;
     int follow;              // the helper has to be told to watch it
     int ended;               // it has just ended: the worker still has to tell the others
@@ -56,6 +57,7 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
 static entry *g_q[MAX_ENTRIES]; // in the order they were added
 static int g_n, g_dirty;
+static int64_t g_away_ms, g_held_ms; // when the console was last away (plat_away_ms); when to look at the held ones again
 static int64_t g_retry_ms, g_retry_wait, g_follow_ms; // when to try the helper again: for the next one, for the running one
 
 static int setting(const char *name, int value) {
@@ -114,7 +116,7 @@ static void end_locked(entry *e, int state, const char *error) {
     e->may_resume = 0;
 }
 
-static int base_waiting(const char *title_id) { // is the full game of this title still to come?
+int iq_base_waiting(const char *title_id) { // is the full game of this title still to come?
     int yes = 0;
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < g_n; i++) {
@@ -355,6 +357,7 @@ static void watch(const char *token) {
     const int done = fresh && ((counts && says_done(&st)) || (e->all_seen && !strcmp(st.word, "none")));
     char text[300];
     snprintf(text, sizeof text, "The PS5 reported error %08X.", st.error);
+    if (done) e->done_seen = 1;
     if (fresh && says_error(&st) && (e->unfinished_seen || e->errors_seen >= 3)) end_locked(e, S_FAILED, text);
     else if (e->state == S_INSTALLING) {
         if (done || delivered) {
@@ -365,17 +368,19 @@ static void watch(const char *token) {
         else if (v.outcome == STREAM_HUNG_UP && !(fresh && says_unfinished(&st))) {
             end_locked(e, S_STOPPED, v.error);
             e->may_resume = 1;
-        } else if (v.outcome == STREAM_STALLED) {
+        } else if (v.outcome == STREAM_STALLED && !(fresh && says_unfinished(&st) && // paused on the PS5, or busy: not for ever
+                                                    now - (e->change_ms > g_away_ms ? e->change_ms : g_away_ms) < setting("DEBRID_INSTALL_PAUSED_MS", 1800000))) {
             end_locked(e, S_FAILED, fresh && st.error ? text : v.error);
             e->may_resume = 1;
         }
     }
     if (e->state == S_FINISHING && now >= e->look_ms) {
         const int busy = fresh && says_unfinished(&st); // it still unpacks: the records can be about the copy before
-        const int64_t since = busy && e->change_ms > e->finishing_ms ? e->change_ms : e->finishing_ms;
+        int64_t since = busy && e->change_ms > e->finishing_ms ? e->change_ms : e->finishing_ms;
+        if (g_away_ms > since) since = g_away_ms;
         if (now - since > setting("DEBRID_INSTALL_CONFIRM_MS", 120000))
             end_locked(e, S_UNCONFIRMED, "Sent to the PS5, but the result could not be confirmed.");
-        else if (!busy) look = 1, copy = *e, e->look_ms = now + 1000;
+        else if (!busy && e->done_seen) look = 1, copy = *e, e->look_ms = now + 1000;
     }
     pthread_mutex_unlock(&g_lock);
     if (!look || !in_records(&copy)) return;
@@ -388,7 +393,7 @@ static void watch(const char *token) {
 // Its game did not come: what needs it waits until the game is added again.
 static void hold(const char *title_id) {
     char version[40], source[120];
-    if (!title_id[0] || base_waiting(title_id) ||
+    if (!title_id[0] || iq_base_waiting(title_id) ||
         installed_state(title_id, "base", "", version, sizeof version, source, sizeof source) == INST_YES) return;
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < g_n; i++) {
@@ -405,7 +410,7 @@ static void after_end(const char *token) {
     entry copy;
     pthread_mutex_lock(&g_lock);
     entry *e = find_locked(token);
-    if (e) e->ended = 0, copy = *e;
+    if (e) e->ended = 0, copy = *e, g_held_ms = 0;
     pthread_mutex_unlock(&g_lock);
     if (!e) return;
     stream_view v;
@@ -418,6 +423,28 @@ static void after_end(const char *token) {
     inst_done(token);
     plat_log("install %.8s: %s%s%s", token, iq_state_name(copy.state), copy.error[0] ? ": " : "", copy.error);
     if (copy.pkg_kind == PKG_BASE && (copy.state == S_FAILED || copy.state == S_STOPPED)) hold(copy.title_id);
+}
+
+// What waits for its game goes when that is coming after all, or was installed: here, or some other way.
+static void release_held(void) {
+    char ids[MAX_ENTRIES][16];
+    int n = 0;
+    pthread_mutex_lock(&g_lock);
+    const int64_t now = plat_now_ms();
+    if (now >= g_held_ms) {
+        g_held_ms = now + setting("DEBRID_INSTALL_HELD_MS", 30000);
+        for (int i = 0; i < g_n; i++)
+            if (g_q[i]->state == S_HELD && !g_q[i]->removing) snprintf(ids[n++], sizeof ids[0], "%s", g_q[i]->title_id);
+    }
+    pthread_mutex_unlock(&g_lock);
+    for (int k = 0; k < n; k++) {
+        char version[40], source[120];
+        if (!iq_base_waiting(ids[k]) && installed_state(ids[k], "base", "", version, sizeof version, source, sizeof source) != INST_YES) continue;
+        pthread_mutex_lock(&g_lock);
+        for (int i = 0; i < g_n; i++)
+            if (g_q[i]->state == S_HELD && !g_q[i]->removing && !strcmp(g_q[i]->title_id, ids[k])) set_state_locked(g_q[i], S_WAITING, "");
+        pthread_mutex_unlock(&g_lock);
+    }
 }
 
 // The console went quiet, the install was given up, and now it pulls again.
@@ -433,7 +460,7 @@ static void resumed(const char *token) {
         if (e->may_resume) {
             set_state_locked(e, S_INSTALLING, "");
             if (!e->cid[0]) snprintf(e->cid, sizeof e->cid, "%s", e->content_id);
-            e->follow = 1, e->st_ms = 0, e->change_ms = plat_now_ms(), again = 1;
+            e->follow = 1, e->st_ms = 0, e->change_ms = plat_now_ms(), again = 1, g_held_ms = 0;
         } else state = e->state, snprintf(error, sizeof error, "%s", e->error);
     }
     pthread_mutex_unlock(&g_lock);
@@ -574,7 +601,7 @@ static void start_next(void) {
     }
     if (!checked) {
         c = calloc(1, sizeof *c);
-        int rc = c ? instcheck_run(&src, base_waiting, c, err, sizeof err) : -1;
+        int rc = c ? instcheck_run(&src, iq_base_waiting, c, err, sizeof err) : -1;
         if (c && src.local) local_check(c);
         pthread_mutex_lock(&g_lock);
         entry *e = find_locked(token);
@@ -602,7 +629,7 @@ static void start_next(void) {
         set_state_locked(e, S_STARTING, "");
         e->start_ms = e->change_ms = plat_now_ms();
         e->end_ms = 0;
-        e->asked = e->unfinished_seen = e->all_seen = e->errors_seen = 0;
+        e->asked = e->unfinished_seen = e->all_seen = e->errors_seen = e->done_seen = 0;
         e->st_ms = 0, e->checked_ms = 0, e->cid[0] = 0;
         memset(&e->st, 0, sizeof e->st);
         snprintf(src.name, sizeof src.name, "%s", e->name);
@@ -614,7 +641,11 @@ static void start_next(void) {
     pthread_mutex_lock(&g_lock);
     e = find_locked(token);
     if (!e || e->removing) rc = -1; // stopped meanwhile: remove_step() ends it, nothing was asked of the console
-    else if (rc) end_locked(e, S_FAILED, err);
+    else if (rc == STREAM_NO_PLACE) {
+        set_state_locked(e, S_WAITING, "Waiting for another stream to end.");
+        e->checked_ms = plat_now_ms();
+        g_retry_ms = e->checked_ms + 2000;
+    } else if (rc) end_locked(e, S_FAILED, err);
     else e->asked = 1;
     if (e && e->removing) e->was_state = S_NONE, e->stream_removed = 0;
     char shown[256] = "";
@@ -647,6 +678,7 @@ static void forget_oldest(void) {
 static void *worker(void *arg) {
     (void)arg;
     while (!httpd_stopped()) {
+        g_away_ms = plat_away_ms();
         char tok[MAX_ENTRIES][33];
         int what[MAX_ENTRIES], n = 0, active = 0;
         pthread_mutex_lock(&g_lock);
@@ -664,6 +696,7 @@ static void *worker(void *arg) {
             else resumed(tok[i]);
         }
         follow_running();
+        release_held();
         start_next();
         forget_oldest();
         save();
@@ -732,7 +765,7 @@ int iq_add(const inst_source *src, const char *accept, char token[33], sbuf *out
     inst_check *c = calloc(1, sizeof *c);
     int status = 200;
     if (!e || !c || !(e->link = strdup(src->link))) status = plain_error(out, 500, "memory", "Out of memory.");
-    else if (instcheck_run(src, base_waiting, c, err, sizeof err)) status = plain_error(out, 400, "link", err[0] ? err : "The link does not work.");
+    else if (instcheck_run(src, iq_base_waiting, c, err, sizeof err)) status = plain_error(out, 400, "link", err[0] ? err : "The link does not work.");
     else {
         if (src->local) local_check(c);
         if (c->refuse_code[0]) refusal(out, c->refuse_code, c->refuse_text, 0, c), status = 409;
@@ -925,5 +958,6 @@ void iq_init(void) {
     inst_init(&ev);
     load();
     for (int i = 0; i < g_n; i++) stream_adopt(g_q[i]->token);
+    stream_unowned();
     plat_start_thread(worker, NULL);
 }

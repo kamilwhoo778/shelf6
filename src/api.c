@@ -344,7 +344,7 @@ static void route_install_check(http_req *r) {
         json_err(r->fd, 500, "Out of memory.");
         return;
     }
-    if (instcheck_run(&s, NULL, c, err, sizeof err)) json_err(r->fd, 400, err);
+    if (instcheck_run(&s, iq_base_waiting, c, err, sizeof err)) json_err(r->fd, 400, err);
     else {
         sbuf b;
         sb_init(&b);

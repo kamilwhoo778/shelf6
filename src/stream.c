@@ -23,6 +23,7 @@
 
 #define MAX_STREAMS 8
 #define MAX_TRIES 8 // upstream attempts per installer request
+#define UNCONFIRMED "Sent to the PS5, but the result could not be confirmed."
 
 typedef struct {
     char token[33];
@@ -37,7 +38,7 @@ typedef struct {
     int64_t base;
     int64_t debt_ms; // requests to the service, see request_go_locked
     int64_t pos[4]; // where the installer's open requests are reading, -1 = free
-    int ra_running, ra_quit; // ra_quit: asked to stop (the stream is being removed)
+    int ra_running, ra_quit; // ra_quit: asked to stop (its install is over, or its place is needed)
     int stopping;            // Stop pressed in the page: answer no more requests, then remove the stream
     int64_t gone_ms;         // when the installer last closed a connection in the middle of a transfer
     pthread_cond_t cv;
@@ -363,10 +364,12 @@ static int create_impl(const char *kind, const char *link, const char *name_hint
             slot = s; // the oldest idle one, never a running install
     }
     if (!slot) {
+        for (int i = 0; i < MAX_STREAMS; i++) // one that nobody reads gives up what it holds: there is a place soon
+            if (!g_streams[i].active && g_streams[i].ins != 1 && g_streams[i].ins != 2) g_streams[i].ra_quit = 1;
         pthread_mutex_unlock(&g_lock);
         if (direct) memset(direct, 0, 4096), free(direct);
         snprintf(err, errlen, "too many streams in use");
-        return -1;
+        return STREAM_NO_PLACE;
     }
     free(slot->link);
     if (slot->direct) memset(slot->direct, 0, strlen(slot->direct)), free(slot->direct);
@@ -422,7 +425,8 @@ int stream_open(const char *token, const inst_source *src, char *url, size_t url
     char tok[33];
     stream_view v;
     snprintf(tok, sizeof tok, "%s", token);
-    if (stream_get(token, &v) && create_impl(src->kind, src->link, src->name, tok, err, errlen, src->local, 1)) return -1;
+    int rc = stream_get(token, &v) ? create_impl(src->kind, src->link, src->name, tok, err, errlen, src->local, 1) : 0;
+    if (rc) return rc;
     stream_adopt(token);
     if (stream_get(token, &v)) {
         snprintf(err, errlen, "stream lost");
@@ -447,7 +451,19 @@ void stream_end(const char *token, int ins, const char *err) {
         s->ins = ins;
         s->ins_finished_ms = plat_now_ms();
         snprintf(s->ins_err, sizeof s->ins_err, "%s", err);
+        s->ra_quit = 1; // up to 1 GiB read ahead is of no use now; if the PS5 goes on after all, it starts again
         save_streams_locked();
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void stream_unowned(void) {
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < MAX_STREAMS; i++) {
+        stream_t *s = &g_streams[i];
+        if (!s->token[0] || s->owned || (s->ins != 3 && s->ins != 9)) continue;
+        s->ins = 9; // up to 2.0.4 a 3 said that the PS5 had taken every byte, not that it was installed
+        snprintf(s->ins_err, sizeof s->ins_err, "%s", UNCONFIRMED);
     }
     pthread_mutex_unlock(&g_lock);
 }
@@ -1010,7 +1026,8 @@ static int64_t serve_window(int fd, stream_t *s, const char *tok, int64_t a, int
     }
     s->pos[me] = a;
     ra_update_base(s);
-    if (!s->ra_running && (s->win = calloc(RA_WIN, sizeof *s->win))) { // here, so that this very request waits for it already
+    if (!s->ra_running && !s->stopping && (s->win = calloc(RA_WIN, sizeof *s->win))) { // here, so that this very request waits for it already
+        s->ra_quit = 0;
         for (int i = 0; i < RA_WIN; i++) s->win[i].idx = -1;
         s->ra_running = 1;
         if (plat_start_thread(ra_thread, s)) free(s->win), s->win = NULL, s->ra_running = 0;
@@ -1248,6 +1265,7 @@ static void *monitor_thread(void *arg) {
 #endif
     for (;;) {
         plat_sleep_ms(quiet_done < 3000 ? 500 : 1000);
+        const int64_t away = plat_away_ms(); // rest mode or no network: the PS5 could not pull, so it was not quiet
         pthread_mutex_lock(&g_lock);
         int64_t now = plat_now_ms();
         for (int i = 0; i < MAX_STREAMS; i++) {
@@ -1288,19 +1306,20 @@ static void *monitor_thread(void *arg) {
                 save_streams_locked();
             }
             int64_t quiet = now - (s->last_ms > s->ins_started_ms ? s->last_ms : s->ins_started_ms);
+            int64_t there = now - away; // how long the console has been here
             int hung_up = s->gone_ms && s->gone_ms >= s->last_ms - 2000 && s->served < s->size;
             int was = s->outcome;
             s->outcome = STREAM_GOES_ON;
             if (!s->active && delivered && !hung_up && quiet > quiet_done) {
                 s->outcome = STREAM_DELIVERED;
                 s->ins_err[0] = 0;
-            } else if (!s->active && !delivered && hung_up && now - s->last_ms > quiet_cancel) {
+            } else if (!s->active && !delivered && hung_up && now - s->last_ms > quiet_cancel && there > quiet_cancel) {
                 s->outcome = STREAM_HUNG_UP; // mid-transfer, and it has not come back: cancelled on the PS5
                 snprintf(s->ins_err, sizeof s->ins_err,
                          "stopped on the PS5 at %.1f of %.1f GB (cancelled there, or the install failed)",
                          s->served / 1e9, s->size / 1e9);
             }
-            if (!s->active && !delivered && quiet > quiet_stall) {
+            if (!s->active && !delivered && quiet > quiet_stall && there > quiet_stall) {
                 s->outcome = STREAM_STALLED;
                 snprintf(s->ins_err, sizeof s->ins_err,
                          "the PS5 stopped downloading the package at %lld of %lld bytes", (long long)s->served,
@@ -1311,7 +1330,7 @@ static void *monitor_thread(void *arg) {
             plat_log("install %.8s: %s at %lld/%lld", s->token, what[s->outcome], (long long)s->served, (long long)s->size);
             if (s->owned || s->outcome == STREAM_GOES_ON) continue;
             s->ins = s->outcome == STREAM_DELIVERED ? 9 : s->outcome == STREAM_HUNG_UP ? 5 : 4;
-            if (s->ins == 9) snprintf(s->ins_err, sizeof s->ins_err, "Sent to the PS5, but the result could not be confirmed.");
+            if (s->ins == 9) snprintf(s->ins_err, sizeof s->ins_err, "%s", UNCONFIRMED);
             s->ins_finished_ms = now;
             save_streams_locked();
         }
@@ -1358,7 +1377,8 @@ int stream_remove(const char *id, int force) {
             if (ts.tv_nsec >= 1000000000L) ts.tv_sec++, ts.tv_nsec -= 1000000000L;
             pthread_cond_timedwait(&s->cv, &g_lock, &ts);
         }
-        if (s->ra_running) {
+        if (strncmp(s->token, id, strlen(id))) break; // it went meanwhile
+        if (s->ra_running || s->active) { // it is read again
             s->ra_quit = 0;
             break;
         }

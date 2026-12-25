@@ -101,8 +101,10 @@ enum {
     PKG_SFO_MAX = 1024 * 1024,
     PKG_SFO_HEAD = 0x14,
     PKG_SFO_ENTRY = 0x10,
+    PKG_FULL_SIZE = 0x430, // eight bytes: the size of the whole package
     PKG_FLAGS_PATCH = 0x40100000
 };
+#define PKG_SIZE_MAX (1ull << 40) // no package is this large: a header that says so is of a kind this does not know
 
 // The package, its size, and where the header being read starts: every offset given to read_span() is relative to that.
 // The bytes come from a file here or through a link (instcheck.c).
@@ -111,6 +113,7 @@ typedef struct {
     void *ud;
     uint64_t size, origin;
     int no_package; // it was read, and it does not start as a package does
+    uint64_t full;  // what the header says the whole package measures, at least; 0 = nothing believable
 } pkg_reader;
 
 typedef struct {
@@ -126,6 +129,7 @@ static uint16_t get_u16le(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8
 static uint32_t get_u32le(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint64_t get_u64le(const uint8_t *p) { return (uint64_t)get_u32le(p) | (uint64_t)get_u32le(p + 4) << 32; }
 static uint32_t get_u32be(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | (uint32_t)p[3]; }
+static uint64_t get_u64be(const uint8_t *p) { return (uint64_t)get_u32be(p) << 32 | get_u32be(p + 4); }
 
 // The one place the package is read: len bytes at off (from the reader's origin) or -1 when they are not all inside it.
 static int read_span(const pkg_reader *r, uint64_t off, void *dst, size_t len) {
@@ -155,7 +159,11 @@ static int find_header(pkg_reader *r, int *delta) {
     r->origin = 0;
     if (read_span(r, 0, outer, 4)) return -1;
     uint32_t magic = get_u32be(outer);
-    if (magic == PKG_MAGIC) return 0;
+    if (magic == PKG_MAGIC) {
+        uint8_t full[8];
+        if (!read_span(r, PKG_FULL_SIZE, full, sizeof full) && get_u64be(full) < PKG_SIZE_MAX) r->full = get_u64be(full);
+        return 0;
+    }
     if (magic != PKG_WRAPPED_MAGIC && magic != PKG_DELTA_MAGIC) {
         r->no_package = 1;
         return -1;
@@ -164,6 +172,7 @@ static int find_header(pkg_reader *r, int *delta) {
     uint32_t at = *delta ? PKG_DELTA_POS : PKG_WRAPPED_POS;
     if (read_span(r, 0, outer, at + 8)) return -1;
     uint64_t inner = get_u64le(outer + at);
+    if (inner < PKG_SIZE_MAX) r->full = inner + PKG_HEAD_BYTES; // it comes last in a package for the PS5
     if (inner > r->size || PKG_HEAD_BYTES > r->size - inner) return -1;
     r->origin = inner;
     return 0;
@@ -300,9 +309,11 @@ static int read_meta(pkg_reader *r, pkg_meta *m) {
 
 int pkg_read_meta_from(pkg_read_fn fn, void *ud, uint64_t size, pkg_meta *m) {
     memset(m, 0, sizeof *m);
-    pkg_reader r = {fn, ud, size, 0, 0};
-    if (!read_meta(&r, m)) return PKG_READ_OK;
-    memset(m, 0, sizeof *m);
+    pkg_reader r = {fn, ud, size, 0, 0, 0};
+    const int bad = read_meta(&r, m);
+    if (bad) memset(m, 0, sizeof *m);
+    m->full_size = (long long)r.full;
+    if (!bad) return PKG_READ_OK;
     return r.no_package ? PKG_NOT_A_PACKAGE : PKG_READ_FAILED;
 }
 

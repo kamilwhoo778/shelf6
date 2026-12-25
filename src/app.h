@@ -35,6 +35,9 @@ int plat_is_usb_path(const char *path);
 // waking, which is how the server notices a rest mode (the process itself keeps running).
 void plat_local_ipv4(char *out, size_t len);
 int plat_net_online(void); // 0 while the console has no network address
+// When the console was last away: in rest mode (nothing asked this for 5 seconds), or without the network it had before.
+// 0 = never. What counts quiet time asks it every second or so, and counts from there.
+int64_t plat_away_ms(void);
 void plat_set_process_name(const char *name); // so process lists show the app's name, not "payload.elf"
 
 // ---- small string buffer (util.c) ----
@@ -356,9 +359,12 @@ int stream_create(const char *kind, const char *link, const char *name, sbuf *ou
                   size_t errlen);
 // The stream of an install in the queue (instqueue.c), under the token the queue gave it; url gets the address the console
 // pulls it from. One that exists is used again. The package may be a file on this console.
+// STREAM_NO_PLACE: every place is taken by a stream that is being read. Try again a little later.
+#define STREAM_NO_PLACE -2
 int stream_open(const char *token, const inst_source *src, char *url, size_t urllen, char *err, size_t errlen);
 void stream_adopt(const char *token); // after a restart: this stream belongs to an install in the queue
 void stream_end(const char *token, int ins, const char *err); // its install is over: ins says how (instqueue.c)
+void stream_unowned(void); // after a restart, once the queue has adopted its streams: what the others say of their install
 void stream_token(char out[33]);
 void stream_name(const char *kind, const char *link, const char *hint, char *out, size_t len); // the name a stream would get
 enum { STREAM_GOES_ON = 0, STREAM_DELIVERED, STREAM_STALLED, STREAM_HUNG_UP };
@@ -416,6 +422,7 @@ void iq_init(void); // after stream_init: goes on with what a restart interrupte
 // Adds a package: returns the HTTP status, out gets the answer (a refusal has a code, and questions the player may say yes to;
 // accept lists the codes that were, separated by commas). token gets its token, "" when it was not added.
 int iq_add(const inst_source *src, const char *accept, char token[33], sbuf *out);
+int iq_base_waiting(const char *title_id); // is the full game of this title in the list and still to come?
 int iq_answer(const char *id, int go); // to the questions of one that asks at its turn: install it, or take it off the list
 void iq_clear_installed(void); // takes what is installed off the list, once the Install screen has read it if it is its own
 int iq_remove(const char *id, int force); // takes it off the list; force also stops one that runs. Other streams too
@@ -465,6 +472,7 @@ enum { PKG_UNKNOWN = 0, PKG_BASE, PKG_PATCH, PKG_DLC };
 typedef struct {
     char content_id[40], title_id[16], title_name[200], category[16], app_ver[24];
     int kind; // PKG_*
+    long long full_size; // the whole package, as its header has it (also when the rest could not be read), 0 = it does not say
 } pkg_meta;
 int pkg_read_meta(const char *path, pkg_meta *m); // a .pkg's header and param.sfo; 0 when it could be read
 // The same from anywhere: fn reads len bytes at off (0 = all of them). PKG_NOT_A_PACKAGE: it was read, and is something else.

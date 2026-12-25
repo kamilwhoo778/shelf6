@@ -324,6 +324,21 @@ int plat_net_online(void) {
     return a[0] != 0;
 }
 
+int64_t plat_away_ms(void) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static int64_t last, away;
+    static int had;
+    const int online = plat_net_online();
+    pthread_mutex_lock(&lock);
+    const int64_t now = plat_now_ms();
+    if ((last && now - last > 5000) || (had && !online)) away = now;
+    had |= online;
+    last = now;
+    const int64_t at = away;
+    pthread_mutex_unlock(&lock);
+    return at;
+}
+
 void plat_set_process_name(const char *name) {
 #ifdef __PROSPERO__
     if (sceKernelSetProcessName) sceKernelSetProcessName(name); // loaders name every payload "payload.elf"
