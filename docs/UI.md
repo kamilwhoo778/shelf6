@@ -60,7 +60,9 @@ Title, size and date can be sorted in either direction. Unknown values stay last
 
 ## Downloads and installing
 
-Downloads show live state from the service every second while they matter. Cancel and stopping a running Stream Install ask first with the safe choice focused. Long names scroll only while focused. Automatic removal of completed entries is off by default; when on, future fully successful completions leave the list after 30 seconds and saved files remain. Waiting parts, password and space failures, failed or cancelled jobs and unfinished nested extraction remain. Stream Install delivery inference is not an authoritative installation confirmation, so those entries stay for review.
+Downloads show live state from the service every second while they matter. Cancel and stopping a running install ask first with the safe choice focused. Long names scroll only while focused. Automatic removal of completed entries is off by default; when on, future fully successful completions leave the list after 30 seconds and saved files remain. Waiting parts, password and space failures, failed or cancelled jobs and unfinished nested extraction remain.
+
+On a `.pkg` row ✕ is Install and △ is Download; every other row keeps ✕ Download. Install opens one question that says what the package is and what it would do, with Install focused only when there is nothing to answer. In Downloads a direct install shows Waiting, Starting, Installing, Finishing, Installed, Needs your answer, On hold, Not confirmed, Install failed or Stopped. Only Installed is green: the console's own records say so. Needs your answer, On hold and Not confirmed count as needing attention, and Answer is the main action of the first.
 
 The Install screen shows what the service found in finished downloads and how each item stands: ready, waiting, installing, installed, failed with the service's own sentence, "Installed and cleaned up" or "Installed, files kept: ...". Refusals that need a word (already installed, an older version, a patch without its base) ask first; any other refusal is shown in the service's sentence.
 

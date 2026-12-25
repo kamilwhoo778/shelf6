@@ -9,7 +9,7 @@
 # the health endpoint, the title header, the 404 at / (no page) and the release package (tools/package_title.py).
 # Installing packages straight from their links is in tests/test_direct_install.sh.
 #
-#   tests/test_host.sh [PART...]    PART: accounts, updates, files, space, installs, records, delete (all of them without one)
+#   tests/test_host.sh [PART...]    PART: accounts, updates, files, space, installs, records, nosmp, delete (all of them without one)
 #
 # The parts do not depend on each other: they run at the same time, each with its own services, folders and ports.
 set -euo pipefail
@@ -17,7 +17,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 bin=$here/build/host/debrid-manager
 [[ -x $bin ]] || "$here/build.sh" host
 if [[ ${DM_PART:-} == '' ]]; then
-    (($#)) || set -- accounts updates files space installs records delete
+    (($#)) || set -- accounts updates files space installs records nosmp delete
     out=$(mktemp -d "${TMPDIR:-/tmp}/torbox-test.XXXXXX")
     jobs=() failed=0
     for p; do DM_PART=$p bash "${BASH_SOURCE[0]}" > "$out/$p.log" 2>&1 & jobs+=($!); done
@@ -29,7 +29,7 @@ if [[ ${DM_PART:-} == '' ]]; then
     echo "all host checks passed"
     exit 0
 fi
-case $DM_PART in accounts) off=0;; updates) off=1000;; files) off=2000;; space) off=3000;; installs) off=4000;; records) off=5000;; delete) off=6000;; *) echo "no part $DM_PART" >&2; exit 1;; esac
+case $DM_PART in accounts) off=0;; updates) off=1000;; files) off=2000;; space) off=3000;; installs) off=4000;; records) off=5000;; delete) off=6000;; nosmp) off=7000;; *) echo "no part $DM_PART" >&2; exit 1;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/torbox-test.XXXXXX")
 mport=$((18765 + off)) port=$((18080 + off))
 base=http://127.0.0.1:$port
@@ -1414,7 +1414,7 @@ rm -f "$work/free3" "$work/fs3"
 # smart-space: end
 fi
 
-if [[ $DM_PART == installs || $DM_PART == records ]]; then
+if [[ $DM_PART == installs || $DM_PART == records || $DM_PART == nosmp ]]; then
 # ---------- installing finished downloads (ShadowMountPlus is played by tests/mock_smp.py) ----------
 # A second copy of the app with a data folder of its own; the mock lists the real files below $work, and the drives
 # are folders below $work/inst (DEBRID_TEST_DATA and DEBRID_TEST_MNT stand for /data and /mnt).
@@ -2151,7 +2151,14 @@ sleep 2
 mkrec install "$iu" PPSA85014 dlc 01.000 size=50000
 check "settle: a DLC package of another size than the download is kept" wait_field z5.pkg cleanup kept 40
 check "settle: ... with that reason, the file is there" bash -c "[[ \$(ifield z5.pkg kept_reason) == 'The installed package is not the same size as the download.' ]] && test -s $z5"
-ictl caps=
+fi
+
+if [[ $DM_PART == nosmp ]]; then
+# --- no ShadowMountPlus at all
+mkrec db "$work/inst/app.db" "PPSA85007=$iu/appmeta/PPSA85007/sce_sys"
+mkrec pkg "$work/served/d0.pkg" PPSA85000 base 01.000
+ifetch d0.pkg d0 > /dev/null
+ipost settings -d delete_after_install=1 > /dev/null
 ictl version_status=500
 ipost installs/rescan -X POST > /dev/null
 for _ in $(seq 100); do [[ $(iget installs | jq_ 'd["smp"]["available"]') == False ]] && break; sleep 0.1; done
@@ -2213,7 +2220,7 @@ ipost settings -d unpack=1 -d delete=1 -d delete_after_install=0 > /dev/null
 # without ShadowMountPlus the console's own installer has a queue too: the base goes first, and its patch waits for it
 rcode() { python3 -I -c "import json,sys; d=json.loads(sys.argv[1].rsplit(' ',1)[0]); print(d.get('code'), d.get('offer_base_first'), d['ok'])" "$1"; }
 mkpack f2.zip "realpkg,f2base.pkg,PPSA86103,base,01.000" "realpkg,f2patch.pkg,PPSA86103,patch,01.001" \
-    "realpkg,refuse-f3base.pkg,PPSA86104,base,01.000" "realpkg,f3patch.pkg,PPSA86104,patch,01.001"
+    "realpkg,refuse-f3base.pkg,PPSA86104,base,01.000" "realpkg,f3patch.pkg,PPSA86104,patch,01.001" "realpkg,f4.pkg,PPSA86105,base,01.000"
 ifetch f2.zip f2 > /dev/null
 ipost installs/rescan -X POST > /dev/null
 wait_item f3patch.pkg 15 || true
@@ -2228,6 +2235,16 @@ check "base first: ... in that order" test "$(grep '^begin f2' "$work/console.lo
 mkrec install "$iu" PPSA86103 patch 01.001
 check "base first: a base the PS5 refuses fails its patch with it" bash -c "$(declare -f ireq ipost ipath iget ifield jq_ wait_field); ibase=$ibase; ireq f3patch.pkg -d base_first=1 > /dev/null; wait_field f3patch.pkg state failed 20"
 check "base first: ... each says why" test "$(ifield refuse-f3base.pkg error) $(ifield f3patch.pkg error)" = 'The PS5 reported error 80B2116F. The base game was not installed.'
+# Clear finished, pressed at the very moment an install ends: the Install screen still learns how it went
+ireq f4.pkg > /dev/null
+for _ in $(seq 50); do grep -q '^begin f4.pkg' "$work/console.log" && break; sleep 0.1; done
+mkrec install "$iu" PPSA86105 base 01.000
+for _ in $(seq 400); do
+    ipost jobs/clear -d id=0 > /dev/null
+    iget streams | grep -q '"name":"f4.pkg"' || break
+    sleep 0.03
+done
+check "clear finished: an install that has just ended is not taken for a removed one" wait_field f4.pkg state installed 15
 
 # a second copy of the app with a data folder of its own, to look at what stays on the Install screen
 xport=$((18084 + off))
@@ -2404,7 +2421,7 @@ x_stop
 
 fi
 
-if [[ $DM_PART == installs || $DM_PART == records ]]; then
+if [[ $DM_PART == installs || $DM_PART == records || $DM_PART == nosmp ]]; then
 ipost quit -X POST > /dev/null
 sleep 1
 check "installs: the second copy stopped" bash -c "! curl -s -m 2 $ibase/api/status > /dev/null"

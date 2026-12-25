@@ -52,12 +52,27 @@ def ui_linked():
     return (BUILD / "ui.txt").is_file()
 
 
-def licence_paths(asset):
-    """The licence texts kept in ps5/, or ones the kit carries ("kit:<path>"). licence_file is one path or a list
-    (debrid-manager: the service ships the repository's LICENSE and NOTICE)."""
+def licence_texts(asset):
+    """The licence texts as (file, name in LICENSES/): kept in ps5/, or ones the kit carries ("kit:<path>").
+    licence_file is one path or a list (debrid-manager: the service ships the repository's LICENSE and NOTICE);
+    "<path> as <name>" gives a text another name, for one whose own is taken (debrid-manager: the installer helper's)."""
     names = asset["licence_file"]
-    names = names if isinstance(names, list) else [names]
-    return [KIT / name[4:] if name.startswith("kit:") else PS5 / name for name in names]
+    texts = []
+    for entry in names if isinstance(names, list) else [names]:
+        path, _, name = entry.partition(" as ")
+        file = KIT / path[4:] if path.startswith("kit:") else PS5 / path
+        texts.append((file, name or file.name))
+    return texts
+
+
+def copy_licences(asset, folder):
+    """debrid-manager: two different texts must not share a name, or one licence would silently go missing"""
+    folder.mkdir(exist_ok=True)
+    for file, name in licence_texts(asset):
+        target = folder / name
+        if target.exists() and target.read_bytes() != file.read_bytes():
+            sys.exit(f"{asset['path']}: another licence text is already called {name} (name it with \"<path> as <name>\")")
+        shutil.copy2(file, target)
 
 
 def download(url, sha256):
@@ -139,9 +154,7 @@ def install(folder):
             continue
         copy_asset(source_path(asset, manifest), staging / asset["path"])
         if asset.get("licence_file"):
-            (staging / "LICENSES").mkdir(exist_ok=True)
-            for licence in licence_paths(asset):
-                shutil.copy2(licence, staging / "LICENSES" / licence.name)
+            copy_licences(asset, staging / "LICENSES")
         installed.append(asset)
     (staging / "NOTICES.txt").write_text(notices_text(installed))
     if destination.exists():
@@ -159,7 +172,7 @@ def notices_text(assets):
         if asset.get("changes"):
             lines.append(f"    Changes: {asset['changes']}")
         if asset.get("licence_file"):
-            texts = ", ".join(f"LICENSES/{p.name}" for p in licence_paths(asset))
+            texts = ", ".join(f"LICENSES/{name}" for _, name in licence_texts(asset))
             lines.append(f"    Licence text: {texts}")
     lines += ["", "CC0-1.0: https://creativecommons.org/publicdomain/zero/1.0/",
               "CC-BY-3.0: https://creativecommons.org/licenses/by/3.0/",

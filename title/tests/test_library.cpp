@@ -994,6 +994,29 @@ TEST(an_install_run_names_nothing_when_there_is_one_file) {
 	CHECK_EQ(run.result(), std::string("Installing a.pkg on the PS5. Progress shows in Downloads."));
 }
 
+// The dialog starts on Install, and moves to the safe button when yes means more than "install it"
+TEST(an_install_run_says_whether_there_is_something_to_answer) {
+	const auto asks = [](const std::string &questions, const std::string &refuse = "null") {
+		InstallRun run({three()[0]});
+		sent(run);
+		CHECK(!run.asks());   // nothing is known yet
+		run.accept(reply_of(200, checked("base", "PPSA00001", questions, refuse)));
+		return run.asks();
+	};
+	CHECK(!asks(""));
+	CHECK(asks(kOlder));
+	CHECK(!asks("", kBroken));   // refused: there is nothing to say yes to
+	// one of several is enough, unless that one is left out
+	InstallRun run({three()[0], three()[1]});
+	sent(run);
+	run.accept(reply_of(200, checked("base", "PPSA00001")));
+	sent(run);
+	run.accept(reply_of(200, checked("base", "PPSA00002", kOlder)));
+	CHECK(run.asks());
+	run.go();
+	CHECK(!run.asks());   // it was answered
+}
+
 TEST(an_install_run_leaves_out_what_is_refused) {
 	InstallRun run(three());
 	sent(run);

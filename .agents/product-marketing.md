@@ -35,7 +35,7 @@
 ## Proof and boundaries
 
 **Observed proof:** The running v1.8.0 page at the user's PS5 LAN address showed merged TorBox and Premiumize libraries and shared controls on 2026-12-11. A real Downloads capture showed 111.4 MB/s during one active TorBox transfer on the owner's wired setup. A real TorBox capture showed seven loaded PS5 matches with the PS5 quick filter selected. Public documentation uses these captures with file names blurred; this is not a general speed guarantee.
-**Boundaries:** Search covers loaded pages and inventories. Package filters match names and title IDs. Stream Install requires shsrv and a compatible package. In-app updating requires an enabled compatible Payload Manager API and a catalog-installed copy. Credentials are stored unencrypted on the console; the LAN page has no app password. Physical PS5 controller and icon acceptance of the latest interface has not been newly verified in this documentation task.
+**Boundaries:** Search covers loaded pages and inventories. Package filters match names and title IDs. Direct install (Install on a `.pkg`) needs the payload loader on port 9021 and a compatible package. In-app updating requires an enabled compatible Payload Manager API and a catalog-installed copy. Credentials are stored unencrypted on the console; the LAN page has no app password. Physical PS5 controller and icon acceptance of the latest interface has not been newly verified in this documentation task.
 
 ## Goals and learnings
 

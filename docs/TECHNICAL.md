@@ -4,13 +4,14 @@ For installation and everyday use, see [Getting started](GETTING-STARTED.md) and
 
 ## Process split and IPC
 
-Two programs make up Debrid Manager:
+Two programs make up Debrid Manager, and a small helper that the service starts to talk to the console's installer (see
+*Direct install*):
 
 - **The title** (`PPSA83626`, `title/`): the full-screen interface. It draws the screens, takes the controller and
   nothing else. It never downloads, never holds a provider credential and never writes `/data/debrid-manager`.
   Its own state is a few preferences (sort order, filters, Reduce motion) in its save data.
 - **The service** (`debrid-manager.elf`, `src/`): a resident payload that owns the queue, transfers, extraction,
-  Stream Install, installs through ShadowMountPlus, the provider requests and link refresh, the credentials and the
+  direct installs, installs through ShadowMountPlus, the provider requests and link refresh, the credentials and the
   title's updates. Provider resolution stays here so that retries and resumed downloads work while the title is
   closed.
 
@@ -35,7 +36,8 @@ and every call it makes is in this table, with the tests, ShadowMountPlus's use 
 | `GET status` | which services are signed in and who the user is, the default folder |
 | `GET list`, `GET rd/*`, `GET pm/*` | the libraries (TorBox, Real-Debrid, Premiumize) |
 | `GET/POST signin`, `POST signin/cancel`, `POST logout` | device-code sign-in |
-| `POST download`, `POST install`, `POST stream`, `GET streams`, `POST stream/remove` | downloads and Stream Install |
+| `POST download`, `POST install`, `POST install/check`, `POST install/answer`, `POST stream`, `GET streams`, `POST stream/remove` | downloads and direct installs |
+| `POST installer/attach` | the installer helper only, with its one-time key (see *Direct install*) |
 | `GET jobs`, `POST jobs/<action>` | the queue: pause, resume, cancel, remove, retry, password, move |
 | `GET/POST settings`, `GET space`, `GET dirs`, `POST mkdir` | settings, the room on a drive (see *Disk space*) and the folder picker |
 | `GET installs`, `GET installs/destinations`, `GET installs/icon`, `GET installs/art`, `POST installs/add`, `POST installs/cancel`, `POST installs/dismiss`, `POST installs/delete`, `POST installs/rescan` | the Install screen (see *Installing finished downloads*) |
@@ -113,6 +115,8 @@ Measured on the console (firmware 13.60) on the owner's network:
 | 24 | 58 MB/s | 83 MB/s |
 | 32 | 68 MB/s | 78 MB/s (only about 24 connections allowed) |
 
+This is about downloads. Direct installs have their own fixed numbers (see *Direct install*).
+
 **16 connections (or *Auto*, which ends up at 16) is the best setting.** Real-Debrid is already at its best with 8.
 The server you get matters more than the setting. Premiumize was not measured.
 
@@ -123,19 +127,59 @@ The server you get matters more than the setting. Premiumize was not measured.
 - If you get much less, check the console's own link first (the service cannot be reached from the network, so there is
   no speed test to open from a PC any more).
 
-## Stream Install: install a `.pkg` while it downloads
+## Direct install: install a `.pkg` while it downloads
 
-A `.pkg` file offers **Stream Install** (△ Install in the title's file list). The PS5's package installer reads the package
-straight from the service, through this server, while it installs: no `.pkg` file is saved, so only the installed
-game takes space.
+**Install** on a `.pkg` file gives the package to the PS5's own installer, which reads it straight from the service (an
+address on `127.0.0.1`) while it installs. No `.pkg` file is saved, so only the installed game takes space, and it goes on
+with the title closed.
 
-- It needs **shsrv** (the shell server, port 2323) running on the console. Without it, the app says so.
-- The installer reads the package in 18 MiB ranges, two at a time; the server reads ahead with up to 16 connections.
-- Measured on firmware 13.60 from Real-Debrid: a 15.7 GB game installed in about 2.5 minutes (100 to 130 MB/s).
-- A server restart in the middle of an install is survived: the installer continues with the same address.
-- *Stop* in Downloads stops sending the package. The PS5's own download list has the final word.
-- API: `POST /api/install` (kind `rd`, `pm`, `pmfile`, `url`, or a TorBox kind with `id=` and `file_id=`),
-  `GET /api/streams`, `POST /api/stream/remove`.
+**Three parts of the service, and a helper:**
+
+- `src/instcheck.c` reads the package's header through its link, a few ranges of 256 KiB, and says what it is and what to
+  ask. Refused: `not_a_package` (not a whole package, such as one part of a split one) and `base_missing` (an update or DLC
+  without its game; not when the game is waiting in the list). Questions, which the player may say yes to:
+  `already_installed`, `older`, `replaces`, `unknown_installed`, `unreadable` and `space`.
+- `src/instqueue.c` keeps the list and installs one package at a time. At its turn a package's link is asked for again and,
+  unless it was just checked, the package too; a new question makes it `needs_answer`, and the next one goes. The list
+  is in `install-queue.tsv` and survives a restart of the service.
+- `src/installer.c` starts and watches the **installer helper**, `assets/pkg-installer.elf` (`installer/`,
+  GPL-3.0-or-later). The console's install call can hang for good, so a program of its own makes it: a hung helper is ended
+  and the downloads go on. The service sends it to the payload loader (port 9021) when the first install needs it, with a
+  one-time key in `installer.key`; the helper attaches with that key (`POST installer/attach`), makes the call, asks
+  the console how the install goes once a second, and leaves when the service does. No helper or no loader: `503
+  no_helper`, with the reason.
+- `src/stream.c` serves the bytes (below).
+
+**When it says Installed.** The installer finishing is not enough: `src/installed.c` must find that content and version in the
+console's own records (see *Without ShadowMountPlus*). Otherwise it is `unconfirmed` after two minutes. An error of
+the console is `failed` with its code. Rest mode or a lost connection part-way fails nothing: a new helper follows the
+same install by its content id.
+
+**States** (`install` in `GET streams`): `waiting`, `starting`, `installing`, `finishing`, `installed`, `failed`, `stopped`,
+`needs_answer` (with `questions`), `unconfirmed`, and `held` (an update or DLC whose game did not install; it goes on when that
+game is added again).
+
+**Reading from the service you pay for.** These numbers are fixed, not a setting; they come from tuning against the real
+services in [Ghostlight](https://gitlab.com/johninnld/ghostlight):
+
+| Service | Connections | One request asks for |
+|---|---|---|
+| TorBox | 3 | 32 MiB |
+| Premiumize | 6 | 32 MiB |
+| Real-Debrid | 4 | 32 to 64 MiB |
+| any other server | 6 | 4 to 32 MiB |
+
+The service reads up to 1 GiB ahead, in pieces of 4 MiB. The three services stop answering after too many requests, so
+at most 32 go at once and then one every half second; four of those are kept for what the installer waits for. When a
+TorBox server does not answer, another one is tried (`src/tbservers.c`). The log says how it goes: `fetching N MB/s`.
+
+Measured before this version, on firmware 13.60 from Real-Debrid: a 15.7 GB game in about 2.5 minutes (100 to 130 MB/s).
+The numbers above were not measured on a console yet.
+
+**Routes.** `POST install/check` (what it is, what it would do), `POST install` (kind `rd`, `pm`, `pmfile`, `url`, or a TorBox
+kind with `id=` and `file_id=`; `accept=` lists the codes of the questions that were said yes to; `409` with a `code`
+otherwise), `POST install/answer` (`id=`, `go=1` installs it, `go=0` takes it off the list), `GET streams`, `POST stream/remove`
+(`force=1` stops one that runs), and `POST jobs/clear` also takes what is installed off the list.
 
 ## Disk space
 
@@ -203,6 +247,8 @@ to another folder, unpacking and the offer of another drive (`src/dl.c`, `src/ex
 /data/debrid-manager/queue.tsv               unfinished downloads: ids, folders and hoster links; never keys or direct links
 /data/debrid-manager/settings.txt            connections, files at a time
 /data/debrid-manager/streams.tsv             install streams; never direct links
+/data/debrid-manager/install-queue.tsv       packages that install or wait to: ids and hoster links, as in queue.tsv
+/data/debrid-manager/installer.key           the installer helper's one-time key, only while it starts (mode 600)
 /data/debrid-manager/log.txt                 event log (never contains a key, a token, a device code or download links)
 /data/debrid-manager/title-update/           a title package while it is downloaded and checked (removed afterwards)
 /data/homebrew/PPSA83626                     the live title (and .PPSA83626.staged / .PPSA83626.previous during updates)
@@ -356,7 +402,7 @@ An **install item** (`items[]`):
   title marks it; installing it again needs `confirm=1` (see the guards).
 - `base_missing`, `base_path`, `warning`: a patch or DLC whose base game is not installed; `base_path` is the base
   package in a finished download, when there is one.
-- `via`: `shadowmountplus` or `shsrv` (a `.pkg` without SMP's `pkg_install`).
+- `via`: `shadowmountplus` or `console` (a `.pkg` without SMP's `pkg_install`: the console's own installer).
 - `cleanup`: `off` (the setting is off), `pending`, `deleted`, `kept`. `deleted_after_install` is true when the
   item's own files were removed after a positive check; `kept_reason` says why they were kept, in plain words. 
   `confirmed` is true only when SMP shows exactly this title and version as installed.
@@ -391,8 +437,7 @@ status and `{"ok":false,"error":"<sentence>","code":"...","needs_confirmation":f
 | `needs_smp` | 409 | Installing game folders and images needs ShadowMountPlus. (When it runs but is too old for this, it adds "The version that runs cannot do it: update it.") |
 | `already_installed` | 409 | Already installed. (`needs_confirmation`: send `confirm=1` to install it again) |
 | `older` | 409 | A newer version 01.010.000 is already installed. Installing this older one needs your confirmation. (`needs_confirmation`) |
-| `base_missing` | 409 | The base game is not installed. (`offer_base_first` and `base_path` when a finished download has the base and ShadowMountPlus can queue it: send `base_first=1` to add the base first, then this) |
-| `base_first_needs_smp` | 409 | Install the base game first, then this. (`base_first=1` without ShadowMountPlus: two installs through shsrv would start at once) |
+| `base_missing` | 409 | The base game is not installed. (`offer_base_first` and `base_path` when a finished download has the base: send `base_first=1` to add the base first, then this) |
 | `space` | 507 | There is not enough room on the console (or "on USB drive 1") to install this. It needs about 3.0 GB and 2.1 GB is free. |
 | `destination` | 400 | Choose one of the listed drives. |
 | `no_drives` | 400 | The drives could not be listed. Try again in a moment. |
@@ -403,7 +448,7 @@ Auto-install skips what is installed already (same or newer) and what lacks its 
 
 `POST /api/installs/cancel` with `path=` (or no path: everything) answers `{"ok":true}`; it stops what belongs to the
 item and nothing else: it removes the item from SMP's queue, cancels the SMP job that is running it (a package that is
-the queue's current entry, or the copy job of a folder or image), or stops its shsrv install. An item that is not being
+the queue's current entry, or the copy job of a folder or image), or stops its install by the console's own installer. An item that is not being
 installed, or that has left the queue and is being checked, is left alone, and so is a job SMP runs for anything else.
 With no path, every install of ours is stopped the same way (the user's own entries in SMP's queue stay).
 `404` with an error for a path that is not an item. `POST /api/installs/rescan` lists the downloads again (their installed state changes
@@ -623,7 +668,7 @@ With `delete_after_install` on, the item's own files are removed only after a po
   `param.sfo` is not checked either.)
 - Kept, with `kept_reason`: a game SMP runs from the downloaded files (an in-place `manual/add` source), a different
   version, a failed install, an install that SMP does not show, and what the console's records do not confirm
-  after an install through shsrv.
+  after an install by the console's own installer.
 
 What is removed is that one `.pkg`, folder or image, plus the job's archives when every item of the job is installed
 and removed and the archive was unpacked completely (with **Unpack archives** off, or for an archive whose content was
@@ -633,7 +678,7 @@ itself, and anything another queued or running install still uses.
 
 ### Without ShadowMountPlus: what is installed, from the console's own records
 
-`src/installed.c` reads what the console itself records, read-only, so a PKG installed through shsrv can be confirmed and
+`src/installed.c` reads what the console itself records, read-only, so a PKG that the console installed itself can be confirmed and
 "already installed" works without SMP. It was written from the facts of those records, not from SMP's code (GPL-3.0).
 `installed_state(title_id, kind, content_id, &version)` answers installed, not installed or unknown, and names the source
 that answered:
@@ -653,16 +698,16 @@ A package's own header is read the same way (`pkg_read_meta`: content id, `TITLE
 `param.sfo`), so without SMP a `.pkg` is classified with its title, kind (base, patch, DLC) and version, not only by its
 name. With SMP the service keeps using SMP's `games/info`; the records are used only when SMP's answer is missing.
 
-A `.pkg` goes through the existing shsrv path (`pkg_install` to port 2323; the PS5's installer reads the local file from
-`/stream/<token>/<name>`), the same as Stream Install but from the disk. Game folders and images answer "Installing game
+A `.pkg` goes into the install queue (see *Direct install*; the PS5's installer reads the local file from
+`/stream/<token>/<name>`), the same as from a link but from the disk. Game folders and images answer "Installing game
 folders and images needs ShadowMountPlus".
 
-The install itself never says how it went: the monitor only sees that the console read the whole package. So after that
-the records are looked at for up to four times the usual wait (2 minutes, every second). Because an installed package can
-appear before the install has finished, the records alone confirm (and so allow a delete) only when all of this holds:
-the installed package (a base's `app.pkg`, a patch's `patch.pkg`, or the `.pkg` inside a DLC's folder) has the title's
-version in its header (a DLC: exactly the item's content id) and is the same size as the downloaded file; for a base,
-`app.db` (when it can be read) has a row for the title; and the same answer with the same size has stood for 15 seconds.
+What the queue calls installed is enough to say so, not to delete files. So after that the records are looked at for
+up to four times the usual wait (2 minutes, every second). Because an installed package can appear before the install
+has finished, the records alone confirm (and so allow a delete) only when all of this holds: the installed package (a
+base's `app.pkg`, a patch's `patch.pkg`, or the `.pkg` inside a DLC's folder) has the title's version in its header (a
+DLC: exactly the item's content id) and is the same size as the downloaded file; for a base, `app.db` (when it can be
+read) has a row for the title; and the same answer with the same size has stood for 15 seconds.
 Anything less keeps the files, with `kept_reason`: "A different version is installed.", "The installed package is not the
 same size as the download.", "No installed package with this content id was found.", "The system's app list has no entry
 for this game.", "The installation was not finished long enough to be sure." or "The installation could not be
@@ -710,11 +755,13 @@ The PS5 toolchains are used in place, not copied into this repository. By defaul
 
 ```sh
 ./build.sh host      # build for the PC, for testing        -> build/host/debrid-manager
-./build.sh payload   # PS5 server payload                   -> build/debrid-manager.elf
+./build.sh payload   # PS5 server payload, installer helper  -> build/debrid-manager.elf, build/pkg-installer.elf
 ./build.sh package   # zip with payload and README          -> build/debrid-manager-<version>.zip
 ./build.sh title     # the release (macOS): payload + title    -> build/PPSA83626.zip and .sha256
 ./build.sh all       # host, payload, package, and the title where its inputs exist
 tests/test_host.sh   # end-to-end test of the PC build against tests/mock_torbox.py
+tests/test_direct_install.sh   # direct installs, against a stand-in for the console
+python3 -I tests/test_pkg_installer.py   # the installer helper alone
 tests/test_unpack.sh # unpacking, on real zip and rar files
 bash title/tests/run.sh   # the title's logic, against a fake service (run outside the sandbox: it binds ports)
 title/tools/preview.sh <scene>   # renders a screen to a PNG on the Mac (--list names the scenes)
@@ -729,8 +776,8 @@ On an Apple Silicon Mac, with the inputs `title/tools/build-mac.sh` lists (see [
 
 1. It stops with one line when the Premiumize client ID is missing, before building anything.
 2. It builds `build/debrid-manager.elf` with the ID, and checks by count that the ELF carries it (the value is never printed).
-3. `title/tools/build-mac.sh` builds the title with that ELF and `release-notes.txt` among its assets
-   (`assets/debrid-manager.elf`, `assets/dm/release-notes.txt`), and `build.sh` checks the title's copies are the same files.
+3. `title/tools/build-mac.sh` builds the title with that ELF, the installer helper and `release-notes.txt` among its assets
+   (`assets/debrid-manager.elf`, `assets/pkg-installer.elf`, `assets/dm/release-notes.txt`), and `build.sh` checks the title's copies are the same files.
 4. `tools/package_title.py` packs `title/dist/PPSA83626` into `build/PPSA83626.zip` and writes `build/PPSA83626.zip.sha256`.
    It makes exactly what the service's title update accepts (every entry under `PPSA83626/`, folders included, no links,
    executables (`eboot.bin`, `.prx`, `.sprx`, `.elf`, `.self`) and folders 0755 and every other file 0644 whatever the build
@@ -753,7 +800,10 @@ restart, readable errors, partial files kept when a server misbehaves, in-order 
 it), cancel and checksums, and title updates (a swap, refused packages, a checksum mismatch, rollback, waiting for the
 title to close, repair after a crash, and the package `tools/package_title.py` makes), the 404 at `/`, and installing downloads through a stand-in for ShadowMountPlus
 (`tests/mock_smp.py`: classification, the queue, folders and images, guards, delete after install, auto-install, the
-allow-list and the fallback through shsrv).
+allow-list and the fallback through the console's own installer).
+`tests/test_direct_install.sh` runs the direct install against `tests/fake_loader.py` (a stand-in for the payload loader and the
+console's installer) with the real helper built for the PC, and `tests/test_pkg_installer.py` tests that helper alone. Both
+`test_host.sh` and `test_direct_install.sh` run their parts side by side, and take part names to run only those.
 
 The device code sign-ins and the rest mode handling were verified against that mock and on the PC build. The
 download speeds above were measured on a console.
@@ -769,7 +819,12 @@ src/torbox.c     TorBox client and its part of the sign-in
 src/realdebrid.c Real-Debrid client, its sign-in and the token renewal
 src/premiumize.c Premiumize client and its part of the sign-in
 src/dl.c         queue and downloads: curl_multi on one thread, connection control, link refresh, resume
-src/stream.c     Stream Install
+src/stream.c     serves a package to the console's installer: reads ahead from the service, renews its link
+src/tbservers.c  TorBox's download servers: which one to try when one does not answer
+src/instqueue.c  the install queue: one package at a time into the console's installer, and what became of it
+src/instcheck.c  what a package is, read through its link, and what to ask before it is installed
+src/installer.c  starts the installer helper through the payload loader and talks to it
+installer/       that helper, pkg-installer.elf: makes the console's install call (GPL-3.0-or-later, a program of its own)
 src/writer.c     disk writer thread
 src/platform.c   PS5 payload / PC differences (paths, notifications, the console's address)
 src/update.c     update check (and the title package's release data)
@@ -796,6 +851,9 @@ APIs used:
   `games/storage/status`, `games/storage/cancel`, `storage`, `files/mkdir` (see the section above).
 
 ## Credits and license
+
+The installer helper's credits (PS5 React, ps5upload, ShadowMountPlus, elfldr and the PS5 payload SDK) are in
+`installer/NOTICE`.
 
 RAR archives are read with [UnRAR](https://www.rarlab.com/rar_add.htm) by Alexander Roshal: UnRAR source code may be
 used in any software to handle RAR archives without limitations free of charge, but cannot be used to develop RAR

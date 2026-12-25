@@ -22,6 +22,7 @@
 #   GNU_MAKE               GNU make 4 or newer [/opt/local/bin/gmake]
 #   GNU_COREUTILS_BIN      GNU coreutils' gnubin [/opt/homebrew/opt/coreutils/libexec/gnubin]
 #   DM_PAYLOAD_ELF         the service payload the title carries (assets/debrid-manager.elf) [<repo>/build/debrid-manager.elf]
+#   DM_INSTALLER_ELF       the installer helper the title carries (assets/pkg-installer.elf) [<repo>/build/pkg-installer.elf]
 #
 # Copyright (C) 2026 JohninNL
 # SPDX-License-Identifier: GPL-3.0-or-later
@@ -115,6 +116,10 @@ cp -f "$repo/release-notes.txt" build/release-notes.txt
 payload_elf=${DM_PAYLOAD_ELF:-$repo/build/debrid-manager.elf}
 [[ -s $payload_elf ]] || fail "the service payload is missing: $payload_elf (run ./build.sh payload, or set DM_PAYLOAD_ELF)"
 cp -f "$payload_elf" build/debrid-manager.elf
+# ... and the installer helper, which the service starts from assets/pkg-installer.elf
+installer_elf=${DM_INSTALLER_ELF:-$repo/build/pkg-installer.elf}
+[[ -s $installer_elf ]] || fail "the installer helper is missing: $installer_elf (run ./build.sh payload, or set DM_INSTALLER_ELF)"
+cp -f "$installer_elf" build/pkg-installer.elf
 bash ps5/tools/setup-sdk.sh > /dev/null
 bash ps5/tools/build.sh
 echo "build-mac.sh: $title/dist/PPSA83626"

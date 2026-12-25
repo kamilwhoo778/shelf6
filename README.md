@@ -39,6 +39,7 @@ Debrid Manager is a full-screen app on the PS5 home screen. Sign in to your debr
    SITE CHMOD 755 /data/homebrew/PPSA83626/eboot.bin
    SITE CHMOD 755 /data/homebrew/PPSA83626/sce_module/libc.prx
    SITE CHMOD 755 /data/homebrew/PPSA83626/assets/debrid-manager.elf
+   SITE CHMOD 755 /data/homebrew/PPSA83626/assets/pkg-installer.elf
    ```
 
 4. Let ShadowMountPlus scan. **Debrid Manager** appears on the home screen. Open it, with the ELF loader running.
@@ -48,7 +49,7 @@ Debrid Manager is a full-screen app on the PS5 home screen. Sign in to your debr
 ## Good to know
 
 - The library shows what is already in your connected services. Add torrents, magnets and transfers on the provider's own website or app, and they show up here.
-- **Stream Install** can send a compatible `.pkg` to the console's installer while it downloads, when shsrv is running. The PS5 download list shows the final result. You can also download the `.pkg` and install it from the Install screen.
+- **Install** is the main button for a `.pkg`: the PS5 installs it straight from your service while it downloads, so nothing is saved first and only the installed game takes space. It goes on with the app closed. **Download** is still there when you want to keep the file.
 - Unpacking archives and deleting successfully unpacked originals are on by default and can be changed in Settings.
 
 ## Privacy and security

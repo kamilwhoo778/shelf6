@@ -11,6 +11,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACKAGER = os.path.join(HERE, "..", "tools", "package_title.py")
 ELF = b"\x7fELF" + b"service " * 600
+HELPER = b"\x7fELF" + b"installer " * 100
 
 
 def make_dist(folder, content_version="09.009.009"):
@@ -31,6 +32,7 @@ def make_dist(folder, content_version="09.009.009"):
         "assets/script.sh": (b"#!/bin/sh\n", 0o755),
         "shaders/a.spv": (bytes(range(256)) * 40, 0o644),
         "assets/debrid-manager.elf": (ELF, 0o644),
+        "assets/pkg-installer.elf": (HELPER, 0o644),
         "assets/dm/release-notes.txt": (b"Debrid Manager 9.9.9\n\n- notes\n", 0o644),
         "assets/hui/fonts/x.huifont": (b"font" * 100, 0o644),
         "assets/NOTICES.txt": (b"notices\n", 0o644),

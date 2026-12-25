@@ -1726,6 +1726,10 @@ void InstallRun::retry() {
 	phase_ = stopped_checking_ ? Phase::Check : Phase::Add;
 }
 
+bool InstallRun::asks() const {
+	return ready() && std::any_of(order_.begin(), order_.end(), [this](size_t i) { return !items_[i].questions.empty(); });
+}
+
 std::vector<std::string> InstallRun::notes() const {
 	std::vector<std::string> out;
 	for (const Item &item : items_) {

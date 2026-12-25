@@ -3,6 +3,7 @@
 #
 #   ./build.sh host      Linux build for testing on the PC        -> build/host/debrid-manager
 #   ./build.sh payload   PS5 payload for elfldr (port 9021)       -> build/debrid-manager.elf
+#                        and its installer helper                 -> build/pkg-installer.elf
 #   ./build.sh package   payload + README in a zip               -> build/debrid-manager-<version>.zip
 #   ./build.sh title     the release: the payload, then the title that carries it (macOS)
 #                                                                 -> build/PPSA83626.zip + .sha256
@@ -219,10 +220,12 @@ build_title() {
     local dist=$here/title/dist/PPSA83626 zip=$out/PPSA83626.zip
     # A clean title folder: link-title.sh recreates it (signed eboot.bin, sce_sys, modules, shaders) once its output is gone
     rm -rf "$dist" "$zip" "$zip.sha256" "$here/title/build/ps5/eboot.elf"
-    # build-mac.sh stages build/debrid-manager.elf (assets/debrid-manager.elf) and release-notes.txt (assets/dm/) into the title
-    DM_PAYLOAD_ELF=$out/debrid-manager.elf bash "$here/title/tools/build-mac.sh"
+    # build-mac.sh stages build/debrid-manager.elf and build/pkg-installer.elf (assets/) and release-notes.txt (assets/dm/) into the title
+    DM_PAYLOAD_ELF=$out/debrid-manager.elf DM_INSTALLER_ELF=$out/pkg-installer.elf bash "$here/title/tools/build-mac.sh"
     cmp -s "$out/debrid-manager.elf" "$dist/assets/debrid-manager.elf" \
         || { echo "build.sh: the title does not carry this payload (assets/debrid-manager.elf)" >&2; return 1; }
+    cmp -s "$out/pkg-installer.elf" "$dist/assets/pkg-installer.elf" \
+        || { echo "build.sh: the title does not carry this installer helper (assets/pkg-installer.elf)" >&2; return 1; }
     cmp -s "$here/release-notes.txt" "$dist/assets/dm/release-notes.txt" \
         || { echo "build.sh: the title does not carry these release notes (assets/dm/release-notes.txt)" >&2; return 1; }
     python3 -I "$here/tools/package_title.py" "$dist" "$zip" --version "$version"

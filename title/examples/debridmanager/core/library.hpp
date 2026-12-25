@@ -467,6 +467,7 @@ public:
 
 	bool checking() const { return phase_ == Phase::Check; }
 	bool ready() const { return phase_ == Phase::Ask && !order_.empty(); }   // something can be installed: the player may say yes
+	bool asks() const;   // ready, and saying yes answers a question: the dialog then starts on the safe button
 	bool adding() const { return phase_ == Phase::Add; }
 	bool done() const { return phase_ == Phase::Done; }
 	bool stopped() const { return done() && !stop_.empty(); }

@@ -6,6 +6,8 @@
 The package is also fed through the service's own title update checks by tests/test_host.sh.
 """
 import hashlib
+import importlib.util
+import json
 import os
 import stat
 import subprocess
@@ -53,6 +55,7 @@ class PackageTest(unittest.TestCase):
             self.assertIn("PPSA83626/assets/dm/release-notes.txt", names)
             self.assertIn("PPSA83626/assets/", names)  # folders are entries too
             self.assertEqual(z.read("PPSA83626/assets/debrid-manager.elf"), title_fixture.ELF)
+            self.assertEqual(z.read("PPSA83626/assets/pkg-installer.elf"), title_fixture.HELPER)
             modes = {i.filename: stat.S_IMODE(i.external_attr >> 16) for i in z.infolist()}
             self.assertEqual(modes["PPSA83626/eboot.bin"], 0o755)
             self.assertEqual(modes["PPSA83626/shaders/a.spv"], 0o644)
@@ -78,7 +81,7 @@ class PackageTest(unittest.TestCase):
                 self.assertEqual(mode, want, info.filename)
             modes = {i.filename: stat.S_IMODE(i.external_attr >> 16) for i in z.infolist()}
             for name in ("eboot.bin", "sce_module/libvk.prx", "sce_module/libc.PRX", "sce_module/libm.sprx",
-                         "tools/helper.self", "assets/debrid-manager.elf"):
+                         "tools/helper.self", "assets/debrid-manager.elf", "assets/pkg-installer.elf"):
                 self.assertEqual(modes["PPSA83626/" + name], 0o755, name)
             self.assertEqual(modes["PPSA83626/assets/script.sh"], 0o644)
             self.assertEqual(modes["PPSA83626/sce_module/libfoo.prx.esbak"], 0o644)  # a backup of a module is not a module
@@ -117,6 +120,15 @@ class PackageTest(unittest.TestCase):
         put(os.path.join(self.root, "assets", "debrid-manager.elf"), b"not an elf")
         self.refused("not an ELF")
 
+    def test_a_missing_or_damaged_installer_helper_is_refused(self):
+        helper = os.path.join(self.root, "assets", "pkg-installer.elf")
+        put(helper, b"not an elf")
+        self.refused("assets/pkg-installer.elf is not an ELF")
+        put(helper, b"")
+        self.refused("assets/pkg-installer.elf is missing or empty")
+        os.unlink(helper)
+        self.refused("assets/pkg-installer.elf is missing")
+
     def test_missing_eboot_and_release_notes_are_refused(self):
         os.unlink(os.path.join(self.root, "eboot.bin"))
         self.refused("eboot.bin is missing")
@@ -133,6 +145,37 @@ class PackageTest(unittest.TestCase):
         p = os.path.join(self.root, "sce_sys", "param.json")
         put(p, read(p).replace(b"PPSA83626", b"PPSA00000"))
         self.refused("not PPSA83626")
+
+
+class LicenceTextsTest(unittest.TestCase):
+    """title/ps5/tools/build-assets.py puts every shipped file's licence texts in one folder"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = os.path.join(HERE, "..")
+        spec = importlib.util.spec_from_file_location("build_assets", os.path.join(self.repo, "title/ps5/tools/build-assets.py"))
+        self.tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.tool)
+
+    def test_the_service_and_the_helper_each_keep_their_own(self):
+        with open(os.path.join(self.repo, "title/ps5/assets.json"), encoding="utf-8") as f:
+            ours = [a for a in json.load(f)["assets"] if a["path"].endswith(".elf")]
+        self.assertEqual([a["path"] for a in ours], ["debrid-manager.elf", "pkg-installer.elf"])
+        for asset in ours:
+            self.tool.copy_licences(asset, self.tool.Path(self.tmp.name))
+        for name, source in (("LICENSE", "LICENSE"), ("NOTICE", "NOTICE"), ("pkg-installer-LICENSE.txt", "installer/LICENSE"),
+                             ("pkg-installer-NOTICE.txt", "installer/NOTICE")):
+            self.assertEqual(read(os.path.join(self.tmp.name, name)), read(os.path.join(self.repo, source)), name)
+        notices = self.tool.notices_text(ours)
+        self.assertIn("LICENSES/pkg-installer-LICENSE.txt, LICENSES/pkg-installer-NOTICE.txt", notices)
+
+    def test_two_texts_of_one_name_stop_the_build(self):
+        out = self.tool.Path(self.tmp.name)
+        self.tool.copy_licences({"path": "a", "licence_file": "../../LICENSE"}, out)
+        self.tool.copy_licences({"path": "b", "licence_file": "../../LICENSE"}, out)  # the same text twice is fine
+        with self.assertRaises(SystemExit):
+            self.tool.copy_licences({"path": "c", "licence_file": "../../installer/LICENSE"}, out)
 
 
 class CheckClientIdTest(unittest.TestCase):
@@ -175,7 +218,7 @@ class CheckClientIdTest(unittest.TestCase):
         self.assertEqual(self.run_check("absent", z).returncode, 1)  # a compressed member is still looked into
         self.assertEqual(self.run_check("absent", z, "--allow", "PPSA83626/assets/debrid-manager.elf").returncode, 0)
         with zipfile.ZipFile(z, "a") as zf:
-            zf.writestr("PPSA83626/eboot.bin.bak", self.VALUE)
+            zf.writestr("PPSA83626/assets/pkg-installer.elf", self.VALUE)  # the installer helper must not carry it
         self.assertEqual(self.run_check("absent", z, "--allow", "PPSA83626/assets/debrid-manager.elf").returncode, 1)
 
     def test_a_member_that_cannot_be_read_is_an_error_unless_skipped(self):

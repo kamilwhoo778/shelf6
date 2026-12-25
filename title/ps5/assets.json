@@ -68,6 +68,24 @@
       "note": "debrid-manager: the title sends it to the payload loader when the service is not running (core/daemon.cpp); it carries this build's Premiumize client ID, the title's own code does not"
     },
     {
+      "path": "pkg-installer.elf",
+      "from": "file",
+      "used_by": [
+        "*"
+      ],
+      "title": "Debrid Manager installer helper",
+      "author": "The Debrid Manager project",
+      "licence": "GPL-3.0-or-later",
+      "url": "https://gitlab.com/johninnld/debrid-manager-ps5",
+      "licence_file": [
+        "../../installer/LICENSE as pkg-installer-LICENSE.txt",
+        "../../installer/NOTICE as pkg-installer-NOTICE.txt"
+      ],
+      "source": "build/pkg-installer.elf",
+      "changes": "the helper ./build.sh payload builds from this repository's installer/ (build/pkg-installer.elf), copied by title/tools/build-mac.sh before the build",
+      "note": "debrid-manager: a program of its own; the service sends it to the payload loader to ask the console to install a package (src/installer.c)"
+    },
+    {
       "path": "hui/fonts/inter-regular.huifont",
       "from": "kit",
       "source": "assets/fonts/inter-regular.huifont",

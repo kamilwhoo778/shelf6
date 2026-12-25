@@ -68,6 +68,7 @@ core_sources+=("$core"/space_offer.cpp)
 mkdir -p "$out/tmp"
 export DM_FIXTURES="$here/fixtures" DM_ART="$title/art" DM_TMP="$out/tmp" DM_REPO="$repo"
 status=0
+names=()
 for t in "$here"/test_*.cpp; do
     name=$(basename "$t" .cpp)
     if [[ $# -gt 0 ]]; then
@@ -75,8 +76,28 @@ for t in "$here"/test_*.cpp; do
         for w in "$@"; do [[ $w == "$name" || $w == "$name.cpp" ]] && wanted=1; done
         [[ $wanted == 1 ]] || continue
     fi
+    names+=("$name")
+done
+# The core is compiled once, for every test, and the tests beside it: as many at a time as there are processors. Nothing is
+# reused from an earlier run.
+objects=() sources=()
+rm -rf "$out/obj"
+mkdir -p "$out/obj"
+for s in "${core_sources[@]}"; do
+    case $s in
+    *.cpp) sources+=("$s"); objects+=("$out/obj/$(basename "$s" .cpp).o") ;;
+    *) objects+=("$s") ;;
+    esac
+done
+for name in ${names[@]+"${names[@]}"}; do sources+=("$here/$name.cpp"); done
+jobs=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
+printf '%s\0' "${sources[@]}" | xargs -0 -n 1 -P "$jobs" bash -c \
+    'src=${@: -1}; set -- "${@:1:$#-1}"; out=$1; shift; "$@" -c "$src" -o "$out/$(basename "$src" .cpp).o" || exit 255' \
+    compile "$out/obj" "$cxx" "${flags[@]}"
+# One after another: they share the fake services
+for name in ${names[@]+"${names[@]}"}; do
     echo "== $name"
-    "$cxx" "${flags[@]}" "$t" "${core_sources[@]}" -o "$out/$name"
+    "$cxx" "${flags[@]}" "$out/obj/$name.o" "${objects[@]}" -o "$out/$name"
     "$out/$name" || status=1
 done
 [[ $status -eq 0 ]] && echo "all host tests passed" || echo "HOST TESTS FAILED"

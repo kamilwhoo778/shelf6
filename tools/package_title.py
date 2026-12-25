@@ -33,7 +33,8 @@ MAX_NAME = 600
 NEVER = ("test-run.txt", "test-results.txt", "screenshots", "klog", ".env", "radv-shader-cache")
 SKIPPED = (".DS_Store",)
 EXECUTABLE = (".prx", ".sprx", ".elf", ".self")
-REQUIRED = ("eboot.bin", "sce_sys/param.json", "assets/debrid-manager.elf", "assets/dm/release-notes.txt")
+REQUIRED = ("eboot.bin", "sce_sys/param.json", "assets/debrid-manager.elf", "assets/pkg-installer.elf", "assets/dm/release-notes.txt")
+ELVES = ("assets/debrid-manager.elf", "assets/pkg-installer.elf")  # the service, and the installer helper it starts
 
 
 def fail(message):
@@ -101,9 +102,10 @@ def main():
         path = folder / rel
         if not path.is_file() or path.stat().st_size <= 0:
             fail(f"{rel} is missing or empty")
-    with open(folder / "assets/debrid-manager.elf", "rb") as f:
-        if f.read(4) != b"\x7fELF":
-            fail("assets/debrid-manager.elf is not an ELF file")
+    for rel in ELVES:
+        with open(folder / rel, "rb") as f:
+            if f.read(4) != b"\x7fELF":
+                fail(f"{rel} is not an ELF file")
     param = json.loads((folder / "sce_sys/param.json").read_text(encoding="utf-8"))
     if param.get("titleId") != TITLE_ID:
         fail(f"sce_sys/param.json is for {param.get('titleId')!r}, not {TITLE_ID}")

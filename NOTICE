@@ -13,8 +13,7 @@ and its tests, mainly:
 
   src/stream.c, src/dl.c, src/api.c, src/realdebrid.c, src/httpd.c,
   src/util.c, src/platform.c, src/json.c, src/net.c, src/app.h,
-  src/update.c, src/main.c, tests/test_host.sh, tests/mock_torbox.py,
-  tests/fake_shsrv.py
+  src/update.c, src/main.c, tests/test_host.sh, tests/mock_torbox.py
 
 `git blame` shows exactly which lines. Everything else, including the whole
 native app under title/examples/debridmanager, is covered by LICENSE.
@@ -41,3 +40,7 @@ Third-party code keeps its own licence. The main parts:
   parts (the UI kit, the PS5 platform layer, PS5_Vulkan and RADV), so that
   program as a whole is distributed under GPL-3.0-or-later. The release's
   licenses/ folder lists every part with its licence and source.
+
+- installer/: the installer helper (pkg-installer.elf), a program of its own under
+  GPL-3.0-or-later (installer/LICENSE, installer/NOTICE). The service starts it
+  and talks to it over a connection; neither holds code of the other.

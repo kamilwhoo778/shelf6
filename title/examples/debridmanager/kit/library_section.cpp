@@ -582,9 +582,10 @@ private:
 			v.can = run->ready();
 			v.no = run->adding() ? "Close" : "Cancel";
 			v.nothing = !run->checking() && !run->adding() && !run->ready();
+			v.asks = run->asks();
 		}
-		if (v.nothing && !install_view_.nothing)
-			confirm_focus_ = 1;   // there is nothing to say yes to
+		if ((v.nothing && !install_view_.nothing) || (v.asks && !install_view_.asks))
+			confirm_focus_ = 1;   // there is nothing to say yes to, or a yes that must not be given by a second press
 		install_view_ = std::move(v);
 	}
 	// Task 8: the folder picker. It changes where `plan_` downloads to; the confirmation shows the new folder.
@@ -703,6 +704,7 @@ private:
 		bool can = false;                 // the yes button works
 		bool bad = false;                 // the notes say why it stopped
 		bool nothing = false;             // none of the packages can be installed
+		bool asks = false;                // yes answers a question
 	} install_view_;
 	std::string chosen_folder_;   // debrid-manager: Task 8: where this download goes, when the picker chose; empty: the default
 

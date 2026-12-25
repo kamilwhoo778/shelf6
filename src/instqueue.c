@@ -47,6 +47,7 @@ typedef struct {
     int follow;              // the helper has to be told to watch it
     int ended;               // it has just ended: the worker still has to tell the others
     int may_resume;          // it ended because the console went quiet: when it pulls again, the install goes on
+    int told;                // a package of the Install screen: that screen has read how it ended
     int removing, was_state, stream_removed, cancel_sent, cancel_answered; // Stop: removed once nothing of it runs
     int64_t remove_ms;
 } entry;
@@ -207,6 +208,7 @@ static void load(void) {
         snprintf(e->name, sizeof e->name, "%s", v[16]);
         snprintf(e->title, sizeof e->title, "%s", v[17]);
         snprintf(e->error, sizeof e->error, "%s", v[19]);
+        e->told = 1; // the Install screen does not know its installs again after a restart
         const int64_t now = plat_now_ms(); // its real start is not kept: time counts from the restart
         if (e->state < S_STARTING || e->state > S_HELD) e->state = S_WAITING;
         if (e->state == S_ASKS) e->state = S_WAITING; // at its turn it is checked, and asks, again
@@ -833,7 +835,7 @@ void iq_clear_installed(void) {
         char token[33] = "";
         pthread_mutex_lock(&g_lock);
         for (int i = 0; i < g_n && !token[0]; i++)
-            if (g_q[i]->state == S_INSTALLED && !g_q[i]->removing) snprintf(token, sizeof token, "%s", g_q[i]->token);
+            if (g_q[i]->state == S_INSTALLED && !g_q[i]->removing && (!g_q[i]->local || g_q[i]->told)) snprintf(token, sizeof token, "%s", g_q[i]->token);
         pthread_mutex_unlock(&g_lock);
         if (!token[0] || iq_remove(token, 1)) return;
     }
@@ -843,8 +845,9 @@ int iq_state(const char *token, int *ins, long long *done, long long *total, cha
     stream_view v;
     const int known = !stream_get(token, &v);
     pthread_mutex_lock(&g_lock);
-    const entry *e = find_locked(token);
+    entry *e = find_locked(token);
     if (e) {
+        if (has_ended(e)) e->told = 1;
         *ins = e->state, *total = e->size;
         *done = known && !has_ended(e) ? v.served : e->served;
         snprintf(err, errlen, "%s", e->error);
