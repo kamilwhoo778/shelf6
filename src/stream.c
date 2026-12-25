@@ -184,21 +184,24 @@ static int resolve(const char *kind, const char *link, char *direct, size_t dlen
 
 // ---------- how each service's servers are asked ----------
 //
-// Measured against the real servers (1 GB each, 2026-12-23, in the owner's Ghostlight, where these values come from): how many
-// connections, and how many chunks a request asks for, at least and at most. TorBox and Premiumize keep a connection open for
-// the next request; TorBox was slower at 64 MB a request than at 32. Real-Debrid closes it after each one, so only long
-// requests pay there.
+// How each service's servers are asked. Measured on a PS5 with the engine below (2026-12-26, wired, 1 Gbit/s, from the
+// Netherlands): TorBox 16 connections, about 110 MB/s (3: 50); Real-Debrid 8, 110 (4: 104), and it closes the connection after
+// each request; Premiumize 8 with requests as long as possible, 65 (6 with 32 MiB: 33), because it starts one request after
+// another, and with 12 it leaves some without an answer. Elsewhere another number is the best one, so these are only what it
+// starts with: see tuner.
 #define RA_CHUNK (4ll * 1024 * 1024)
-#define MAX_CONNS 6
+#define MAX_CONNS 24
 #define NO_ANSWER_S 8L // a server that says nothing for this long does not answer
 
 typedef struct {
     const char *name; // "" = any other server
-    int conns, run_min, run;
+    int conns, most;  // connections: to start with (what the last install found best), and never more than
+    int run_min, run; // chunks a request asks for, at least and at most
 } service;
-static const service k_torbox = {"TorBox", 3, 8, 8}, k_premiumize = {"Premiumize", 6, 8, 8}, k_rd = {"Real-Debrid", 4, 8, 16}, k_any = {"", 6, 1, 8};
+static service k_torbox = {"TorBox", 16, 24, 8, 16}, k_premiumize = {"Premiumize", 8, 16, 32, 32}, k_rd = {"Real-Debrid", 8, 16, 8, 16},
+               k_any = {"", 6, 16, 1, 8};
 
-static const service *service_of(const char *kind, const char *direct) {
+static service *service_of(const char *kind, const char *direct) {
     if (is_tb_kind(kind)) return &k_torbox;
     if (!strcmp(kind, "rd")) return &k_rd;
     if (!strcmp(kind, "pm") || !strcmp(kind, "pmfile")) return &k_premiumize;
@@ -817,12 +820,13 @@ static void ra_release(raconn *c) {
 
 // The next request: the nearest chunk nobody has, and as many after it as a request may ask for there. Near the installer
 // requests are short, so that its bytes come first; further ahead they grow, because a long one keeps the line full.
-static int ra_claim(const struct rablock *win, const service *sv, int64_t base, int64_t nchunks, int64_t *from, int64_t *to) {
-    int64_t end = base + RA_WIN < nchunks ? base + RA_WIN : nchunks;
+// All connections together ask for no more than the window holds.
+static int ra_claim(const struct rablock *win, const service *sv, int conns, int64_t base, int64_t nchunks, int64_t *from, int64_t *to) {
+    int64_t end = base + RA_WIN < nchunks ? base + RA_WIN : nchunks, longest = RA_WIN / conns < sv->run ? RA_WIN / conns : sv->run;
     for (int64_t k = base; k < end; k++) {
         if (win[k % RA_WIN].state) continue;
-        int64_t run = sv->run_min + (k - base) / sv->conns;
-        if (run > sv->run) run = sv->run;
+        int64_t run = sv->run_min + (k - base) / conns;
+        if (run > longest) run = longest;
         if (k - base >= RA_WIN / 2 && k + run > end && end < nchunks) return 0; // far ahead: only once a whole one fits
         *from = *to = k;
         while (*to + 1 < k + run && *to + 1 < end && !win[(*to + 1) % RA_WIN].state && !win[(*to + 1) % RA_WIN].got) ++*to;
@@ -891,6 +895,64 @@ static void ra_cost(const ra_tally *from, const ra_tally *to, const raconn *conn
              title_running() ? "open" : "closed");
 }
 
+// Finds the number of connections that is fastest here. How much one connection gives depends on the way to the server, and
+// how many a server likes on the service, so nobody can know it beforehand: ask with more, and keep them only if that is
+// clearly faster. A server that leaves some of them without an answer gets fewer.
+#define TUNE_MS 10000 // a round: this long to measure, half of it before that for the new connections to get going
+#define TUNE_BEHIND 64 // chunks ready in a row: so far ahead, the installer is what everything waits for
+typedef struct {
+    int conns, most;
+    int before;       // while trying more: what it was, else 0
+    int misses;       // tries that brought nothing, in a row: each one makes the next wait longer
+    int round_ms;
+    double rate;      // MB/s with `before`
+    int64_t from_ms, from_bytes, settle_ms, hold_ms, shrunk_ms;
+} tuner;
+
+static void tune_again(tuner *t, int64_t now) { // the next round, with other connections
+    t->settle_ms = now + t->round_ms / 2;
+}
+
+static void tune_hold(tuner *t, int64_t now) {
+    t->hold_ms = now + ((int64_t)t->round_ms * 12 << (t->misses < 4 ? t->misses : 4)); // 2, 4, 8 ... 32 minutes
+    t->misses++;
+}
+
+// Called all the time. fetched: bytes so far; network: the server and the way to it alone say how fast it goes.
+static void tune(tuner *t, const char *tok, int64_t now, int64_t fetched, int network) {
+    if (now < t->settle_ms || !network) {
+        t->from_ms = now, t->from_bytes = fetched;
+        return;
+    }
+    if (now - t->from_ms < t->round_ms) return;
+    double rate = (double)(fetched - t->from_bytes) / 1e3 / (double)(now - t->from_ms);
+    t->from_ms = now, t->from_bytes = fetched;
+    if (t->before) {
+        int found = rate > t->rate * 1.15;
+        plat_log("stream %.8s: connections %d -> %d: %.1f -> %.1f MB/s, %s", tok, t->before, t->conns, t->rate, rate, found ? "faster" : "no faster");
+        if (!found) t->conns = t->before, tune_hold(t, now), tune_again(t, now);
+        else t->misses = 0;
+        t->before = 0;
+    }
+    if (t->conns < t->most && now >= t->hold_ms) {
+        t->before = t->conns, t->rate = rate;
+        t->conns += t->conns / 2 > 1 ? t->conns / 2 : 1;
+        if (t->conns > t->most) t->conns = t->most;
+        tune_again(t, now);
+    }
+}
+
+// The server does not take that many connections.
+static void tune_fewer(tuner *t, const char *tok, int64_t now) {
+    if (now - t->shrunk_ms < 2000 || t->conns < 3) return; // those of the same moment count once
+    int was = t->conns;
+    t->conns = t->before ? t->before : t->conns * 3 / 4;
+    t->before = 0, t->shrunk_ms = now;
+    if (t->misses < 2) t->misses = 2;
+    tune_hold(t, now), tune_again(t, now);
+    plat_log("stream %.8s: connections %d -> %d: the server does not take more", tok, was, t->conns);
+}
+
 static void *ra_thread(void *arg) {
     stream_t *s = arg;
     char tok[33], kind[12], host[256] = "", cost[512];
@@ -902,14 +964,20 @@ static void *ra_thread(void *arg) {
     char *link = strdup(s->link);
     struct rablock *win = s->win; // made by serve_window
     int64_t size = s->size, nchunks = (size + RA_CHUNK - 1) / RA_CHUNK;
-    const service *sv = service_of(kind, s->direct);
+    service *sv = service_of(kind, s->direct);
+    tuner t = {.conns = sv->conns, .most = sv->most, .round_ms = TUNE_MS};
     pthread_mutex_unlock(&g_lock);
+#ifndef __PROSPERO__
+    const char *env = getenv("DEBRID_TUNE_MS"); // host tests
+    if (env && atoi(env) > 0) t.round_ms = atoi(env);
+#endif
     for (int i = 0; i < MAX_CONNS; i++) conn[i].win = win, conn[i].size = size;
     CURLM *m = curl_multi_init();
-    int64_t idle_since = plat_now_ms(), report_ms = idle_since, fetched = 0, fetched_at_report = 0, waited_us = 0;
+    int64_t idle_since = plat_now_ms(), report_ms = idle_since, fetched = 0, fetched_at_report = 0, waited_us = 0, moved_ms = 0;
+    tune_again(&t, idle_since);
     const ra_tally began = ra_tally_now(0);
     ra_tally reported = began;
-    plat_log("stream %.8s: read-ahead started, %d connections%s%s", tok, sv->conns, sv->name[0] ? " to " : "", sv->name);
+    plat_log("stream %.8s: read-ahead started, %d connections%s%s", tok, t.conns, sv->name[0] ? " to " : "", sv->name);
     while (win && m && link) {
         int64_t now = plat_now_ms();
         pthread_mutex_lock(&g_lock);
@@ -925,7 +993,7 @@ static void *ra_thread(void *arg) {
         // Slide the window to [base, base + RA_WIN): a request outside it (the installer jumped) is not wanted any more, and
         // the places of chunks the installer has passed are used again.
         int64_t base = s->base, end = base + RA_WIN < nchunks ? base + RA_WIN : nchunks;
-        for (int i = 0; i < sv->conns; i++)
+        for (int i = 0; i < MAX_CONNS; i++)
             if (conn[i].on && (conn[i].k < base || conn[i].end >= end)) {
                 curl_multi_remove_handle(m, conn[i].h);
                 ra_release(&conn[i]);
@@ -936,7 +1004,7 @@ static void *ra_thread(void *arg) {
             bl->idx = k, bl->state = 0, bl->got = 0, bl->avail = 0, bl->stuck_ms = 0;
             bl->len = (size_t)(k * RA_CHUNK + RA_CHUNK <= size ? RA_CHUNK : size - k * RA_CHUNK);
         }
-        int moved = 0, in_flight = 0;
+        int moved = 0, in_flight = 0, waiting = 0; // waiting: after a failure, and nobody asks in their place
         int64_t ready = 0, lo = lowest_pos(s);
         for (int i = 0; i < RA_WIN; i++) {
             struct rablock *bl = &win[i];
@@ -947,20 +1015,25 @@ static void *ra_thread(void *arg) {
             if (bl->idx >= 0 && bl->got == bl->len) bl->state = 2;
             if (bl->idx >= base) ready += (int64_t)bl->avail;
         }
-        if (moved) pthread_cond_broadcast(&s->cv);
+        if (moved) pthread_cond_broadcast(&s->cv), moved_ms = now;
         if (lo >= base * RA_CHUNK) ready -= lo - base * RA_CHUNK;
         s->ahead = ready > 0 ? ready : 0;
-        for (int i = 0; i < sv->conns; i++) in_flight += conn[i].on;
+        for (int i = 0; i < MAX_CONNS; i++) in_flight += conn[i].on, waiting += now < conn[i].retry_at_ms;
+        int64_t in_a_row = 0, left_to_ask = 0;
+        while (base + in_a_row < end && win[(base + in_a_row) % RA_WIN].state == 2) in_a_row++;
+        for (int64_t k = base; k < end; k++) left_to_ask += !win[k % RA_WIN].state;
+        tune(&t, tok, now, fetched, now - moved_ms < t.round_ms / 4 && in_a_row < TUNE_BEHIND && (end < nchunks || left_to_ask));
+        if (!t.before) sv->conns = t.conns; // the next install starts with it
         if (now - report_ms >= 10000) { // what limits the speed: few MB ahead = the network, many = the installer
-            const ra_tally t = ra_tally_now(waited_us);
-            ra_cost(&reported, &t, conn, host, cost, sizeof cost);
-            plat_log("stream %.8s: read-ahead %d/%d connections, %lld MB ready ahead, fetching %.1f MB/s %s", tok, in_flight, sv->conns,
+            const ra_tally upto = ra_tally_now(waited_us);
+            ra_cost(&reported, &upto, conn, host, cost, sizeof cost);
+            plat_log("stream %.8s: read-ahead %d/%d connections, %lld MB ready ahead, fetching %.1f MB/s %s", tok, in_flight, t.conns,
                      (long long)(s->ahead / 1000000), (fetched - fetched_at_report) / 1e3 / (double)(now - report_ms), cost);
-            report_ms = now, fetched_at_report = fetched, reported = t;
+            report_ms = now, fetched_at_report = fetched, reported = upto;
         }
-        for (int i = 0; i < sv->conns && s->direct; i++) {
+        for (int i = 0; i < MAX_CONNS && in_flight + waiting < t.conns && s->direct; i++) {
             raconn *c = &conn[i];
-            if (c->on || now < c->retry_at_ms || !ra_claim(win, sv, base, nchunks, &c->k, &c->end)) continue;
+            if (c->on || now < c->retry_at_ms || !ra_claim(win, sv, t.conns, base, nchunks, &c->k, &c->end)) continue;
             int64_t k = c->k;
             while (k <= c->end && (win[k % RA_WIN].buf || (win[k % RA_WIN].buf = malloc(RA_CHUNK)))) k++;
             c->end = k - 1; // no more than there is memory for
@@ -968,7 +1041,7 @@ static void *ra_thread(void *arg) {
             if (ra_begin(m, c, s->direct)) break;
             net_host_of(s->direct, host, sizeof host);
             for (k = c->k; k <= c->end; k++) win[k % RA_WIN].state = 1;
-            c->on = 1;
+            c->on = 1, in_flight++;
         }
         pthread_mutex_unlock(&g_lock);
 
@@ -989,18 +1062,23 @@ static void *ra_thread(void *arg) {
                 continue;
             }
             int another_file = c->code == 206 && c->total != c->size;
-            int refusal = c->code == 401 || c->code == 403 || c->code == 404 || c->code == 410 || (c->bad && !another_file);
-            int64_t t = plat_now_ms(), wait = 200;
+            int busy = c->code == 429 || c->code == 503;
+            int refusal = c->code == 401 || c->code == 403 || c->code == 404 || c->code == 410 || (c->bad && !another_file && !busy);
+            int64_t at = plat_now_ms(), wait = 200;
             if (c->came) c->quick = c->streak = 0; // it moved: a dropped connection
             else if (c->streak || ++c->quick >= 3) wait = ++c->streak < 5 ? c->streak * 1000 : 5000;
-            c->retry_at_ms = t + wait;
-            if (sv == &k_torbox && (server_silent(rc, c->came) || another_file)) elsewhere = 1;
+            c->retry_at_ms = at + wait;
+            // No answer while the others get theirs: one connection too many. (Without any, the server or the network is gone.)
+            int trying = t.before || at - t.shrunk_ms < NO_ANSWER_S * 1000, unanswered = server_silent(rc, c->came) && at - moved_ms < 1000;
+            if (busy || (unanswered && (trying || sv != &k_torbox))) tune_fewer(&t, tok, at);
+            else trying = 0;
+            if (sv == &k_torbox && !trying && (server_silent(rc, c->came) || another_file)) elsewhere = 1;
             if (refusal || (elsewhere && c->streak)) refused = 1; // (no other server left: what TorBox says now)
             if ((elsewhere || refused) && !failed_url && c->url) failed_url = strdup(c->url);
             pthread_mutex_lock(&g_lock);
             struct rablock *bl = &win[c->k % RA_WIN];
-            if (!bl->stuck_ms) bl->stuck_ms = t;
-            int given_up = t - bl->stuck_ms > RA_GIVE_UP_MS;
+            if (!bl->stuck_ms) bl->stuck_ms = at;
+            int given_up = at - bl->stuck_ms > RA_GIVE_UP_MS;
             if (given_up) bl->state = 3;
             if (c->streak <= 1 || given_up)
                 plat_log("stream %.8s: read-ahead at %lld: %s (HTTP %ld), %s", tok, (long long)(c->k * RA_CHUNK + (int64_t)bl->got),

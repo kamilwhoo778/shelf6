@@ -171,7 +171,8 @@ PM_CLIENT = "pm-client-1"
 PM_DEVICE = "pm-device-secret-1"
 
 PM_TOKENS = {"pm-test-token"}
-LOCAL = {"rate": 0, "host": "", "dead": "", "short": "", "servers": []}
+LOCAL = {"rate": 0, "host": "", "dead": "", "short": "", "servers": [], "total": 0, "most": 0, "open": 0, "refused": 0, "next": 0.0}
+LOCAL_LOCK = threading.Lock()
 LOCAL_LOG = []  # one [name, server asked, connection, first byte, last byte, begin, end] for each request of a file of $MOCK_DIR
 LOCAL.update({"tb": "", "pm": ""})  # /control?tb_file=NAME, pm_file=NAME: every TorBox / Premiumize file is this one of $MOCK_DIR
 PM = {"directdl": {}}
@@ -490,8 +491,12 @@ class Handler(BaseHTTPRequestHandler):
             for key in ("host", "dead", "short"):
                 if "local_" + key in q:
                     LOCAL[key] = q["local_" + key].replace("none", "")
-            if "local_rate" in q:
-                LOCAL["rate"] = int(q["local_rate"])
+            # ... bytes a second for all connections together; how many it answers at once (any more get HTTP 429); 0 = no limit
+            for key in ("rate", "total", "most"):
+                if "local_" + key in q:
+                    LOCAL[key] = int(q["local_" + key])
+            if "local_most" in q:
+                LOCAL["refused"] = 0
             if "tb_servers" in q:
                 LOCAL["servers"] = q["tb_servers"].split()
             if "rd_dead" in q:
@@ -535,6 +540,8 @@ class Handler(BaseHTTPRequestHandler):
             if "rd_deny_refresh" in q:
                 RD["deny_refresh"] = int(q["rd_deny_refresh"])
             return self.send_json(200, {"ok": True})
+        if u.path == "/control/refused":  # requests over local_most since it was set
+            return self.send_json(200, LOCAL["refused"])
         if u.path == "/control/ranges":
             return self.send_json(200, {"ranges": [r for r in LOCAL_LOG if r[0] == q.get("name")]})
         if u.path == "/v1/api/speedtest":
@@ -750,6 +757,23 @@ class Handler(BaseHTTPRequestHandler):
         if server and server == LOCAL["dead"]:  # hangs up without a word
             self.close_connection = True
             return
+        with LOCAL_LOCK:
+            LOCAL["open"] += 1
+            busy = LOCAL["most"] and LOCAL["open"] > LOCAL["most"]
+            LOCAL["refused"] += bool(busy)
+        try:
+            if busy:
+                self.send_response(429)
+                self.send_header("Content-Length", "4")
+                self.end_headers()
+                self.wfile.write(b"busy")
+            else:
+                self.serve_local_range(name, server, rate, drop)
+        finally:
+            with LOCAL_LOCK:
+                LOCAL["open"] -= 1
+
+    def serve_local_range(self, name, server, rate, drop):
         with open(os.path.join(os.environ["MOCK_DIR"], name), "rb") as f:
             data = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
         size = len(data) - (server == LOCAL["short"])
@@ -777,6 +801,14 @@ class Handler(BaseHTTPRequestHandler):
         if drop and end - start + 1 > drop:
             end = start + drop - 1
             self.close_connection = True
+        if LOCAL["total"]:  # every connection waits its turn for the next piece
+            for at in range(start, end + 1, 65536):
+                self.wfile.write(data[at : min(at + 65536, end + 1)])
+                with LOCAL_LOCK:
+                    LOCAL["next"] = max(LOCAL["next"], time.time() - 0.02) + 65536 / LOCAL["total"]
+                    wait = LOCAL["next"] - time.time()
+                time.sleep(max(0, wait))
+            return
         if not rate:
             self.wfile.write(data[start : end + 1])
             return
@@ -900,6 +932,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     port = int(next((a for a in sys.argv[1:] if a.isdigit()), "8765"))
+    ThreadingHTTPServer.request_queue_size = 128  # as many connections at once as a real server takes
     srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     srv.daemon_threads = True
     print("mock TorBox on http://127.0.0.1:%d/v1/api" % port, flush=True)

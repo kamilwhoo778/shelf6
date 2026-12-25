@@ -115,7 +115,7 @@ Measured on the console (firmware 13.60) on the owner's network:
 | 24 | 58 MB/s | 83 MB/s |
 | 32 | 68 MB/s | 78 MB/s (only about 24 connections allowed) |
 
-This is about downloads. Direct installs have their own fixed numbers (see *Direct install*).
+This is about downloads. Direct installs find their own number (see *Direct install*).
 
 **16 connections (or *Auto*, which ends up at 16) is the best setting.** Real-Debrid is already at its best with 8.
 The server you get matters more than the setting. Premiumize was not measured.
@@ -165,22 +165,38 @@ is gone, a new one follows the same install by its content id.
 `needs_answer` (with `questions`), `unconfirmed`, and `held` (an update or DLC whose game did not install; it goes on when that
 game is added again, goes on after all, or is installed some other way, which is looked at every 30 seconds).
 
-**Reading from the service you pay for.** These numbers are fixed, not a setting; they come from tuning against the real
-services in [Ghostlight](https://gitlab.com/johninnld/ghostlight):
+**Reading from the service you pay for.** How many connections are fastest depends on the way to the server and on what
+the service takes, so the service finds that out itself during each install (`tuner` in `src/stream.c`). It starts with
+these:
 
-| Service | Connections | One request asks for |
+| Service | Connections at first | At most | One request asks for |
+|---|---|---|---|
+| TorBox | 16 | 24 | 32 to 64 MiB |
+| Premiumize | 8 | 16 | 128 MiB |
+| Real-Debrid | 8 | 16 | 32 to 64 MiB |
+| any other server | 6 | 16 | 4 to 32 MiB |
+
+- **More:** after 10 seconds of measuring it asks with half as many again, and keeps them only when that is at least 15%
+  faster. If not, it goes back and tries again after 2 minutes, then 4, 8, up to 32.
+- **Fewer:** when the server answers HTTP 429 or 503, or leaves some connections without an answer while the others get
+  theirs, it goes back at once, and asks for no more for at least 8 minutes.
+- It does not measure while the installer is what everything waits for, or while nothing comes in at all.
+- The next install from that service starts with the number that was best, until the service restarts.
+
+The service reads up to 1 GiB ahead, in pieces of 4 MiB, and all requests together ask for no more than that: with more
+connections each one asks for less. The three services stop answering after too many requests, so at most 32 go at once and
+then one every half second; four of those are kept for what the installer waits for. When a TorBox server does not answer,
+another one is tried (`src/tbservers.c`). The log says how it goes: `fetching N MB/s`, `connections 8 -> 12: 75.8 -> 68.3
+MB/s, no faster`.
+
+Measured on the console (firmware 13.60, wired, 1 Gbit/s, the Netherlands, 2026-12-26), 2 GB each time, without one request
+refused:
+
+| Service | Speed | With the fixed numbers before |
 |---|---|---|
-| TorBox | 3 | 32 MiB |
-| Premiumize | 6 | 32 MiB |
-| Real-Debrid | 4 | 32 to 64 MiB |
-| any other server | 6 | 4 to 32 MiB |
-
-The service reads up to 1 GiB ahead, in pieces of 4 MiB. The three services stop answering after too many requests, so
-at most 32 go at once and then one every half second; four of those are kept for what the installer waits for. When a
-TorBox server does not answer, another one is tried (`src/tbservers.c`). The log says how it goes: `fetching N MB/s`.
-
-Measured before this version, on firmware 13.60 from Real-Debrid: a 15.7 GB game in about 2.5 minutes (100 to 130 MB/s).
-The numbers above were not measured on a console yet.
+| Real-Debrid | 97 to 112 MB/s | 104 MB/s (4 connections) |
+| TorBox | 100 to 110 MB/s; 31 to 75 for files its servers had to fetch first | 50 MB/s (3 connections) |
+| Premiumize | 60 to 75 MB/s; 105 for a part it had sent shortly before | 29 to 55 MB/s (6 connections, 32 MiB) |
 
 **Routes.** `POST install/check` (what it is, what it would do), `POST install` (kind `rd`, `pm`, `pmfile`, `url`, or a TorBox
 kind with `id=` and `file_id=`; `accept=` lists the codes of the questions that were said yes to; `409` with a `code`

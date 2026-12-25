@@ -3,7 +3,7 @@
 # and the result. tests/fake_loader.py plays the loader and the console, tests/mock_torbox.py serves the packages. It uses
 # its own ports and folders, so it can run beside tests/test_host.sh.
 #
-#   tests/test_direct_install.sh [PART...]    PART: start, queue, result, reads, away, speed, servers, outage, held (all of them without one)
+#   tests/test_direct_install.sh [PART...]    PART: start, queue, result, reads, away, speed, servers, tune, outage, held (all of them without one)
 #
 # The parts do not depend on each other: they run at the same time, each with its own service, console and ports.
 set -euo pipefail
@@ -11,7 +11,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 bin=$here/build/host/debrid-manager
 [[ -x $bin && -x $here/build/host/pkg-installer ]] || "$here/build.sh" host
 if [[ ${DM_PART:-} == '' ]]; then
-    (($#)) || set -- start queue result reads away speed servers outage held
+    (($#)) || set -- start queue result reads away speed servers tune outage held
     out=$(mktemp -d "${TMPDIR:-/tmp}/direct-install.XXXXXX")
     jobs=() failed=0
     for p; do DM_PART=$p bash "${BASH_SOURCE[0]}" > "$out/$p.log" 2>&1 & jobs+=($!); done
@@ -23,8 +23,9 @@ if [[ ${DM_PART:-} == '' ]]; then
     echo "all direct-install checks passed"
     exit 0
 fi
-case $DM_PART in start) n=0;; queue) n=1;; result) n=2;; reads) n=3;; away) n=4;; speed) n=5;; servers) n=6;; outage) n=7;; held) n=8;; *) echo "no part $DM_PART" >&2; exit 1;; esac
+case $DM_PART in start) n=0;; queue) n=1;; result) n=2;; reads) n=3;; away) n=4;; speed) n=5;; servers) n=6;; outage) n=7;; held) n=8;; tune) n=9;; *) echo "no part $DM_PART" >&2; exit 1;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/direct-install.XXXXXX")
+[[ $DM_PART != tune ]] || tune_ms=1000
 mport=$((18865 + n)) port=$((18180 + n)) lport=$((18421 + n)) smpport=$((18441 + n))
 base=http://127.0.0.1:$port
 served=$work/served con=$work/console user=$work/user brew=$work/homebrew app=$work/app
@@ -68,7 +69,7 @@ start_app() {
         TORBOX_UPDATE_URL=http://127.0.0.1:$mport/gitlab/api/v4/projects/90242554/releases?per_page=5 \
         TORBOX_APP_DIR="$app" TORBOX_DOWNLOADS="$work/dl" TORBOX_ROOTS="$work" TORBOX_PORT=$port TORBOX_LEGACY_PORT=0 \
         DEBRID_HOMEBREW_DIR="$brew" DEBRID_SMP_PORT=$smpport DEBRID_LOADER_PORT=$lport DEBRID_TEST_USER="$user" DEBRID_TEST_APP_DB="$work/app.db" \
-        DEBRID_MANAGER_PORT=1 DEBRID_TEST_FREE_FILE="$work/free" TORBOX_TEST_NET_DOWN_FILE="$work/net-down" DEBRID_SPACE_RESERVE=0 DEBRID_INSTALL_ATTACH_MS=2000 DEBRID_INSTALL_CALL_MS=2000 \
+        DEBRID_MANAGER_PORT=1 DEBRID_TEST_FREE_FILE="$work/free" TORBOX_TEST_NET_DOWN_FILE="$work/net-down" DEBRID_SPACE_RESERVE=0 DEBRID_INSTALL_ATTACH_MS=2000 DEBRID_TUNE_MS=${tune_ms:-10000} DEBRID_INSTALL_CALL_MS=2000 \
         DEBRID_INSTALL_CONFIRM_MS=2500 DEBRID_INSTALL_RETRY_MS=1000 DEBRID_INSTALL_PAUSED_MS=14000 DEBRID_INSTALL_HELD_MS=1000 TORBOX_INSTALL_QUIET_MS=1500 TORBOX_INSTALL_STALL_MS=6000 TORBOX_INSTALL_CANCEL_MS=2000 \
         TORBOX_INSTALL_SAVE_MS=300 "$bin" >> "$work/app.log" 2>&1 &
     app_pid=$!
@@ -403,7 +404,7 @@ check "queue: its file has no leftover temporary one" test ! -e "$app/install-qu
 
 fi
 
-if [[ $DM_PART == reads || $DM_PART == away || $DM_PART == speed || $DM_PART == servers ]]; then
+if [[ $DM_PART == reads || $DM_PART == away || $DM_PART == speed || $DM_PART == servers || $DM_PART == tune ]]; then
 # ---------- one install after another through every provider ----------
 ins_state() { get streams | jq_ "[x['install']+' '+x['status']+' '+x['content_id']+' '+x['error'] for x in d['streams'] if x['id']=='${1:0:8}'][0]"; }
 wait_install() { # token, wanted state prefix, seconds
@@ -414,7 +415,7 @@ token() { jq_ 'd.get("token", "")' <<<"$1"; }
 M=1048576
 local_url() { echo "http://127.0.0.1:$mport/local/$1"; }
 fi
-if [[ $DM_PART == reads || $DM_PART == servers ]]; then
+if [[ $DM_PART == reads || $DM_PART == servers || $DM_PART == tune ]]; then
 sign_in() { # PROVIDER, ITS NAME IN /control, THE FILE WITH ITS KEY: approved on the site at once
     post signin -d provider=$1 > /dev/null; sleep 0.5; ctl "$2_signin=approved"
     for _ in $(seq 50); do [[ -e $app/$3 ]] && return; sleep 0.1; done
@@ -457,20 +458,20 @@ for i in $(seq 8); do
 done
 sleep 1
 add late.pkg > /dev/null
-sleep 2
-check "install: without a free place it waits, and says so" test "$(q late.pkg install) $(q late.pkg error)" = 'waiting Waiting for another stream to end.'
+waits_for_a_place() { for _ in $(seq 40); do [[ "$(q late.pkg install) $(q late.pkg error)" == 'waiting Waiting for another stream to end.' ]] && return 0; sleep 0.2; done; return 1; }
+check "install: without a free place it waits, and says so" waits_for_a_place
 kill ${films[@]} 2>/dev/null || true
 check "install: ... and goes when there is one" wait_q late.pkg installed 25
 fi
 
-if [[ $DM_PART == servers ]]; then
-# How each service's servers are asked: the connections and request sizes measured best for them (src/stream.c).
+if [[ $DM_PART == servers || $DM_PART == tune ]]; then
 saw() { # NAME WHAT: what the servers saw of the big requests for that file
     curl -s "http://127.0.0.1:$mport/control/ranges?name=$1" | python3 -I -c "
 import json, sys
 M = 1 << 20
 rows = [r for r in json.load(sys.stdin)['ranges'] if r[4] - r[3] >= M]
-sizes = sorted({(r[4] - r[3] + 1) // M for r in rows if r[4] < max(x[4] for x in rows)})
+# not the file's end, nor the 16 MiB before the installer's second read, asked for by themselves when that one comes first
+sizes = sorted({(r[4] - r[3] + 1) // M for r in rows if 20 * M < r[4] < max(x[4] for x in rows)})
 most = max(sum(1 for x in rows if x[5] <= r[5] < (x[6] or 9e99)) for r in rows)
 connections = len({r[2] for r in rows})
 print($2)"
@@ -484,17 +485,24 @@ one_of() { # NAME FORM...: installs that package of a service, 60 MB/s a connect
     t=$(token "$(post install -d name="$name" "$@")")
     wait_install "$t" installed 60 && grep -q "^$name ok $size$" "$con/installs.txt"
 }
-mkpkg sv-tb.pkg PPSA71110 base 01.000 $size
-for n in pm:71111 rd:71112 any:71113; do mkpkg sv-${n%:*}.pkg PPSA${n#*:} base 01.000 $size; done
-ctl local_rate=60000000; ctl tb_file=sv-tb.pkg; ctl pm_file=sv-pm.pkg
+fi
+
+if [[ $DM_PART == servers ]]; then
+# How each service's servers are asked: the connections and request sizes measured best for them (src/stream.c).
+mkpkg sv-any.pkg PPSA71113 base 01.000 $size
+ctl tb_file=sv-tb.pkg; ctl pm_file=sv-pm.pkg
+size=$((1200 * M)); for n in tb:71110 pm:71111; do mkpkg sv-${n%:*}.pkg PPSA${n#*:} base 01.000 $size; done; ctl local_rate=40000000 # more than TorBox is asked for at once
 check "servers: a TorBox package installs, every byte right" one_of sv-tb.pkg -d kind=torrents -d id=101 -d file_id=0
-check "servers: TorBox gets 3 connections and requests of 32 MiB" saw_is sv-tb.pkg 'most, sizes' '3 [32]'
-check "servers: a connection is kept for the next request" saw_is sv-tb.pkg 'connections, len(rows) > 8' '3 True'
+check "servers: TorBox gets 16 connections and requests of 32 to 64 MiB, the longer the further ahead" \
+    saw_is sv-tb.pkg 'most, sizes[0], sizes[-1]' '16 32 64'
+check "servers: a connection is kept for the next request" saw_is sv-tb.pkg 'connections, len(rows) > 20' '16 True'
 check "servers: a Premiumize package installs, every byte right" one_of sv-pm.pkg -d kind=pmfile -d url=f2
-check "servers: Premiumize gets 6 connections and requests of 32 MiB" saw_is sv-pm.pkg 'most, sizes' '6 [32]'
+check "servers: Premiumize gets 8 connections and requests of 128 MiB" saw_is sv-pm.pkg 'most, sizes' '8 [128]'
+size=$((600 * M)); ctl local_rate=60000000; mkpkg sv-rd.pkg PPSA71112 base 01.000 $size
 check "servers: a Real-Debrid package installs, every byte right" one_of sv-rd.pkg -d kind=rd -d url=${RDP}sv-rd.pkg
-check "servers: Real-Debrid gets 4 connections and requests of 32 to 64 MiB, the longer the further ahead" \
-    saw_is sv-rd.pkg 'most, sizes[0], sizes[-1], [(r[4] - r[3] + 1) // M for r in sorted(rows, key=lambda r: r[3])][:3]' '4 32 64 [32, 40, 48]'
+check "servers: Real-Debrid gets 8 connections and requests of 32 to 64 MiB, the longer the further ahead" \
+    saw_is sv-rd.pkg 'most, sizes[0], sizes[-1], len(sizes) > 4' '8 32 64 True'
+size=$((300 * M))
 check "servers: a package of any other server installs, every byte right" one_of sv-any.pkg -d kind=url --data-urlencode "url=$(local_url sv-any.pkg)"
 check "servers: any other gets 6 connections and requests from 4 MiB, longer further ahead, 32 at most" saw_is sv-any.pkg 'most, sizes[0], 4 < sizes[-1] <= 32' '6 4 True'
 
@@ -517,7 +525,7 @@ check "servers: 32 requests at once at most, then two a second ($asks)" test "$a
 
 # A TorBox server that takes no connection any more: the same file from the nearest other one that has it. These are all the
 # one mock under other names: localhost is nearest but its file is a byte short, 127.0.0.1:2 is in Australia.
-size=$((100 * M))
+size=$((800 * M)) # more than is asked for at once
 ctl local_rate=8000000; ctl local_host=127.0.0.1:$mport; ctl local_short=localhost
 ctl "tb_servers=127.0.0.1:$mport@52.37,4.9+localhost:$mport@52.4,4.9+127.0.0.1:2@-33.9,151.2+0.0.0.0:$mport@50.1,8.7"
 mkpkg sw-tb.pkg PPSA71114 base 01.000 $size; ctl tb_file=sw-tb.pkg
@@ -527,9 +535,9 @@ sleep 1; ctl local_dead=127.0.0.1
 check "servers: a TorBox server that refuses is passed over for the nearest other one, and the install finishes" wait_install "$wtok" installed 30
 check "servers: ... every byte right" grep -q "^sw-tb.pkg ok $size$" "$con/installs.txt"
 check "servers: ... and one with a file of another size is not used" \
-    saw_is sw-tb.pkg 'sorted({r[1] for r in rows}), sum(r[1] == "localhost" for r in rows) <= 3' "['0.0.0.0', '127.0.0.1', 'localhost'] True"
+    saw_is sw-tb.pkg 'sorted({r[1] for r in rows}), sum(r[1] == "localhost" for r in rows) <= 16' "['0.0.0.0', '127.0.0.1', 'localhost'] True"
 check "servers: ... never one on the other side of the world" lacks "$(cat "$work/app.log")" '127.0.0.1:2'
-mkpkg sx-tb.pkg PPSA71115 base 01.000 $size; ctl tb_file=sx-tb.pkg
+size=$((100 * M)); mkpkg sx-tb.pkg PPSA71115 base 01.000 $size; ctl tb_file=sx-tb.pkg
 check "servers: a new link to the refused server goes to the other one at once" one_of sx-tb.pkg -d kind=torrents -d id=101 -d file_id=0
 mkpkg sy-any.pkg PPSA71116 base 01.000 $size; ctl local_dead=none
 ytok=$(token "$(post install -d kind=url --data-urlencode "url=$(local_url sy-any.pkg)" -d name=sy-any.pkg)")
@@ -537,6 +545,38 @@ wait_install "$ytok" installing 10 || true
 sleep 0.5; ctl local_dead=127.0.0.1; sleep 2; ctl local_dead=none
 check "servers: a link that is not TorBox's waits for its own server and finishes" wait_install "$ytok" installed 30
 check "servers: ... no other server is asked for it" saw_is sy-any.pkg 'sorted({r[1] for r in rows})' "['127.0.0.1']"
+fi
+
+if [[ $DM_PART == tune ]]; then
+# The connections that are fastest here: more of them as long as that is faster, fewer when the server does not take them.
+tu() { size=$(($3 * M)); mkpkg tu-$1.pkg PPSA$2 base 01.000 $size; } # NAME TITLE MiB: well over the 1 GiB that is read ahead, to have time to tell
+tu far 71120 1600
+said() { grep -cE "$1" "$work/app.log" || true; } # how often the log says so
+last() { # NAME: the most requests at once among the last of them
+    curl -s "http://127.0.0.1:$mport/control/ranges?name=$1" | python3 -I -c "
+import json, sys
+rows = sorted((r for r in json.load(sys.stdin)['ranges'] if r[4] - r[3] >= 1 << 20), key=lambda r: r[5])
+print(max(sum(1 for x in rows if x[5] <= r[5] < (x[6] or 9e99)) for r in rows[-4:]))"
+}
+ctl tb_file=tu-far.pkg; ctl local_rate=5000000
+check "tune: a package installs over slow connections, every byte right" one_of tu-far.pkg -d kind=torrents -d id=101 -d file_id=0
+check "tune: ... with more of them, because that is faster" saw_is tu-far.pkg "most > 16" True
+check "tune: ... and the log says what it brought" test "$(said 'connections 16 -> 24: .* MB/s, faster')" = 1
+tu cap 71121 200; ctl tb_file=tu-cap.pkg; ctl local_rate=0; ctl local_total=90000000
+check "tune: the next package starts with what was best" one_of tu-cap.pkg -d kind=torrents -d id=101 -d file_id=0
+check "tune: ... (24 connections)" test "$(said 'read-ahead started, 24 connections to TorBox')" = 1
+tu one 71123 1600; ctl pm_file=tu-one.pkg
+check "tune: a package installs from a service that gives no more than so much" one_of tu-one.pkg -d kind=pmfile -d url=f2
+check "tune: ... it is asked with more connections once, not again and again" test "$(said 'connections 8 -> 12: .* MB/s, no faster')" = 1
+check "tune: ... and with as many as before after that" test "$(last tu-one.pkg)" -le 8
+tu few 71122 900; ctl local_total=0; ctl local_rate=20000000; ctl local_most=5; ctl pm_file=tu-few.pkg
+check "tune: a server that takes 5 connections still gets the package across" one_of tu-few.pkg -d kind=pmfile -d url=f2
+check "tune: ... with fewer than it starts with" test "$(last tu-few.pkg)" -le 5
+refused=$(curl -s "http://127.0.0.1:$mport/control/refused")
+check "tune: ... and it is not asked for more over and over (refused: $refused)" test "$refused" -le 12
+tu less 71124 200; ctl pm_file=tu-less.pkg
+check "tune: the next package from there is asked with that few at once" one_of tu-less.pkg -d kind=pmfile -d url=f2
+check "tune: ... (4 connections)" test "$(said 'read-ahead started, 4 connections to Premiumize')" = 1
 fi
 
 if [[ $DM_PART == speed ]]; then
