@@ -353,6 +353,34 @@ void stream_list_json(sbuf *out);
 int stream_busy(void);
 void stream_init(void); // restores streams saved before a restart
 
+// ---- the installer helper (installer.c) ----
+// A small program of its own (installer/, pkg-installer.elf in the app's assets) that makes the console's install call and
+// says how an install goes. The service sends it to the payload loader when the first install needs it; it attaches to this
+// server with a one-time key and stays. The events come from the thread that reads its connection, never under a lock of
+// installer.c.
+typedef struct {
+    char word[16]; // the console's own: "downloading", "playable", ..., "none", or "unreadable" with the code in error
+    long long downloaded, total;
+    int copy_only, copy_percent;
+    unsigned error;
+} inst_status;
+typedef struct {
+    void (*accepted)(const char *id, const char *content_id, int type); // type 0 a full game, 1 DLC, 2 an update
+    void (*refused)(const char *id, unsigned code);
+    void (*status)(const char *id, const inst_status *st); // once a second for the install it follows
+    void (*cancelled)(const char *id, unsigned code);
+    void (*lost)(int hung); // the helper is gone; hung: its install call did not return in time
+} inst_events;
+void inst_init(const inst_events *ev);
+enum { INST_READY = 0, INST_NO_HELPER, INST_NO_LOADER, INST_NO_ANSWER };
+int inst_ready(char *why, size_t len); // starts the helper when none is attached (waits for it); why gets the sentence
+// Messages to the attached helper: 0 sent, -1 there is none.
+int inst_install(const char *id, const char *url, const char *name);
+int inst_follow(const char *id, const char *content_id, int type);
+int inst_cancel(const char *id, const char *content_id);
+int inst_done(const char *id); // stop following it
+void inst_attach(http_req *r); // POST /api/installer/attach: keeps the connection until the helper goes
+
 // ---- installing finished downloads through ShadowMountPlus (smp.c) ----
 // Finds PKGs, game folders and images in the output of finished jobs and installs them: through ShadowMountPlus's JSON
 // API on loopback port 10101 (its package queue for PKGs, its sources/install for folders and images), or through

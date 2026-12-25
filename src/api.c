@@ -615,6 +615,18 @@ static void route_installs_cancel(http_req *r) {
 #ifndef __PROSPERO__
 // Host tests only: whether the ShadowMountPlus allow-list lets an endpoint through, what the remover refuses, what
 // making a game folder runnable does, and what the package reader makes of a file.
+// Host tests only: starts the installer helper the way an install does.
+static void route_install_selftest(http_req *r) {
+    char why[200] = "";
+    sbuf b;
+    sb_init(&b);
+    sb_printf(&b, "{\"ready\":%d,\"why\":", inst_ready(why, sizeof why));
+    sb_json_str(&b, why);
+    sb_puts(&b, "}");
+    http_send_json(r->fd, 200, &b);
+    sb_free(&b);
+}
+
 static void route_installs_selftest(http_req *r) {
     char what[16], endpoint[100], folder[1024], root[1024], path[1024], why[300] = "";
     form_get(r->query, "what", what, sizeof what);
@@ -832,6 +844,7 @@ void api_handle(http_req *r) {
     else if (post && !strcmp(p, "settings")) route_settings(r);
     else if (post && !strcmp(p, "stream")) route_stream_create(r);
     else if (post && !strcmp(p, "install")) route_install(r);
+    else if (post && !strcmp(p, "installer/attach")) inst_attach(r);
     else if (post && !strcmp(p, "stream/remove")) route_stream_remove(r);
     else if (get && !strcmp(p, "streams")) route_streams(r);
     else if (post && !strncmp(p, "jobs/", 5)) route_job_action(r, p + 5);
@@ -859,6 +872,7 @@ void api_handle(http_req *r) {
     }
 #ifndef __PROSPERO__
     else if (get && !strcmp(p, "installs/selftest")) route_installs_selftest(r);
+    else if (get && !strcmp(p, "install/selftest")) route_install_selftest(r);
 #endif
     else if (post && !strcmp(p, "quit")) {
         json_ok(r->fd);

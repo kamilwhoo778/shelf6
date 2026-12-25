@@ -72,6 +72,7 @@ static const char *status_text(int s) {
     case 507: return "Insufficient Storage";
     case 500: return "Internal Server Error";
     case 502: return "Bad Gateway";
+    case 503: return "Service Unavailable";
     default: return "Status";
     }
 }

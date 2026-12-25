@@ -39,6 +39,14 @@ static inst_library g_lib;
 static int g_lib_state = 1; // 1 not loaded yet, 0 ready, else why it could not be
 static struct { char id[40], content_id[48]; int type; } g_follow; // id "" = none
 
+static int every_ms(void) {
+#ifdef DM_INSTALLER_FAKE
+    const char *v = getenv("DM_FAKE_EVERY_MS");
+    if (v && atoi(v) > 0) return atoi(v);
+#endif
+    return STATUS_EVERY_MS;
+}
+
 static int64_t now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -224,7 +232,7 @@ int main(void) {
             int64_t now = now_ms();
             if (now >= next) {
                 report();
-                next = now + STATUS_EVERY_MS;
+                next = now + every_ms();
             }
             wait = (int)(next - now);
         }
