@@ -1,0 +1,14 @@
+Debrid Manager's installer helper (pkg-installer.elf)
+Copyright (C) 2026 JohninNL
+
+This folder is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as
+published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. The text
+is in LICENSE. The rest of the repository has its own licence (../LICENSE and ../NOTICE): the helper is a program of its own
+and talks to the service over a connection.
+
+It holds no code of other projects. These showed how the console's installer is called, with thanks:
+
+  PS5 React, created by half144 and PS5 React contributors. https://github.com/half144/ps5-react
+  ps5upload: the eight bytes after the icon that make the console take a package for an update
+  ShadowMountPlus: the layout of the install status
+  elfldr and the PS5 payload SDK, by John Tornblom: what it is started with and built with

@@ -133,6 +133,8 @@ build_host() {
         objs+=("$obj")
     done
     c++ "${objs[@]}" "$out/host/rar.o" "$out/unrar-host/libunrar.a" "${ldflags[@]}" -larchive -lsqlite3 -lcrypto -lz -o "$out/host/debrid-manager"
+    # The installer helper (GPL, installer/), with a stand-in for the console's install library: tests/test_pkg_installer.py
+    cc -O2 -g "${warn[@]}" -DDM_INSTALLER_FAKE "$here/installer/main.c" "$here/installer/console.c" -o "$out/host/pkg-installer"
     echo "host: $out/host/debrid-manager"
 }
 
@@ -168,8 +170,22 @@ build_payload() {
         -o "$out/debrid-manager.elf"
     PATH=$ppath "$sdk/bin/llvm-strip" --strip-debug "$out/debrid-manager.elf" 2>/dev/null || true
     echo "payload: $out/debrid-manager.elf ($(wc -c < "$out/debrid-manager.elf" | tr -d ' ') bytes)"
+    build_installer
 }
 
+# The installer helper (GPL, installer/): a small program of its own that the service sends to the payload loader. It gets no
+# client ID, and it is not linked to the console's install library (it would not start on firmware 12.70 and later).
+build_installer() {
+    local ppath=$PATH
+    for llvm in /opt/homebrew/opt/llvm@18/bin /usr/local/opt/llvm@18/bin; do
+        if [[ -d $llvm ]]; then ppath="$llvm:$ppath"; break; fi
+    done
+    rm -f "$out/pkg-installer.elf"
+    PATH=$ppath PS5_PAYLOAD_SDK=$sdk "$sdk/bin/prospero-clang" -O2 "${warn[@]}" "$here/installer/main.c" "$here/installer/console.c" \
+        -Wl,--no-as-needed -lSceUserService -Wl,--as-needed -o "$out/pkg-installer.elf"
+    PATH=$ppath "$sdk/bin/llvm-strip" --strip-debug "$out/pkg-installer.elf" 2>/dev/null || true
+    echo "installer: $out/pkg-installer.elf ($(wc -c < "$out/pkg-installer.elf" | tr -d ' ') bytes)"
+}
 package() {
     [[ -f $out/debrid-manager.elf ]] || build_payload
     local pkg=$out/debrid-manager-$version
