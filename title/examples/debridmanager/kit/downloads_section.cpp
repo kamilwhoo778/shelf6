@@ -610,6 +610,7 @@ void DownloadsSection::run(const dl::Action &action, const dl::Item &item, hui::
 		return;
 	case dl::ActionKind::Cancel:
 	case dl::ActionKind::Stop:
+	case dl::ActionKind::Answer:
 		confirm_open_ = true;
 		confirm_key_ = item.key;
 		confirm_action_ = action;
@@ -953,6 +954,7 @@ void DownloadsSection::build_hints() {
 			case dl::ActionKind::Pause: label = "Pause"; break;
 			case dl::ActionKind::Remove: label = "Remove from list"; break;
 			case dl::ActionKind::Stop: label = "Stop"; break;
+			case dl::ActionKind::Answer: label = "Answer"; break;
 			case dl::ActionKind::Move: label = "Choose another drive"; break;   // only a job stopped for space has Move as its main action
 			default: break;
 			}
@@ -1116,10 +1118,12 @@ void DownloadsSection::input_confirm(const SectionFrame &f) {
 				if (confirm_action_.kind == dl::ActionKind::DeleteFiles)
 					send_delete(*it);
 				else
-					send(dl::request_for(*it, confirm_action_.kind));
+					send(dl::request_for(*it, confirm_action_.kind, confirm_action_.kind == dl::ActionKind::Answer ? "1" : ""));
 			}
 			f.feedback.play(Cue::select);
 		} else {
+			if (const dl::Item *it = confirm_action_.kind == dl::ActionKind::Answer ? find(confirm_key_) : nullptr)
+				send(dl::request_for(*it, confirm_action_.kind, "0"));   // no is an answer too; circle leaves the question open
 			f.feedback.play(Cue::back);
 		}
 		confirm_open_ = false;
@@ -1548,6 +1552,13 @@ void DownloadsSection::draw_confirm(const SectionDraw &d) const {
 	// the destructive choice is outlined in danger and fills when chosen; the safe one is an ordinary button
 	const Rect yes{x, by, yw, 64.0f};
 	const bool yes_on = confirm_focus_.on_yes();
+	if (confirm_action_.kind == dl::ActionKind::Answer) {
+		lit_button(list, paint, yes, confirm_action_.yes, ButtonKind::primary, Look{yes_on ? 1.0f : 0.0f, 0.0f, false});
+		lit_button(list, paint, {x + yw + 20.0f, by, nw, 64.0f}, confirm_action_.no, ButtonKind::secondary, Look{yes_on ? 0.0f : 1.0f, 0.0f, false});
+		list.pop_transform();
+		list.pop_opacity();
+		return;
+	}
 	list.bordered_rect(yes, context_.glass_theme.radius, yes_on ? k.danger : k.danger.with_alpha(0.10f), 1.5f, k.danger.with_alpha(yes_on ? 1.0f : 0.6f));
 	hui::ui::text(list, context_.fonts.semibold, confirm_action_.yes, yes.cx(), baseline(yes.cy(), 26.0f), 26.0f, yes_on ? k.accent_text : k.danger, Align::center);
 	paint.focus_ring(yes, context_.glass_theme.radius, yes_on ? 1.0f : 0.0f);

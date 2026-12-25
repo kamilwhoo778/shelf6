@@ -275,6 +275,8 @@ check "result: a refused install shows the PS5's code" test "$(q refuse-j.pkg in
 check "queue: ... and says why the update is held" test "$(q uj.pkg error)" = 'The base game was not installed.'
 add j.pkg > /dev/null
 check "queue: ... it goes on when that base is added again" wait_q uj.pkg installed 10
+post jobs/clear -d id=0 > /dev/null
+check "queue: Clear finished takes what is installed off the list, and nothing else" test "$(q k.pkg install) $(q uj.pkg install) $(q refuse-j.pkg install)" = 'none none failed'
 
 fresh
 mkpkg slower-m.pkg PPSA71040 base 01.000 $S; mkpkg dead.pkg PPSA71041 base 01.000; mkpkg n.pkg PPSA71042 base 01.000; mkpkg odd.pkg PPSA71043 base 01.000

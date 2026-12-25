@@ -573,7 +573,7 @@ static void route_job_action(http_req *r, const char *action) {
     else if (!strcmp(action, "pause")) rc = dl_pause(jid);
     else if (!strcmp(action, "resume")) rc = dl_retry(jid);
     else if (!strcmp(action, "remove")) rc = dl_remove(jid);
-    else if (!strcmp(action, "clear")) dl_clear_finished();
+    else if (!strcmp(action, "clear")) dl_clear_finished(), iq_clear_installed();
     else if (!strcmp(action, "password")) {
         char password[256] = "";
         form_get(r->body, "password", password, sizeof password);

@@ -504,6 +504,7 @@ SceneSetup downloads_mixed(const SceneEnv &env) { return downloads_history(env, 
 // the service answers what a deletion of a job's files would take (core/fixture_service.hpp), so the question can be asked
 SceneSetup downloads_mixed_delete(const SceneEnv &env) { return downloads_history(env, "jobs-mixed.json", nullptr, false, 70, nullptr, nullptr, true); }
 SceneSetup downloads_mixed_installs(const SceneEnv &env) { return downloads_history(env, "jobs-mixed.json", nullptr, false, 70, nullptr, "installs-ready.json", true); }
+SceneSetup downloads_installs(const SceneEnv &env) { return downloads_history(env, "jobs-active.json", "streams-queue.json"); }
 SceneSetup downloads_full(const SceneEnv &env) { return downloads_history(env, "jobs-full.json", "streams-mixed.json"); }
 SceneSetup downloads_reduced(const SceneEnv &env) { return downloads_history(env, "jobs-active.json", nullptr, true); }
 // debrid-manager: smart space. A download that stopped for room, with the other drives the service says would hold it
@@ -639,6 +640,10 @@ SceneSetup downloads_deleting(const SceneEnv &env) { return downloads_history(en
 	DM_SCENE("library-confirm-folder", "A folder chosen in the picker: the confirmation names it as the destination", "cross,down,down,right,cross,cross,square,down,cross,triangle", library_torbox) \
 	DM_SCENE("downloads-active", "Downloads with three running transfers: amber filaments, speed, ETA and the 60 s sparkline of the focused one", "cross", downloads_active) \
 	DM_SCENE("downloads-mixed", "Downloads: waiting, failed with its error (focused), password needed, done and paused", "cross,down", downloads_mixed) \
+	DM_SCENE("downloads-installs", "Direct installs in the list: installing, starting and finishing first, then waiting, and one that needs an answer", "cross", downloads_installs) \
+	DM_SCENE("downloads-installs-more", "Further down: needs an answer, on hold, not confirmed, installed (the only green one), failed and stopped", "cross,down,down,down,down,down,down,down,down,down", downloads_installs) \
+	DM_SCENE("downloads-installs-end", "The end of that list", "cross,down,down,down,down,down,down,down,down,down,down,down,down,down", downloads_installs) \
+	DM_SCENE("downloads-answer", "Answer on that one: its questions, Install and Don't install", "cross,down,down,down,down,down,down,down,down,cross", downloads_installs) \
 	DM_SCENE("downloads-full", "Downloads with every state and the Stream Installs: sweep, unpacking, storage, waiting for parts", "cross,down,down,down", downloads_full) \
 	DM_SCENE("downloads-confirm", "Cancel asks first: the actions menu, then the web page's question with the safe choice focused", "cross,square,down,cross", downloads_active) \
 	DM_SCENE("downloads-delete-files", "A failed download's menu offers Delete downloaded files beside Remove from list; it asks first with the size, Keep focused", "cross,down,square,down,down,down,cross,wait8", downloads_mixed_delete) \

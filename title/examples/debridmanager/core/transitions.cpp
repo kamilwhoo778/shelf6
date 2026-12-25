@@ -8,6 +8,10 @@ Outcome outcome_of(const dl::Item &item) {
 			return Outcome::Installed;
 		if (item.raw == "failed")
 			return Outcome::InstallFailed;
+		if (item.raw == "needs_answer")
+			return Outcome::NeedsAnswer;
+		if (item.raw == "unconfirmed")
+			return Outcome::Unconfirmed;
 		return Outcome::None;
 	}
 	if (item.raw == "done")
@@ -65,13 +69,23 @@ Event make_event(Outcome outcome, const dl::Item &item) {
 		e.lifetime = 8.0f;
 		break;
 	case Outcome::Installed:
-		e.text = name + " was sent to the PS5. Check its download list to confirm the installation.";
+		e.text = name + " is installed.";
 		e.kind = ToastKind::Success;
 		e.lifetime = 7.0f;
 		break;
 	case Outcome::InstallFailed:
 		e.text = "Installing " + name + " failed" + (item.note.empty() ? std::string(".") : ": " + item.note);
 		e.kind = ToastKind::Error;
+		e.lifetime = 8.0f;
+		break;
+	case Outcome::NeedsAnswer:
+		e.text = name + " needs your answer. Open Downloads to give it.";
+		e.kind = ToastKind::Warning;
+		e.lifetime = 8.0f;
+		break;
+	case Outcome::Unconfirmed:
+		e.text = "The PS5 has not confirmed that " + name + " is installed.";
+		e.kind = ToastKind::Warning;
 		e.lifetime = 8.0f;
 		break;
 	case Outcome::None: break;

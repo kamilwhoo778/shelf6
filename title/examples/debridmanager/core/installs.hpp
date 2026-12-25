@@ -51,7 +51,7 @@ struct Item {
 	std::string base_path;
 	std::string warning;
 	bool can_install = true;   // false: ShadowMountPlus cannot install this kind of source
-	std::string via;           // "shadowmountplus" or "shsrv"
+	std::string via;           // "shadowmountplus" or "console"
 	Cleanup cleanup = Cleanup::Off;
 	bool deleted_after_install = false;
 	bool confirmed = false;

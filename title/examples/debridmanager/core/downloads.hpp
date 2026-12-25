@@ -57,6 +57,8 @@ struct Item {
 	bool active = false;    // job_is_active / install_is_active: what "active" means everywhere (never queued)
 	bool running = false;   // downloading, or installing: the states that have a speed and an ETA
 	bool failed = false;    // "failed" (jobs) or "failed" (installs)
+	bool attention = false; // failed, or an install that waits for the player or that the console did not confirm
+	std::vector<std::string> questions;   // an install that needs an answer: what to say yes to
 	bool deleting = false;  // its downloaded files are being deleted (the user asked; the service does it): nothing else can be done with it
 	bool indeterminate = false;
 
@@ -91,8 +93,8 @@ bool matches(const Item &item, Filter filter);
 struct Counts {
 	int running = 0;     // the active ones (see job_is_active); the strip and the badge count the same
 	int queued = 0;
-	int attention = 0;   // failed jobs and failed installs
-	int finished = 0;    // done and complete: what Clear finished removes
+	int attention = 0;   // failed jobs, and installs that failed or need the player
+	int finished = 0;    // done and complete, or installed: what Clear finished removes
 	int total = 0;
 	int64_t speed = 0;   // bytes per second over the downloading jobs and installs that report one (as the strip)
 };
@@ -108,6 +110,7 @@ enum class ActionKind {
 	Cancel,    // asks first
 	Remove,    // Remove from list: saved files stay
 	Stop,      // a running Stream Install: asks first
+	Answer,    // an install that needs an answer: both buttons of its question are one (request_for's text: "1" install, "0" do not)
 	Install,   // a finished download with something the console can install: opens the Install section on it (nothing is sent)
 	DeleteFiles, // Delete downloaded files: asks first (what it would take, and whether the game stays); the service deletes in the background through its safe remover
 };
@@ -131,7 +134,7 @@ std::vector<Action> actions_for(const Item &item, bool folder_picker, bool insta
 // The service has the last word (it also refuses while another download into the same folder is running).
 bool can_delete_files(const Item &item);
 // The action ✕ does on the card: Install, else Enter password, else Choose another drive (a job stopped for space), else
-// Resume/Retry, else Pause, else Remove, else Stop; none when empty
+// Resume/Retry, else Pause, else Answer, else Remove, else Stop; none when empty
 const Action *primary_action(const std::vector<Action> &actions);
 
 // The request an action sends (the routes and parameters the 1.x web UI used): jobs/pause|resume|cancel|remove with the

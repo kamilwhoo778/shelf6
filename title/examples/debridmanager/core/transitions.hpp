@@ -12,7 +12,7 @@
 
 namespace dm {
 
-enum class Outcome { None, Finished, Failed, NeedsPassword, NeedsStorage, Installed, InstallFailed };
+enum class Outcome { None, Finished, Failed, NeedsPassword, NeedsStorage, Installed, InstallFailed, NeedsAnswer, Unconfirmed };
 
 // How an item stands, as far as announcing goes: None for anything still going or put aside by the user
 Outcome outcome_of(const dl::Item &item);

@@ -16,7 +16,7 @@ bool job_is_active(const std::string &state) {
 }
 
 bool install_is_active(const std::string &install) {
-	return install == "starting" || install == "installing";
+	return install == "starting" || install == "installing" || install == "finishing";
 }
 
 Worker::Worker(Net &net, Clock &clock, SupervisorConfig config, TransportFactory factory, WorkerIntervals intervals)
@@ -267,6 +267,8 @@ JobsSummary summarize_jobs(const json::Value &jobs, const json::Value &streams) 
 			s.active++;
 			if (stream.flag("speed_ok"))
 				s.speed += static_cast<int64_t>(stream.number("speed"));
+		} else if (stream.str("install") == "waiting") {
+			s.queued++;
 		}
 	}
 	return s;

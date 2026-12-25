@@ -71,7 +71,7 @@ Item job_item(const json::Value &j) {
 	it.busy = one_of(s, {"queued", "starting", "downloading", "unpacking", "moving"});
 	it.running = s == "downloading";
 	it.active = job_is_active(s);
-	it.failed = s == "failed";
+	it.failed = it.attention = s == "failed";
 	it.total = static_cast<int64_t>(j.number(it.post ? "x_total" : "total"));
 	it.done = static_cast<int64_t>(j.number(it.post ? "x_done" : "done"));
 	it.speed = static_cast<int64_t>(j.number("speed"));
@@ -178,31 +178,47 @@ Item install_item(const json::Value &j) {
 	it.done = static_cast<int64_t>(j.number("served"));
 	it.speed = j.flag("speed_ok") ? static_cast<int64_t>(j.number("speed")) : 0;
 	it.percent = it.total > 0 ? std::min(100.0, static_cast<double>(it.done) / static_cast<double>(it.total) * 100.0) : 0.0;
-	if (s == "starting")
-		it.label = "Starting installer";
-	else if (s == "installing")
-		it.label = "Installing";
-	else if (s == "installed")
-		it.label = "Installing on the PS5";
-	else if (s == "failed")
-		it.label = "Install failed";
-	else if (s == "stopped")
-		it.label = "Stopped";
-	else
-		it.label = s;
-	// a delivered package is not an installed one: the PS5 is still installing, so it stays busy (as on the web page),
-	// never green; the note says to check the PS5's list
-	it.tone = s == "installed" ? Tone::Busy : (s == "failed" || s == "stopped") ? Tone::Bad : Tone::Busy;
-	it.phase = s == "starting" ? Phase::Starting : s == "installing" ? Phase::Running : s == "installed" ? Phase::Installed
-	         : s == "failed"   ? Phase::Failed   : Phase::Stopped;
-	it.look = s == "installing" ? Look::Active : s == "installed" ? Look::Waiting : s == "failed" ? Look::Failed : s == "stopped" ? Look::Paused : Look::Waiting;
+	for (const json::Value &q : j["questions"].items())
+		it.questions.push_back(q.str("text"));
+	// Every state the service has (src/instqueue.c). "installed" is the only good one: the console's own records say so.
+	struct State {
+		const char *raw, *label;
+		Phase phase;
+		Look look;
+		Tone tone;
+		bool attention;
+		const char *note;
+	};
+	static const State kStates[] = {
+	    {"waiting", "Waiting", Phase::Queued, Look::Waiting, Tone::Busy, false, "It installs when the ones before it are done."},
+	    {"starting", "Starting", Phase::Starting, Look::Waiting, Tone::Busy, false, "The PS5 asks for the package in a moment."},
+	    {"installing", "Installing", Phase::Running, Look::Active, Tone::Busy, false, "The PS5 installer sets the pace."},
+	    {"finishing", "Finishing", Phase::Running, Look::Waiting, Tone::Busy, false, "The PS5 has the whole package and finishes the installation."},
+	    {"needs_answer", "Needs your answer", Phase::Paused, Look::Failed, Tone::Bad, true, "Answer to install it, or take it off the list."},
+	    {"held", "On hold", Phase::Paused, Look::Paused, Tone::Bad, true, "The base game was not installed."},
+	    {"installed", "Installed", Phase::Installed, Look::Done, Tone::Good, false, "The PS5 confirms that it is installed."},
+	    {"unconfirmed", "Not confirmed", Phase::Stopped, Look::Waiting, Tone::Busy, true, "Check on the PS5 whether it is installed."},
+	    {"failed", "Install failed", Phase::Failed, Look::Failed, Tone::Bad, true, "The PS5 did not install it."},
+	    {"stopped", "Stopped", Phase::Stopped, Look::Paused, Tone::Bad, false, "It was stopped before it was installed."},
+	};
+	it.label = s;
+	it.phase = Phase::Stopped;
+	const std::string error = j.str("error");
+	it.note = !error.empty() ? error : it.questions.empty() ? std::string() : it.questions[0];
+	for (const State &state : kStates)
+		if (s == state.raw) {
+			it.label = state.label;
+			it.phase = state.phase;
+			it.look = state.look;
+			it.tone = state.tone;
+			it.attention = state.attention;
+			if (it.note.empty())
+				it.note = state.note;
+		}
 	it.eta = eta_of(it.total, it.done, it.speed, it.running);
 	it.metrics = it.total > 0 ? format_bytes(it.done) + " / " + format_bytes(it.total) : it.done > 0 ? format_bytes(it.done) : std::string("Size unavailable");
-	it.pace = joined({"Stream Install", it.eta >= 0 ? left_text(it.eta) : std::string()});
-	const std::string error = j.str("error");
-	it.note = !error.empty() ? error
-	          : s == "installed" ? "Package sent. Check the PS5 download list to confirm installation."
-	                             : "The PS5 installer sets the pace.";
+	if (it.running)
+		it.pace = joined({it.speed > 0 ? format_speed(it.speed) : std::string(), it.eta >= 0 ? left_text(it.eta) : std::string()});
 	it.details = joined({j.str("content_id"), j.integer("report_age_s") > 60 ? "Last installer request " + format_eta(j.integer("report_age_s")) + " ago" : std::string()});
 	return it;
 }
@@ -229,16 +245,22 @@ Explanation explain(const Item &it) {
 	Explanation e;
 	e.detail = it.note;
 	if (it.install) {
-		if (it.raw == "starting") {
-			e = {"Starting installer", "", "", "The PS5 asks for the package in a moment."};
-		} else if (it.raw == "installing") {
-			e = {"Installing", it.metrics, "", "The PS5 installer sets the pace."};
-		} else if (it.raw == "installed") {
-			e = {"Installing on the PS5", "", it.note, "Open the PS5's download list to follow the installation."};
-		} else if (it.raw == "failed") {
-			e = {"Install failed", at_text(it, "Stopped at"), it.note, "Check the PS5, then send it again from Install."};
-		} else {
-			e = {"Stopped", at_text(it, "Stopped at"), it.note, "Send it again from Install to continue."};
+		e.heading = it.label;
+		if (it.raw == "installing")
+			e = {it.label, it.metrics, "", it.note};
+		else if (it.raw == "waiting" || it.raw == "starting" || it.raw == "finishing")
+			e = {it.label, "", "", it.note};
+		else if (it.raw == "needs_answer")
+			e.hint = "Answer to install it. The others go on meanwhile.";
+		else if (it.raw == "installed")
+			e.hint = "Removing it from the list does not uninstall it.";
+		else if (it.raw == "held")
+			e.hint = "It installs by itself once its base game is installed.";
+		else if (it.raw == "unconfirmed")
+			e.hint = "Look on the PS5's home screen. If it is not there, install it again.";
+		else if (it.raw == "failed" || it.raw == "stopped") {
+			e.summary = at_text(it, "Stopped at");
+			e.hint = it.raw == "failed" ? "Install it again from your library, or download the file instead." : "Install it again from your library.";
 		}
 		return e;
 	}
@@ -274,7 +296,7 @@ std::vector<Item> ordered(const std::vector<Item> &items) {
 	std::vector<Item> active, other_jobs, other_installs, paused;
 	for (const Item &it : items)
 		if (it.install)
-			(it.raw == "starting" || it.raw == "installing" ? active : other_installs).push_back(it);
+			(it.active ? active : other_installs).push_back(it);
 	for (const Item &it : items) {
 		if (it.install)
 			continue;
@@ -295,7 +317,7 @@ std::vector<Item> ordered(const std::vector<Item> &items) {
 bool matches(const Item &item, Filter filter) {
 	switch (filter) {
 	case Filter::Active: return item.active;  // what the header counts: queued ones are not active
-	case Filter::Attention: return item.failed;
+	case Filter::Attention: return item.attention;
 	case Filter::All: break;
 	}
 	return true;
@@ -307,11 +329,11 @@ Counts counts_of(const std::vector<Item> &items) {
 		c.total++;
 		if (it.active)
 			c.running++;
-		else if (!it.install && it.raw == "queued")
+		else if (it.phase == Phase::Queued && it.raw == (it.install ? "waiting" : "queued"))
 			c.queued++;
-		if (it.failed)
+		if (it.attention)
 			c.attention++;
-		if (!it.install && it.raw == "done" && it.complete)
+		if (it.install ? it.raw == "installed" : it.raw == "done" && it.complete)
 			c.finished++;
 		if (it.running)
 			c.speed += it.speed;  // downloading jobs and installs with a measured speed: what the strip adds up
@@ -347,6 +369,16 @@ std::vector<Action> actions_for(const Item &item, bool folder_picker, bool insta
 			a.no = "Keep going";
 			out.push_back(a);
 		} else {
+			if (item.raw == "needs_answer") {
+				Action a = make(ActionKind::Answer, "Answer");
+				a.confirm = true;
+				a.heading = "Install on the PS5?";
+				for (const std::string &q : item.questions)
+					a.body += (a.body.empty() ? "" : " ") + q;
+				a.yes = "Install";
+				a.no = "Don't install";
+				out.push_back(a);
+			}
 			out.push_back(make(ActionKind::Remove, "Remove from list"));
 		}
 	} else {
@@ -384,8 +416,8 @@ std::vector<Action> actions_for(const Item &item, bool folder_picker, bool insta
 		}
 	}
 	// ✕ on the card: password first, then another drive for a job stopped for space (a paused one resumes), then Resume or Retry,
-	// then Pause, then Remove, then Stop
-	for (ActionKind want : {ActionKind::Install, ActionKind::Password, ActionKind::Move, ActionKind::Resume, ActionKind::Pause, ActionKind::Remove, ActionKind::Stop}) {
+	// then Pause, then Answer, then Remove, then Stop
+	for (ActionKind want : {ActionKind::Install, ActionKind::Password, ActionKind::Move, ActionKind::Resume, ActionKind::Pause, ActionKind::Answer, ActionKind::Remove, ActionKind::Stop}) {
 		auto it = std::find_if(out.begin(), out.end(), [&](const Action &a) { return a.kind == want && (want != ActionKind::Move || item.nospace); });
 		if (it != out.end()) {
 			it->primary = true;
@@ -414,6 +446,7 @@ Request request_for(const Item &item, ActionKind kind, const std::string &text) 
 	case ActionKind::Password: return api::job_password(item.id, text);
 	case ActionKind::Move: return api::job_move(item.id, text);
 	case ActionKind::Stop: return api::stream_remove(item.sid, true);
+	case ActionKind::Answer: return api::install_answer(item.sid, text == "1");
 	case ActionKind::Install: return Request{};   // it opens the Install section; nothing goes to the service
 	case ActionKind::DeleteFiles: return api::installs_delete_job(item.id, text);   // text: the token of the question the user said yes to
 	case ActionKind::Remove: break;

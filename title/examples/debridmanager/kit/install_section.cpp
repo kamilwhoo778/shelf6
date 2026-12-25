@@ -1177,7 +1177,7 @@ void InstallSection::draw_details(const SectionDraw &d) const {
 	if (item->folder_or_image())
 		fact("Goes to", last_drive().empty() ? std::string() : drive_name(last_drive()));
 	else
-		fact("Installed by", item->via == "shsrv" ? "The console's installer" : "ShadowMountPlus");
+		fact("Installed by", item->via == "console" ? "The console's installer" : "ShadowMountPlus");
 	if (item->job_id > 0)
 		fact("Download", "No. " + std::to_string(item->job_id));
 

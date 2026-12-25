@@ -174,6 +174,8 @@ Request install(const InstallSpec &spec) {
 
 Request install_check(const InstallSpec &spec) { return post_request("install/check", package_form(spec), kLongTotalMs); }
 
+Request install_answer(const std::string &id, bool go) { return post_request("install/answer", {{"id", id}, {"go", go ? "1" : "0"}}, kLongTotalMs); }
+
 Request stream(const std::string &kind, const std::string &url) { return post_request("stream", {{"kind", kind}, {"url", url}}, kLongTotalMs); }
 Request streams() { return get_request("streams"); }
 

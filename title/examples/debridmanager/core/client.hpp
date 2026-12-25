@@ -127,6 +127,7 @@ Request job_move(int id, const std::string &folder);
 Request download(const DownloadSpec &spec);
 Request install(const InstallSpec &spec);
 Request install_check(const InstallSpec &spec);   // POST install/check: what the package is, what to ask, why not. Installs nothing
+Request install_answer(const std::string &id, bool go);   // to the questions of an install that asks at its turn: install it, or take it off the list
 Request stream(const std::string &kind, const std::string &url);
 Request streams();
 Request stream_remove(const std::string &id, bool force);

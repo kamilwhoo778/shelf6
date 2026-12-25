@@ -417,6 +417,7 @@ void iq_init(void); // after stream_init: goes on with what a restart interrupte
 // accept lists the codes that were, separated by commas). token gets its token, "" when it was not added.
 int iq_add(const inst_source *src, const char *accept, char token[33], sbuf *out);
 int iq_answer(const char *id, int go); // to the questions of one that asks at its turn: install it, or take it off the list
+void iq_clear_installed(void); // takes what is installed off the list
 int iq_remove(const char *id, int force); // takes it off the list; force also stops one that runs. Other streams too
 // How an install goes: ins is 1 starting, 2 installing, 3 installed (the console's records show it), 4 failed, 5 stopped, 6 waiting,
 // 7 needs an answer, 8 finishing, 9 done but not confirmed, 10 held (its game did not install). -1 when it is not on the list.

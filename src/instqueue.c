@@ -808,7 +808,7 @@ int iq_remove(const char *id, int force) {
             e->was_state = e->state;
             e->removing = 1;
             e->remove_ms = plat_now_ms();
-            set_state_locked(e, S_STOPPED, "stopped from this page");
+            set_state_locked(e, S_STOPPED, "You stopped it.");
             pthread_cond_broadcast(&g_cv);
         }
         pthread_mutex_unlock(&g_lock);
@@ -826,6 +826,17 @@ int iq_remove(const char *id, int force) {
     if (title_id[0]) hold(title_id);
     save();
     return 0;
+}
+
+void iq_clear_installed(void) {
+    for (;;) {
+        char token[33] = "";
+        pthread_mutex_lock(&g_lock);
+        for (int i = 0; i < g_n && !token[0]; i++)
+            if (g_q[i]->state == S_INSTALLED && !g_q[i]->removing) snprintf(token, sizeof token, "%s", g_q[i]->token);
+        pthread_mutex_unlock(&g_lock);
+        if (!token[0] || iq_remove(token, 1)) return;
+    }
 }
 
 int iq_state(const char *token, int *ins, long long *done, long long *total, char *err, size_t errlen) {

@@ -143,12 +143,11 @@ TEST(stream_installs_show_as_the_web_page_shows_them) {
 	CHECK(a.install && a.key == "install:a1b2c3d4" && a.sid == "a1b2c3d4");
 	CHECK_EQ(a.label, std::string("Installing"));
 	CHECK(a.look == dl::Look::Active && a.running && a.speed > 0);   // speed_ok: the measured speed is used
-	CHECK(a.pace.compare(0, 14, "Stream Install") == 0 && a.pace.find(" left") != std::string::npos);
+	CHECK(a.pace.find("MB/s") != std::string::npos && a.pace.find(" left") != std::string::npos);
 	CHECK_EQ(a.note, std::string("The PS5 installer sets the pace."));
 	CHECK_EQ(a.source, std::string("Stream Install"));
-	CHECK_EQ(b.label, std::string("Installing on the PS5"));   // delivered is not installed: busy, never green
-	CHECK(b.look == dl::Look::Waiting && b.tone == Tone::Busy && !b.active);
-	CHECK(b.note.find("Check the PS5 download list") != std::string::npos);
+	CHECK_EQ(b.label, std::string("Installed"));   // the service says so only when the console's own records do
+	CHECK(b.look == dl::Look::Done && b.tone == Tone::Good && !b.active);
 	CHECK_EQ(c.label, std::string("Install failed"));
 	CHECK(c.look == dl::Look::Failed && c.failed);
 	CHECK_EQ(c.note, std::string("The PS5 installer refused the package"));
@@ -156,6 +155,102 @@ TEST(stream_installs_show_as_the_web_page_shows_them) {
 	Snapshot s = snapshot("jobs-active.json", "", 1000);
 	s.streams.value = parse("{\"streams\":[{\"id\":\"x\",\"install\":\"installing\",\"size\":100,\"served\":10,\"speed\":5000,\"speed_ok\":false,\"name\":\"n\"}]}");
 	CHECK_EQ(dl::items_of(s)[4].speed, (int64_t)0);
+}
+
+// Every state a direct install can be in: what it says, and where it counts
+TEST(each_install_state_has_its_word_and_its_place) {
+	const std::vector<dl::Item> items = dl::items_of(snapshot("jobs-active.json", "streams-queue.json", 1000));
+	struct Want {
+		const char *state, *label;
+		Tone tone;
+		bool active, queued, attention, finished;
+	};
+	const Want table[] = {
+	    {"waiting", "Waiting", Tone::Busy, false, true, false, false},
+	    {"starting", "Starting", Tone::Busy, true, false, false, false},
+	    {"installing", "Installing", Tone::Busy, true, false, false, false},
+	    {"finishing", "Finishing", Tone::Busy, true, false, false, false},
+	    {"needs_answer", "Needs your answer", Tone::Bad, false, false, true, false},
+	    {"held", "On hold", Tone::Bad, false, false, true, false},
+	    {"installed", "Installed", Tone::Good, false, false, false, true},
+	    {"unconfirmed", "Not confirmed", Tone::Busy, false, false, true, false},
+	    {"failed", "Install failed", Tone::Bad, false, false, true, false},
+	    {"stopped", "Stopped", Tone::Bad, false, false, false, false},
+	};
+	for (const Want &w : table) {
+		const dl::Item *it = nullptr;
+		for (const dl::Item &i : items)
+			if (i.install && i.raw == w.state)
+				it = &i;
+		CHECK(it != nullptr);
+		if (!it)
+			continue;
+		CHECK_EQ(it->label, std::string(w.label));
+		CHECK(it->tone == w.tone);
+		CHECK_EQ(it->active, w.active);
+		CHECK_EQ(it->busy, w.active);
+		CHECK_EQ(install_is_active(w.state), w.active);
+		const dl::Counts c = dl::counts_of({*it});
+		CHECK_EQ(c.running, w.active ? 1 : 0);
+		CHECK_EQ(c.queued, w.queued ? 1 : 0);
+		CHECK_EQ(c.attention, w.attention ? 1 : 0);
+		CHECK_EQ(c.finished, w.finished ? 1 : 0);
+		CHECK_EQ(dl::matches(*it, dl::Filter::Active), w.active);
+		CHECK_EQ(dl::matches(*it, dl::Filter::Attention), w.attention);
+		CHECK_EQ(it->look == dl::Look::Done, w.finished);   // only what the console confirms looks finished
+		const dl::Explanation e = dl::explain(*it);
+		CHECK_EQ(e.heading, std::string(w.label));
+		CHECK(!(e.summary + e.detail + e.hint).empty());
+	}
+	// the strip counts the same: three run, one waits
+	const JobsSummary sum = summarize_jobs(json::Value(), parse(fixture("streams-queue.json")));
+	CHECK_EQ(sum.active, 3);
+	CHECK_EQ(sum.queued, 1);
+	// what the service says about it is what the card says
+	const dl::Item held = dl::install_item(parse("{\"id\":\"h\",\"install\":\"held\",\"name\":\"n\",\"error\":\"The base game was not installed.\"}"));
+	CHECK_EQ(held.note, std::string("The base game was not installed."));
+	const dl::Item offline = dl::install_item(parse("{\"id\":\"w\",\"install\":\"waiting\",\"name\":\"n\",\"error\":\"Waiting for the network.\"}"));
+	CHECK_EQ(offline.note, std::string("Waiting for the network."));
+	// a word this version does not know is shown as it came, and is never green or counted as anything
+	const dl::Item odd = dl::install_item(parse("{\"id\":\"o\",\"install\":\"levitating\",\"name\":\"n\"}"));
+	CHECK_EQ(odd.label, std::string("levitating"));
+	CHECK(odd.tone == Tone::Busy && odd.look != dl::Look::Done && !odd.active);
+	const dl::Counts c = dl::counts_of({odd});
+	CHECK(c.running == 0 && c.queued == 0 && c.attention == 0 && c.finished == 0 && c.total == 1);
+}
+
+TEST(an_install_that_needs_an_answer_asks_its_questions) {
+	const std::vector<dl::Item> items = dl::items_of(snapshot("jobs-active.json", "streams-queue.json", 1000));
+	const dl::Item *it = nullptr;
+	for (const dl::Item &i : items)
+		if (i.raw == "needs_answer")
+			it = &i;
+	CHECK(it != nullptr);
+	if (!it)
+		return;
+	const std::vector<dl::Action> a = dl::actions_for(*it, false);
+	CHECK_EQ(a.size(), (size_t)2);
+	CHECK(a[0].kind == dl::ActionKind::Answer && a[0].label == "Answer" && a[0].primary && a[0].confirm && !a[0].danger);
+	CHECK_EQ(a[1].label, std::string("Remove from list"));
+	CHECK_EQ(a[0].heading, std::string("Install on the PS5?"));
+	CHECK_EQ(a[0].yes, std::string("Install"));
+	CHECK_EQ(a[0].no, std::string("Don't install"));
+	CHECK_EQ(a[0].body, std::string("Version 01.080 is installed. This package is the older version 01.000. About 60.0 GB is needed and 41.2 GB is free on the console. "
+	                                "It can still fit if the PS5 installs to another drive."));
+	CHECK_EQ(it->note, std::string("Version 01.080 is installed. This package is the older version 01.000."));
+	// both buttons are answers
+	const Request yes = dl::request_for(*it, dl::ActionKind::Answer, "1"), no = dl::request_for(*it, dl::ActionKind::Answer, "0");
+	CHECK_EQ(yes.path, std::string("install/answer"));
+	CHECK_EQ(encode_form(yes.form), "id=" + it->sid + "&go=1");
+	CHECK_EQ(encode_form(no.form), "id=" + it->sid + "&go=0");
+	CHECK(yes.post);
+	// the others: Stop while the PS5 has it, Remove from list otherwise
+	for (const dl::Item &i : items)
+		if (i.install && i.raw != "needs_answer") {
+			const std::vector<dl::Action> b = dl::actions_for(i, false);
+			CHECK_EQ(b.size(), (size_t)1);
+			CHECK_EQ(b[0].label, std::string(i.active ? "Stop" : "Remove from list"));
+		}
 }
 
 TEST(the_order_is_the_web_pages) {
@@ -179,7 +274,7 @@ TEST(filters_and_counts) {
 	CHECK_EQ(c.running, 5);      // downloading 26, unpacking 27, moving 28, starting 32, installing a1b2c3d4
 	CHECK_EQ(c.queued, 1);
 	CHECK_EQ(c.attention, 4);    // failed jobs 22, 23, 29 and the failed install
-	CHECK_EQ(c.finished, 1);     // 24 is done and complete; 30 is done but waiting for parts
+	CHECK_EQ(c.finished, 2);     // 24 is done and complete, and the installed package; 30 is done but waiting for parts
 	CHECK_EQ(c.speed, (int64_t)(47.6 * kMB) + (int64_t)(41 * kMB));   // the downloading job and the installing stream
 	int active = 0, attention = 0;
 	for (const dl::Item &it : items) {
@@ -593,7 +688,7 @@ TEST(waiting_for_parts_is_not_finished_and_user_choices_are_not_announced) {
 	CHECK(m.observe(snap_of({}, 4000)).empty());
 }
 
-TEST(stream_installs_announce_delivery_and_failure) {
+TEST(stream_installs_announce_what_happened_to_them) {
 	DownloadsMonitor m;
 	const auto streams = [](const char *state, const char *error) {
 		return std::string("{\"streams\":[{\"id\":\"ab12\",\"install\":\"") + state + "\",\"size\":100,\"served\":50,\"speed\":0,\"speed_ok\":false,\"name\":\"Paper.pkg\",\"error\":\"" + error + "\"}]}";
@@ -607,13 +702,28 @@ TEST(stream_installs_announce_delivery_and_failure) {
 	std::vector<Event> e = m.observe(s);
 	CHECK_EQ(e.size(), (size_t)1);
 	CHECK(e[0].outcome == Outcome::Installed && e[0].kind == ToastKind::Success);
-	CHECK(e[0].text.find("Paper.pkg was sent to the PS5") == 0);
+	CHECK_EQ(e[0].text, std::string("Paper.pkg is installed."));
 	s.jobs.at_ms = s.streams.at_ms = 3000;
 	s.streams.value = parse(streams("failed", "refused"));
 	e = m.observe(s);
 	CHECK_EQ(e.size(), (size_t)1);
 	CHECK(e[0].outcome == Outcome::InstallFailed && e[0].kind == ToastKind::Error);
 	CHECK_EQ(e[0].text, std::string("Installing Paper.pkg failed: refused"));
+	// only "installed" is good news
+	int at = 4000;
+	const auto now = [&](const char *state) {
+		s.jobs.at_ms = s.streams.at_ms = at += 1000;
+		s.streams.value = parse(streams(state, ""));
+		return m.observe(s);
+	};
+	for (const char *quiet : {"waiting", "starting", "installing", "finishing", "held", "stopped", "levitating"})
+		CHECK(now(quiet).empty());
+	e = now("needs_answer");
+	CHECK(e.size() == 1 && e[0].kind == ToastKind::Warning);
+	CHECK_EQ(e[0].text, std::string("Paper.pkg needs your answer. Open Downloads to give it."));
+	e = now("unconfirmed");
+	CHECK(e.size() == 1 && e[0].kind == ToastKind::Warning);
+	CHECK_EQ(e[0].text, std::string("The PS5 has not confirmed that Paper.pkg is installed."));
 }
 
 TEST(a_long_name_is_cut_for_a_toast) {

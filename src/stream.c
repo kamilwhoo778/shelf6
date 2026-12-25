@@ -1342,7 +1342,7 @@ int stream_remove(const char *id, int force) {
             s->stopping = 1, s->ra_quit = 1;
             s->ins = 5;
             s->ins_finished_ms = plat_now_ms();
-            snprintf(s->ins_err, sizeof s->ins_err, "stopped from this page");
+            snprintf(s->ins_err, sizeof s->ins_err, "You stopped it.");
             pthread_cond_broadcast(&s->cv);
             save_streams_locked();
             plat_log("install %.8s: stop requested", s->token);
