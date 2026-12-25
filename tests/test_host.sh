@@ -4,15 +4,34 @@
 # pause/resume, cancel, restart resume), Real-Debrid (token renewal, unrestricted links), Premiumize (the cloud,
 # transfers, direct links), the update check, title updates (a swap, refusals, rollback, waiting for the title,
 # recovery after a crash), installing finished downloads through a stand-in for ShadowMountPlus (classification,
-# the queue, folders and images, guards, delete after install, auto-install, the allow-list, the fallback through
-# shsrv), deleting downloaded files at the user's request (an Install item, a whole finished download, and what is refused),
+# the queue, folders and images, guards, delete after install, auto-install, the allow-list, the console's own
+# installer without it), deleting downloaded files at the user's request (an Install item, a whole finished download, and what is refused),
 # the health endpoint, the title header, the 404 at / (no page) and the release package (tools/package_title.py).
+# Installing packages straight from their links is in tests/test_direct_install.sh.
+#
+#   tests/test_host.sh [PART...]    PART: accounts, updates, files, space, installs, records, delete (all of them without one)
+#
+# The parts do not depend on each other: they run at the same time, each with its own services, folders and ports.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 bin=$here/build/host/debrid-manager
 [[ -x $bin ]] || "$here/build.sh" host
+if [[ ${DM_PART:-} == '' ]]; then
+    (($#)) || set -- accounts updates files space installs records delete
+    out=$(mktemp -d "${TMPDIR:-/tmp}/torbox-test.XXXXXX")
+    jobs=() failed=0
+    for p; do DM_PART=$p bash "${BASH_SOURCE[0]}" > "$out/$p.log" 2>&1 & jobs+=($!); done
+    trap 'kill ${jobs[@]} 2>/dev/null || true' INT TERM
+    for i in "${!jobs[@]}"; do wait "${jobs[$i]}" || failed=$((failed + 1)); done
+    for p; do echo "--- $p"; cat "$out/$p.log"; done
+    rm -rf "$out"
+    if ((failed)); then echo "$failed PART(S) FAILED"; exit 1; fi
+    echo "all host checks passed"
+    exit 0
+fi
+case $DM_PART in accounts) off=0;; updates) off=1000;; files) off=2000;; space) off=3000;; installs) off=4000;; records) off=5000;; delete) off=6000;; *) echo "no part $DM_PART" >&2; exit 1;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/torbox-test.XXXXXX")
-mport=18765 port=18080
+mport=$((18765 + off)) port=$((18080 + off))
 base=http://127.0.0.1:$port
 pids=()
 cleanup() { for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true; }
@@ -21,19 +40,21 @@ trap cleanup EXIT
 mkdir -p "$work/served"
 MOCK_DIR=$work/served python3 -E "$here/tests/mock_torbox.py" $mport > "$work/mock.log" 2>&1 &
 pids+=($!)
-smpport=18341 # a stand-in for ShadowMountPlus (title updates ask it to scan again)
+smpport=$((18341 + off)) # a stand-in for ShadowMountPlus (title updates ask it to scan again)
 python3 -I "$here/tests/fake_smp.py" $smpport "$work/smp.log" > "$work/smp-server.log" 2>&1 &
 pids+=($!)
-sport=18323 # a stand-in for shsrv's pkg_install (Stream Install)
-python3 -I "$here/tests/fake_shsrv.py" $sport "$work/installs.txt" > "$work/shsrv.log" 2>&1 &
-shsrv_pid=$!
-pids+=($shsrv_pid)
+lport=$((18323 + off)) # a stand-in for the payload loader and, behind it, the console's own installer
+python3 -I "$here/tests/fake_loader.py" $lport "$work" "$work/served" "$work/inst/user" "$work/inst/app.db" \
+    "$work/app-inst/installer.key:$work/app-x/installer.key:$work/app-m3/installer.key" > "$work/console-out.log" 2>&1 &
+pids+=($!)
+mkdir -p "$work/inst/brew/PPSA83626/assets"
+cp "$here/build/host/pkg-installer" "$work/inst/brew/PPSA83626/assets/pkg-installer.elf"
 for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:$mport/ && break; sleep 0.1; done
 app_env=(TORBOX_API_BASE=http://127.0.0.1:$mport/v1/api RD_API_BASE=http://127.0.0.1:$mport/rest/1.0 RD_OAUTH_BASE=http://127.0.0.1:$mport/oauth/v2
     PM_API_BASE=http://127.0.0.1:$mport PM_CLIENT_ID=pm-client-1 DEBRID_SIGNIN_INTERVAL_MS=200
     TORBOX_UPDATE_URL=http://127.0.0.1:$mport/gitlab/api/v4/projects/90242554/releases?per_page=5 TORBOX_APP_DIR=$work/app TORBOX_DOWNLOADS=$work/dl
     TORBOX_ROOTS=$work TORBOX_PORT=$port TORBOX_LOW_SPEED_TIME=2 TORBOX_STALL_MS=4000 TORBOX_RETRY_MAX_MS=500 TORBOX_LEGACY_PORT=0
-    TORBOX_SHSRV_PORT=$sport TORBOX_INSTALL_QUIET_MS=1500 TORBOX_INSTALL_STALL_MS=6000 TORBOX_INSTALL_CANCEL_MS=2000 TORBOX_INSTALL_SAVE_MS=300
+    DEBRID_LOADER_PORT=$lport DEBRID_INSTALL_CONFIRM_MS=2500 TORBOX_INSTALL_QUIET_MS=1500 TORBOX_INSTALL_STALL_MS=6000 TORBOX_INSTALL_CANCEL_MS=2000 TORBOX_INSTALL_SAVE_MS=300
     TORBOX_TEST_NET_DOWN_FILE=$work/net-down DEBRID_TEST_KILL_SOCKET_FILE=$work/kill-socket
     DEBRID_TEST_FREE_FILE=$work/free DEBRID_TEST_FS_FILE=$work/fs DEBRID_SPACE_RESERVE=0 DEBRID_TEST_OTHER_DRIVE=$work/drive2
     DEBRID_HOMEBREW_DIR=$work/homebrew DEBRID_SMP_PORT=$smpport DEBRID_TEST_TITLE_FAIL_VERIFY=$work/fail-verify
@@ -93,14 +114,44 @@ if [[ -n $lan_ip && $lan_ip != 127.* ]]; then
 else echo "skip loopback-only check: no non-loopback address"; fi
 check "no key login any more" bash -c "[[ \$(post login -d provider=torbox --data-urlencode key=test-key-0000 -o /dev/null -w '%{http_code}') == 404 ]]"
 check "unknown provider refused" bash -c "[[ \$(post signin -d provider=nope -o /dev/null -w '%{http_code}') == 400 ]]"
+ctl() { curl -s "http://127.0.0.1:$mport/control?$1" > /dev/null; }
+fetch() { # folder name [more curl args]: queues a file served from $work/served, prints the job id
+    local folder=$1 name=$2; shift 2
+    post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/local/$name" -d "name=$name" \
+        --data-urlencode "folder=$folder" "$@" | jq_ 'd.get("id", d.get("error"))'
+}
+job_field() { get jobs | jq_ "([j for j in d['jobs'] if j['id']==$1] or [{}])[0].get('$2')"; }
+wait_job() { # id, state, seconds
+    for _ in $(seq $(($3 * 10))); do [[ $(job_field "$1" state) == "$2" ]] && return 0; sleep 0.1; done
+    echo "     job $1 is $(job_field "$1" state): $(job_field "$1" err)"; return 1
+}
+wait_jobs() { # until no job is queued/starting/downloading, max $1 s
+    for _ in $(seq $(($1 * 5))); do
+        local j; j=$(get jobs) || j= # no answer (the socket is being reopened) says nothing about the jobs
+        [[ $j == *'"jobs"'* ]] && ! grep -q '"state":"\(queued\|starting\|downloading\|unpacking\|moving\)"' <<<"$j" && return 0
+        sleep 0.2
+    done
+    return 1
+}
+verify() { # file size: byte i must be i % 251
+    python3 -I - "$1" "$2" <<'EOF'
+import sys
+path, size = sys.argv[1], int(sys.argv[2])
+data = open(path, "rb").read()
+pat = bytes(i % 251 for i in range(251 * 4096))
+ok = len(data) == size and all(data[o:o + len(pat)] == pat[:len(data[o:o + len(pat)])] for o in range(0, len(data), len(pat)))
+sys.exit(0 if ok else 1)
+EOF
+}
+page_up() { curl -s -m 2 "$base/api/status" | grep -q providers; }
 
+if [[ $DM_PART == accounts ]]; then
 # ---------- signing in with a device code ----------
 sign_state() { curl -s "$base/api/signin?provider=$1"; }
 wait_signin() { # provider, wanted phase (as of the start of the answer), seconds
     for _ in $(seq $(($3 * 10))); do [[ $(sign_state "$1" | jq_ 'd["phase"]') == "$2"* ]] && return 0; sleep 0.1; done
     return 1
 }
-ctl() { curl -s "http://127.0.0.1:$mport/control?$1" > /dev/null; }
 signin_phase() { sign_state "$1" | jq_ 'd["phase"]'; }
 signin_logged() { sign_state "$1" | jq_ 'd["logged_in"]'; }
 export -f sign_state signin_phase signin_logged
@@ -167,28 +218,10 @@ check "non-http link refused" bash -c "grep -q 'must start' <<<'$r'"
 r=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/10" --data-urlencode "folder=/etc")
 check "download folder outside roots refused" bash -c "grep -q 'not allowed' <<<'$r'"
 
-wait_jobs() { # until no job is queued/starting/downloading, max $1 s
-    for _ in $(seq $(($1 * 5))); do
-        local j; j=$(get jobs) || j= # no answer (the socket is being reopened) says nothing about the jobs
-        [[ $j == *'"jobs"'* ]] && ! grep -q '"state":"\(queued\|starting\|downloading\|unpacking\|moving\)"' <<<"$j" && return 0
-        sleep 0.2
-    done
-    return 1
-}
 # Server that allows only 2 parallel connections (answers 429 beyond): the other segments wait their turn.
 post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((64 * 1048576))?maxconn=2&rate=20000000" \
     --data-urlencode "folder=$work/dl/f" -d name=limited.bin > /dev/null
 check "downloads finish" wait_jobs 120
-verify() { # file size: byte i must be i % 251
-    python3 -I - "$1" "$2" <<'EOF'
-import sys
-path, size = sys.argv[1], int(sys.argv[2])
-data = open(path, "rb").read()
-pat = bytes(i % 251 for i in range(251 * 4096))
-ok = len(data) == size and all(data[o:o + len(pat)] == pat[:len(data[o:o + len(pat)])] for o in range(0, len(data), len(pat)))
-sys.exit(0 if ok else 1)
-EOF
-}
 check "movie.mkv content (6 connections)" verify "$work/dl/a/Big Buck Bunny (test)/movie.mkv" $((60 * 1048576))
 check "poster.jpg in subfolder" verify "$work/dl/a/Big Buck Bunny (test)/extras/poster.jpg" $((3 * 1048576))
 check "flaky.bin survived broken connections" verify "$work/dl/b/flaky.bin" $((40 * 1048576))
@@ -330,12 +363,6 @@ check "RD: logout removes the token and its renewal, keeps TorBox" bash -c "test
 check "RD: lists refused after logout" bash -c "curl -s '$base/api/rd/torrents' | grep -q 'not logged in'"
 check "RD: tokens and direct links not in logs" bash -c "! grep -rqE 'rd-access|rd-refresh|rd-secret|rdfile' $work/app/log.txt $work/app.log"
 
-# ---------- Stream Install (shsrv's pkg_install is played by tests/fake_shsrv.py) ----------
-ins_state() { get streams | jq_ "[x['install']+' '+x['status']+' '+x['content_id']+' '+x['error'] for x in d['streams'] if x['id']=='${1:0:8}'][0]"; }
-wait_install() { # token, wanted state prefix, seconds
-    for _ in $(seq $(($3 * 5))); do [[ $(ins_state "$1") == $2* ]] && return 0; sleep 0.2; done
-    return 1
-}
 # ---------- Premiumize ----------
 pmq() { curl -s "$base/api/pm/$1"; }
 check "PM: lists refused before the sign-in" bash -c "curl -s '$base/api/pm/folder' | grep -q 'not logged in'"
@@ -378,12 +405,6 @@ check "PM: unsupported host fails readably" bash -c "curl -s $base/api/jobs | gr
 n=$(curl -s "http://127.0.0.1:$mport/control/stats" | jq_ 'd["pm_directdl"].get("https://unsupported.example/file/3", 0)')
 check "PM: unsupported host not retried ($n calls)" test "$n" -eq 1
 check "PM: queue file has no direct links" bash -c "! grep -q /pmfile/ $work/app/queue.tsv"
-# Stream Install of a file in the cloud.
-r=$(post install -d kind=pmfile --data-urlencode url=f2 -d name=pmgame.pkg)
-mtok=$(jq_ 'd.get("token", "")' <<<"$r")
-check "install: a Premiumize cloud file installs too" wait_install "$mtok" installed 60
-check "install: its bytes are exact" bash -c "grep -q '^pmgame.pkg ok $((16 * 1048576))$' $work/installs.txt"
-post stream/remove -d id="${mtok:0:8}" > /dev/null
 post logout -d provider=premiumize > /dev/null
 check "PM: logout keeps TorBox" bash -c "test ! -e $work/app/premiumize-token.txt && test -e $work/app/torbox-key.txt"
 check "PM: lists refused after logout" bash -c "curl -s '$base/api/pm/folder' | grep -q 'not logged in'"
@@ -427,83 +448,15 @@ start_app
 check "stream: same URL works after a restart" bash -c "curl -s -r 1048576-2097151 '$surl' | python3 -I -c 'import sys; d=sys.stdin.buffer.read(); sys.exit(0 if len(d)==1048576 and all(d[i]==(1048576+i)%251 for i in range(len(d))) else 1)'"
 check "stream: listed" bash -c "curl -s $base/api/streams | grep -q '\"requests\"'"
 
-for _ in $(seq 50); do (echo > /dev/tcp/127.0.0.1/$sport) 2>/dev/null && break; sleep 0.1; done
-r=$(post install -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((60 * 1048576))?drop=3000000" -d name=game.pkg)
-itok=$(jq_ 'd.get("token", "")' <<<"$r")
-check "install: started through shsrv" bash -c "test -n '$itok'"
-check "install: content id from shsrv" bash -c "[[ \$(get() { curl -s $base/api/\$1; }; get streams | grep -c TORBOXTESTPKG) -ge 1 ]]"
-check "install: delivered and marked installed" wait_install "$itok" installed 60
-check "install: the PS5's reads were exact" bash -c "grep -q '^game.pkg ok $((60 * 1048576))$' $work/installs.txt"
-r=$(post stream/remove -d id="${itok:0:8}")
-check "install: removed from the list" bash -c "! curl -s $base/api/streams | grep -q '${itok:0:8}'"
-r=$(post install -d kind=torrents -d id=101 -d file_id=0 -d name=movie.pkg)
-ttok=$(jq_ 'd.get("token", "")' <<<"$r")
-check "install: a TorBox file installs too" wait_install "$ttok" installed 60
-check "install: TorBox bytes exact" bash -c "grep -q '^movie.pkg ok $((60 * 1048576))$' $work/installs.txt"
-r=$(post install -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((80 * 1048576))" -d name=partial.pkg)
-ptok=$(jq_ 'd.get("token", "")' <<<"$r")
-check "install: a PS5 that stops pulling shows as failed" wait_install "$ptok" failed 60
-check "install: the failure says why" bash -c "curl -s $base/api/streams | grep -q 'stopped downloading the package'"
-# Progress and speed move while it installs (not only when each 18 MiB request ends).
-r=$(post install -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((48 * 1048576))?rate=1000000" -d name=slow.pkg)
-stok=$(jq_ 'd.get("token", "")' <<<"$r")
-samples=""
-for _ in $(seq 10); do
-    sleep 0.5
-    samples+="$(get streams | jq_ "[str(x['served'])+':'+str(int(x['speed'])) for x in d['streams'] if x['id']=='${stok:0:8}'][0]") "
-done
-smooth() {
-    python3 -I - "$1" <<'EOF'
-import sys
-pts = [tuple(map(int, p.split(":"))) for p in sys.argv[1].split()]
-served = [p[0] for p in pts]
-steps = [b - a for a, b in zip(served, served[1:]) if b > a]
-# counted while a request runs: steps smaller than one whole 18 MiB installer request, and a speed shown
-sys.exit(0 if len(steps) >= 2 and any(x < 18 * 1048576 for x in steps) and any(p[1] > 0 for p in pts) else 1)
-EOF
-}
-check "install: progress grows smoothly and speed is shown ($samples)" smooth "$samples"
-check "install: slow one finishes" wait_install "$stok" installed 90
-# A server restart in the middle: progress carries on from where it was, and the install still finishes.
-r=$(post install -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((120 * 1048576))?rate=1500000" -d name=restart.pkg)
-rtok=$(jq_ 'd.get("token", "")' <<<"$r")
-served_of() { get streams | jq_ "[x['served'] for x in d['streams'] if x['id']=='${1:0:8}'][0]"; }
-for _ in $(seq 100); do (( $(served_of "$rtok") > 30 * 1048576 )) && break; sleep 0.2; done
-sleep 1
-before=$(served_of "$rtok")
-kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
-start_app
-after=$(served_of "$rtok")
-check "install: progress kept across a restart ($before -> $after)" test "$after" -ge $((before - 8 * 1048576))
-check "install: finishes after the restart" wait_install "$rtok" installed 120
-check "install: bytes exact across the restart" bash -c "grep -q '^restart.pkg ok $((120 * 1048576))$' $work/installs.txt"
-# Cancelled on the PS5: the installer hangs up mid-transfer and never comes back.
-r=$(post install -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((80 * 1048576))" -d name=cancel.pkg)
-ctok=$(jq_ 'd.get("token", "")' <<<"$r")
-check "install: a cancel on the PS5 shows as stopped" wait_install "$ctok" stopped 30
-check "install: says it stopped on the PS5" bash -c "curl -s $base/api/streams | grep -q 'stopped on the PS5'"
-r=$(post stream/remove -d id="${ctok:0:8}")
-check "install: a stopped one can be removed" bash -c "! curl -s $base/api/streams | grep -q '${ctok:0:8}'"
-# Stop from the page: a running install is refused without force, stopped and removed with it.
-r=$(post install -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((200 * 1048576))?rate=500000" -d name=stopme.pkg)
-xtok=$(jq_ 'd.get("token", "")' <<<"$r")
-wait_install "$xtok" installing 20 || true
-sleep 2
-r=$(post stream/remove -d id="${xtok:0:8}")
-check "install: a running one is not removed without Stop" bash -c "grep -q 'use Stop' <<<'$r'"
-r=$(post stream/remove -d id="${xtok:0:8}" -d force=1)
-gone_soon() { for _ in $(seq 75); do curl -s $base/api/streams | grep -q "$1" || return 0; sleep 0.2; done; return 1; }
-check "install: Stop removes it" gone_soon "${xtok:0:8}"
-check "install: after Stop its URL is refused" bash -c "[[ \$(curl -s -o /dev/null -w '%{http_code}' -r 0-99 $base/stream/$xtok/stopme.pkg) == 404 ]]"
-kill $shsrv_pid; wait $shsrv_pid 2>/dev/null || true
-post install -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((8 * 1048576))" -d name=noshell.pkg > "$work/noshell.json"
-check "install: no shsrv gives a readable error" grep -q "shsrv, port $sport) is not running" "$work/noshell.json"
-python3 -I "$here/tests/fake_shsrv.py" $sport "$work/installs.txt" >> "$work/shsrv.log" 2>&1 &
-shsrv_pid=$!
-pids+=($shsrv_pid)
-r=$(post install -d kind=nope --data-urlencode "url=http://x/y.pkg")
-check "install: bad kind refused" bash -c "grep -q 'kind must be' <<<'$r'"
+fi
 
+if [[ $DM_PART == updates || $DM_PART == files ]]; then # signed in to TorBox already
+    kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
+    (umask 077; echo test-key-0000 > "$work/app/torbox-key.txt")
+    start_app
+fi
+
+if [[ $DM_PART == updates ]]; then
 # ---------- update check ----------
 r=$(get update)
 check "update: newer release offered (GitLab's array, its own name and date, not the author's)" bash -c "python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert d[\"newer\"] and d[\"latest\"]==\"v9.9.9\" and d[\"url\"]==\"https://gitlab.com/johninnld/debrid-manager-ps5/-/releases/v9.9.9\" and d[\"name\"]==\"Debrid Manager 9.9.9\" and d[\"published\"]==\"2026-12-01T00:00:00.000Z\" and d[\"error\"]==\"\"' '$r'"
@@ -879,12 +832,19 @@ curl -s "http://127.0.0.1:$mport/control?title_zip=&release=v9.9.9" > /dev/null
 rm -rf "$brew"
 get "update?fresh=1" > /dev/null
 
+fi
+
+if [[ $DM_PART == files ]]; then
+post settings -d connections=6 -d parallel=2 > /dev/null
+post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/5000000?norange=1" \
+    --data-urlencode "folder=$work/dl/c" -d name=norange.bin > /dev/null
+wait_jobs 20 || true
+
 # ---------- rest mode ----------
 # On the console the process keeps running through rest mode, but the system closes its listening socket and
 # takes the network away until it wakes. Here: SIGCONT (what the console sends on waking) and "no network
 # address" (a file the host build reads instead of the console's address).
 netfile=$work/net-down
-page_up() { curl -s -m 2 "$base/api/status" | grep -q providers; }
 listens() { grep -c "listening on port $port" "$work/app/log.txt"; }
 wake_app() { # the console resumes; returns when the page is served on its new socket
     local n; n=$(listens)
@@ -947,16 +907,6 @@ with zipfile.ZipFile(d + "/release.zip", "w") as z:
     z.writestr("cd1/inner.zip", inner.getvalue())
     z.writestr("info.txt", "hello")
 PY
-job_field() { get jobs | jq_ "([j for j in d['jobs'] if j['id']==$1] or [{}])[0].get('$2')"; }
-wait_job() { # id, state, seconds
-    for _ in $(seq $(($3 * 10))); do [[ $(job_field "$1" state) == "$2" ]] && return 0; sleep 0.1; done
-    echo "     job $1 is $(job_field "$1" state): $(job_field "$1" err)"; return 1
-}
-fetch() { # folder name [more curl args]: queues a file served from $work/served, prints the job id
-    local folder=$1 name=$2; shift 2
-    post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/local/$name" -d "name=$name" \
-        --data-urlencode "folder=$folder" "$@" | jq_ 'd.get("id", d.get("error"))'
-}
 post jobs/clear > /dev/null
 post settings --data-urlencode "folder=$work/dl/default" > /dev/null
 check "settings: the download folder is saved and reported" bash -c \
@@ -1037,219 +987,6 @@ for target in "$work/dl/moved" "$work/drive2/moved"; do
     post jobs/clear > /dev/null
 done
 
-# ---------- smart space: honest numbers before anything starts, the drives that fit ----------
-# smart-space: begin
-sq() { curl -s "$base/api/space?$1" | jq_ "$2"; } # query, expression over d: GET space
-spc=$work/spc
-mkdir -p "$spc/a" "$spc/b" "$spc/fat" "$spc/clus" "$spc/zs" "$spc/zbig" "$spc/zsmall"
-space_free() { # the free file: what each folder pretends to have; clus is the argument
-    printf '%s 100000000\n%s 30000000\n%s 100000000000000\n%s %s\n%s 1000000\n%s 100000000\n%s 2000000\n' \
-        "$spc/a" "$spc/b" "$spc/fat" "$spc/clus" "$1" "$spc/zs" "$spc/zbig" "$spc/zsmall" > "$work/free"
-}
-space_free 1000000
-# (the cluster of the drives that nothing says about is the test machine's own: 1 MiB on a Mac)
-printf '%s msdosfs 32768\n%s exfat 131072\n' "$spc/fat" "$spc/clus" > "$work/fs"
-for f in a b zs zbig zsmall; do printf '%s ufs 4096\n' "$spc/$f" >> "$work/fs"; done
-
-# The free space now and the free space after the queue are two numbers.
-r=$(sq "folder=$spc/a&need=0" '[d["free_now"], d["free"], d["pending"], d["why"], d["fits"]]')
-check "smart space: nothing pending, free now and free after the queue are the same ($r)" test "$r" = "[100000000, 100000000, 0, '', True]"
-slow=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/20000000?rate=2000000" -d name=slow.bin -d size=20000000 \
-    --data-urlencode "folder=$spc/a" | jq_ 'd["id"]')
-sleep 1
-r=$(sq "folder=$spc/a&need=0" '[d["free_now"], 0 < d["pending"] <= 20000000, d["free"] + d["pending"] == d["free_now"], d["root"] == "'"$work"'"]')
-check "smart space: while it arrives free now stays and free after the queue is lower by what is still to come ($r)" test "$r" = "[100000000, True, True, True]"
-post jobs/cancel -d "id=$slow" > /dev/null
-
-# Queued jobs count against their drive; the answer says which limit stopped it.
-first=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/20000000?rate=1000000" -d name=q1.bin -d size=20000000 \
-    --data-urlencode "folder=$spc/b" | jq_ 'd["id"]')
-code=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/20000000?rate=1000000" -d name=q2.bin -d size=20000000 \
-    --data-urlencode "folder=$spc/b" -o "$work/spc-b.json" -w '%{http_code}')
-check "smart space: a second download that no longer fits beside the queued one is refused ($code)" bash -c \
-    "[[ $code == 507 ]] && grep -q 'not enough space' $work/spc-b.json"
-r=$(sq "folder=$spc/b&need=5000000" '[d["fits"], d["why"]]')
-check "smart space: what fits beside it fits ($r)" test "$r" = "[True, '']"
-r=$(sq "folder=$spc/b&need=15000000" '[d["fits"], d["why"]]')
-check "smart space: what does not says it is the space ($r)" test "$r" = "[False, 'space']"
-post jobs/cancel -d "id=$first" > /dev/null
-
-# FAT32 cannot hold a file of 4 GiB: refused before it is queued, whatever the free space; elsewhere the size is fine.
-before=$(get jobs | jq_ 'len(d["jobs"])')
-code=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/4294967296?rate=1000" -d name=huge.bin -d size=4294967296 \
-    --data-urlencode "folder=$spc/fat" -o "$work/spc-fat.json" -w '%{http_code}')
-r=$(jq_ '[d["nospace"], "FAT32" in d["error"]]' < "$work/spc-fat.json")
-check "smart space: a file of 4 GiB on a FAT32 drive is refused before queueing, in words ($code $r)" test "$code $r" = "507 [True, True]"
-check "smart space: ... and nothing was queued" test "$(get jobs | jq_ 'len(d["jobs"])')" = "$before"
-r=$(sq "folder=$spc/fat&need=4294967296&largest=4294967296" '[d["fits"], d["why"], d["fat32"], d["cluster"]]')
-check "smart space: space says fat32 rather than space, with room to spare ($r)" test "$r" = "[False, 'fat32', True, 32768]"
-r=$(sq "folder=$spc/fat&need=4294967295&largest=4294967295" 'd["fits"]')
-check "smart space: one byte under 4 GiB fits FAT32 ($r)" test "$r" = True
-r=$(sq "folder=$spc/clus&need=100&largest=4294967296" 'd["fits"]')
-check "smart space: the same big file fits a drive that is not FAT32 ($r)" test "$r" = True
-# Its size not known beforehand: found out when it starts.
-id=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/4294967296?rate=1000" -d name=late-huge.bin \
-    --data-urlencode "folder=$spc/fat" | jq_ 'd["id"]')
-check "smart space: a file found to be 4 GiB when it starts stops on a FAT32 drive" wait_job "$id" failed 20
-check "smart space: ... flagged as a space problem, with the reason, nothing written" bash -c \
-    "[[ '$(job_field "$id" nospace)' == True && '$(job_field "$id" err)' == *FAT32* && ! -e $spc/fat/late-huge.bin.part ]]"
-post jobs/cancel -d "id=$id" > /dev/null
-
-# Small files take whole clusters: 100 bytes need a 128 KiB cluster, so 100000 bytes free are not enough.
-space_free 100000
-code=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/100" -d name=tiny.bin -d size=100 \
-    --data-urlencode "folder=$spc/clus" -o "$work/spc-clus.json" -w '%{http_code}')
-r=$(jq_ 'd["need"]' < "$work/spc-clus.json")
-check "smart space: 100 bytes need a whole 128 KiB cluster, 100000 free is not enough ($code, needs $r)" test "$code $r" = "507 131072"
-r=$(sq "folder=$spc/clus&need=100000&files=10" 'd["need"]')
-check "smart space: ten files add half a cluster each to the need ($r)" test "$r" = "$((100000 + 10 * 65536))"
-r=$(sq "folder=$spc/a&need=100000&files=10" 'd["need"] < 200000')
-check "smart space: ... and on a drive with small clusters hardly anything ($r)" test "$r" = True
-
-# The allocation unit is what the drive says it is (statvfs f_frsize), not its preferred I/O size (f_bsize: a Mac's 1 MiB on APFS). A
-# folder the hook says nothing about is asked for real:
-mkdir -p "$spc/real"
-want=$(python3 -I -c 'import os, sys; print(os.statvfs(sys.argv[1]).f_frsize)' "$spc/real")
-r=$(sq "folder=$spc/real&need=1" 'd["cluster"]')
-check "smart space: with no hook the cluster is the drive's own allocation unit, f_frsize ($r, wanted $want)" test "$r" = "$want"
-
-# Unpacking: the archive says how much comes out of it. A few KB of zeros that unpack to 5 MB do not fit 1 MB free;
-# the download stays, and moved to a drive with room it unpacks there.
-space_free 1000000
-python3 -I - "$work/served" <<'PY'
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1] + "/bomb.zip", "w", zipfile.ZIP_DEFLATED) as z:
-    z.writestr("bomb.bin", b"\0" * 5000000)
-PY
-id=$(fetch "$spc/zs" bomb.zip)
-check "smart space: an archive that unpacks to more than the room stops before unpacking" wait_job "$id" failed 30
-check "smart space: ... flagged as space, with the real size in words, the archive kept" bash -c \
-    "[[ '$(job_field "$id" nospace)' == True && '$(job_field "$id" err)' == *'needs 5 MB, 1 MB free'* && -f $spc/zs/bomb.zip && ! -e $spc/zs/bomb.bin ]]"
-need=$(job_field "$id" need)
-check "smart space: the job says what moving it takes: its size plus the 5 MB, not twice its size ($need)" test "$need" -ge 5000000 -a "$need" -lt 5100000
-check "smart space: the jobs list names the folder the job is in (the title works the other drives out from it)" test "$(job_field "$id" folder)" = "$spc/zs"
-code=$(post jobs/move -d "id=$id" --data-urlencode "folder=$spc/zsmall" -o "$work/spc-move.json" -w '%{http_code}')
-r=$(jq_ '"needs 5 MB" in d["error"]' < "$work/spc-move.json")
-check "smart space: a drive with 2 MB free is refused for it, in words ($code $r)" test "$code $r" = "507 True"
-check "smart space: ... and the job is still where it was" test "$(job_field "$id" state)" = failed
-post jobs/move -d "id=$id" --data-urlencode "folder=$spc/zbig" > /dev/null
-check "smart space: moved to a drive with room it is unpacked there" wait_job "$id" done 30
-check "smart space: ... the file is whole and nothing is left on the first drive" bash -c \
-    "[[ \$(wc -c < $spc/zbig/bomb.bin) -eq 5000000 && -z \$(ls $spc/zs) ]]"
-post jobs/clear > /dev/null
-rm -f "$work/served/bomb.zip" "$work/free" "$work/fs"
-
-# The other drives. A second copy of the service with three drives: ra, rb (another device as far as the accounting
-# goes) and rc (FAT32).
-mkdir -p "$spc/ra" "$spc/rb" "$spc/rc"
-printf '%s 1000000\n%s 9000000\n%s 3000000\n' "$spc/ra" "$spc/rb" "$spc/rc" > "$work/free2"
-printf '%s exfat 131072\n%s exfat 32768\n%s msdosfs 32768\n' "$spc/ra" "$spc/rb" "$spc/rc" > "$work/fs2"
-dport=18095
-env "${app_env[@]}" TORBOX_APP_DIR="$work/app-drives" TORBOX_ROOTS="$spc/ra:$spc/rb:$spc/rc" TORBOX_PORT=$dport \
-    DEBRID_TEST_FREE_FILE="$work/free2" DEBRID_TEST_FS_FILE="$work/fs2" DEBRID_TEST_OTHER_DRIVE="$spc/rb" \
-    TORBOX_DOWNLOADS="$spc/ra/debrid-downloads" "$bin" >> "$work/app-drives.log" 2>&1 &
-drives_pid=$!
-pids+=($drives_pid)
-for _ in $(seq 50); do curl -s "http://127.0.0.1:$dport/api/status" > /dev/null && break; sleep 0.1; done
-dq() { curl -s "http://127.0.0.1:$dport/api/space?$1" | jq_ "$2"; }
-r=$(dq "folder=$spc/ra/debrid-downloads&need=5000000&drives=1" \
-    '[d["root"].split("/")[-1], d["fits"], [(x["root"].split("/")[-1], "/".join(x["folder"].split("/")[-2:]), x["free"], x["fits"]) for x in d["drives"]]]')
-check "smart space: drives: the folder's own drive named, the others listed with folder, free space and verdict ($r)" \
-    test "$r" = "['ra', False, [('rb', 'rb/debrid-downloads', 9000000, True), ('rc', 'rc/debrid-downloads', 3000000, False)]]"
-r=$(dq "folder=$spc/ra/x&need=100&largest=4294967296&drives=1" '[(x["root"].split("/")[-1], x["fits"]) for x in d["drives"]]')
-check "smart space: drives: a FAT32 drive does not take a file of 4 GiB whatever its room ($r)" test "$r" = "[('rb', True), ('rc', False)]"
-r=$(dq "folder=$spc/ra/Games/PS5&need=1&drives=1" '[x["folder"].replace("'"$spc"'", "") for x in d["drives"]]')
-check "smart space: drives: the same relative folder on each ($r)" test "$r" = "['/rb/Games/PS5', '/rc/Games/PS5']"
-r=$(dq "folder=$spc/ra&need=1&drives=1" '[x["folder"].replace("'"$spc"'", "") for x in d["drives"]]')
-check "smart space: drives: a folder that is the drive itself gets the download folder's name ($r)" test "$r" = "['/rb/debrid-downloads', '/rc/debrid-downloads']"
-r=$(dq "folder=$spc/ra/debrid-downloads&need=1" '"drives" in d')
-check "smart space: drives are only listed when asked for ($r)" test "$r" = False
-# A download queued on ra counts against ra (and rc, which shares its device here), not against rb.
-code=$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Debrid-Manager: 1' -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/900000?rate=100000" \
-    -d name=on-ra.bin -d size=900000 --data-urlencode "folder=$spc/ra/debrid-downloads" "http://127.0.0.1:$dport/api/download")
-sleep 0.5
-r=$(dq "folder=$spc/ra/debrid-downloads&need=0&drives=1" '[d["pending"] > 0, d["free"] < 1000000, [x["free"] for x in d["drives"]][0], [x["free"] for x in d["drives"]][1] < 3000000]')
-check "smart space: drives: a queued download counts against its own drive ($code $r)" test "$code $r" = "200 [True, True, 9000000, True]"
-kill "$drives_pid" 2>/dev/null || true
-rm -f "$work/free2" "$work/fs2"
-
-# What an archive will unpack to is room spoken for, and room that the other downloads of the drive were promised is not its to
-# take. A third copy of the service holds an unpack for a few seconds (nothing is written in that time) so that it can be looked at:
-# the drive has 20 MB, a 12 MB zip of zeros is in it, packed it weighs nothing. FAT32 files of 8 MB or more do not fit (the 4 GiB
-# of the real thing, lowered so that small files can show it).
-mkdir -p "$spc/h" "$spc/hf" "$spc/hf2"
-printf '%s 20000000\n%s 100000000000\n%s 100000000000\n' "$spc/h" "$spc/hf" "$spc/hf2" > "$work/free3"
-printf '%s ufs 4096\n%s msdosfs 4096\n%s msdosfs 4096\n' "$spc/h" "$spc/hf" "$spc/hf2" > "$work/fs3"
-python3 -I - "$work/served" <<'PY'
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1] + "/z12.zip", "w", zipfile.ZIP_DEFLATED) as z:
-    z.writestr("z12.bin", b"\0" * 12000000)
-PY
-hport=18096
-env "${app_env[@]}" TORBOX_APP_DIR="$work/app-hold" TORBOX_PORT=$hport TORBOX_DOWNLOADS="$spc/h" TORBOX_ROOTS="$spc/h:$spc/hf:$spc/hf2" \
-    DEBRID_TEST_FREE_FILE="$work/free3" \
-    DEBRID_TEST_FS_FILE="$work/fs3" DEBRID_TEST_UNPACK_HOLD_MS=3000 DEBRID_TEST_FAT32_LIMIT=8000000 "$bin" >> "$work/app-hold.log" 2>&1 &
-hold_pid=$!
-pids+=($hold_pid)
-for _ in $(seq 50); do curl -s "http://127.0.0.1:$hport/api/status" > /dev/null && break; sleep 0.1; done
-hp() { local p=$1; shift; curl -s -H 'X-Debrid-Manager: 1' "$@" "http://127.0.0.1:$hport/api/$p"; }
-hg() { curl -s "http://127.0.0.1:$hport/api/$1"; }
-hjob() { hg jobs | jq_ "([j for j in d['jobs'] if j['id']==$1] or [{}])[0].get('$2')"; }
-hwait() { for _ in $(seq $(($3 * 10))); do [[ $(hjob "$1" state) == "$2" ]] && return 0; sleep 0.1; done; echo "     job $1 is $(hjob "$1" state): $(hjob "$1" err)"; return 1; }
-hfetch() { local folder=$1 name=$2; shift 2
-    hp download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/local/$name" -d "name=$name" --data-urlencode "folder=$folder" "$@" | jq_ 'd.get("id", d.get("error"))'; }
-hp settings -d parallel=2 > /dev/null
-
-# A download still to come on the drive takes room from the unpack: of 16 MB the first 4 are in (the mock sends a burst, then goes
-# slow), 12 are to come, and the zip needs 12 of the 20.
-slow=$(hp download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/16000000?rate=10000" -d name=slow16.bin -d size=16000000 \
-    --data-urlencode "folder=$spc/h" | jq_ 'd["id"]')
-sleep 1
-z=$(hfetch "$spc/h" z12.zip)
-check "smart space: an unpack leaves the room a download of the drive still has to fill: refused beside it" hwait "$z" failed 20
-r=$(hjob "$z" err)
-check "smart space: ... in words, with the room that is left for it ($r)" bash -c "[[ '$r' == *'needs 12 MB, '[0-9]*' MB free'* && '$(hjob "$z" nospace)' == True ]] && [[ -f $spc/h/z12.zip && ! -e $spc/h/z12.bin ]]"
-hp jobs/cancel -d "id=$slow" > /dev/null
-sleep 0.5
-# Retried with the room clear it unpacks, and while it does (held) its 12 MB are not free any more: what would fit alone is refused.
-hp jobs/resume -d "id=$z" > /dev/null
-check "smart space: retried with nothing else on the drive it unpacks" hwait "$z" unpacking 20
-r=$(hg "space?folder=$spc/h&need=0" | jq_ '[d["pending"], d["free"], d["free_now"]]')
-check "smart space: while it unpacks the drive counts what comes out of it, not the 20 KB of the zip: pending, free after, free now ($r)" \
-    test "$r" = "[12000000, 8000000, 20000000]"
-code=$(hp download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/10000000?rate=100000" -d name=beside.bin -d size=10000000 \
-    --data-urlencode "folder=$spc/h" -o "$work/spc-beside.json" -w '%{http_code}')
-check "smart space: a 10 MB download that fits the 20 MB alone is refused beside the unpack ($code)" bash -c \
-    "[[ $code == 507 ]] && grep -q 'not enough space' $work/spc-beside.json"
-check "smart space: the unpack finishes" hwait "$z" done 30
-check "smart space: ... whole" test "$(wc -c < "$spc/h/z12.bin" | tr -d ' ')" = 12000000
-r=$(hg "space?folder=$spc/h&need=0" | jq_ '[d["pending"]]')
-check "smart space: ... and its room is let go ($r)" test "$r" = "[0]"
-rm -f "$spc/h/z12.bin"
-hp jobs/clear > /dev/null
-
-# FAT32: a file of the limit or more inside an archive, found in its headers: refused before anything is written, the archive kept, and
-# no other FAT32 drive will do either; the drive that is not FAT32 takes it.
-z=$(hfetch "$spc/hf" z12.zip)
-check "smart space: a zip with a file over the FAT32 limit on a FAT32 drive is refused when it comes to unpacking" hwait "$z" failed 20
-r=$(hjob "$z" err)
-check "smart space: ... in the FAT32 words, flagged as space, nothing written ($r)" bash -c \
-    "[[ '$r' == *'FAT32 and cannot hold a file of 4 GB or more'* && '$(hjob "$z" nospace)' == True ]] && [[ -f $spc/hf/z12.zip && ! -e $spc/hf/z12.bin ]]"
-r=$(hjob "$z" largest)
-check "smart space: the jobs list gives the biggest file, for asking the other drives ($r)" test "$r" = 12000000
-r=$(hg "space?folder=$spc/hf&need=12000000&largest=$r&drives=1" | jq_ '[d["fits"], d["why"], [(x["root"].split("/")[-1], x["fits"]) for x in d["drives"]]]')
-check "smart space: ... which says the FAT32 drive is out and the other is in ($r)" test "$r" = "[False, 'fat32', [('h', True), ('hf2', False)]]"
-code=$(hp jobs/move -d "id=$z" --data-urlencode "folder=$spc/hf2" -o "$work/spc-hf2.json" -w '%{http_code}')
-check "smart space: moved to another FAT32 drive it is refused for the file inside ($code)" bash -c \
-    "[[ $code == 507 ]] && grep -q FAT32 $work/spc-hf2.json"
-hp jobs/move -d "id=$z" --data-urlencode "folder=$spc/h" > /dev/null
-check "smart space: moved to a drive that is not FAT32 it unpacks there" hwait "$z" done 30
-check "smart space: ... whole" test "$(wc -c < "$spc/h/z12.bin" | tr -d ' ')" = 12000000
-rm -f "$spc/h/z12.bin" "$work/served/z12.zip"
-kill "$hold_pid" 2>/dev/null || true
-rm -f "$work/free3" "$work/fs3"
-# smart-space: end
-
 check "unpacking on real zip and rar files (tests/test_unpack.sh)" bash -c "'$BASH' '$here/tests/test_unpack.sh' > $work/unpack.log 2>&1"
 
 # ---------- one copy at a time: sending the payload again replaces the running server ----------
@@ -1282,7 +1019,7 @@ kill $move_pid; wait $move_pid 2>/dev/null || true
 post jobs/cancel -d id="$(get jobs | jq_ "[j['id'] for j in d['jobs'] if 'keep.bin' in json.dumps(j)][0]")" > /dev/null
 
 # Another program holds the port: the server takes the next one and says which.
-busy=18950
+busy=$((18950 + off))
 python3 -I -c 'import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1",'$busy')); s.listen(); time.sleep(60)' &
 holder=$!
 pids+=($holder)
@@ -1433,10 +1170,255 @@ post quit -X POST > /dev/null
 sleep 1
 check "quit stops server" bash -c "! curl -s -m 2 $base/api/status > /dev/null"
 
+# An older version still listening on its old port is stopped through its page before the new server loads the
+# queue. It is from before the lock file, so it gets a data folder of its own (and with it, no shared lock).
+oldport=$((18090 + off))
+TORBOX_APP_DIR=$work/app-old TORBOX_DOWNLOADS=$work/dl TORBOX_ROOTS=$work TORBOX_PORT=$oldport TORBOX_LEGACY_PORT=0 \
+    "$bin" >> "$work/app-old.log" 2>&1 &
+pids+=($!)
+for _ in $(seq 50); do curl -s "http://127.0.0.1:$oldport/api/status" > /dev/null && break; sleep 0.1; done
+check "old server up on its port" bash -c "curl -s -m 2 http://127.0.0.1:$oldport/api/status | grep -q providers"
+# The new server waits 2.5 s after the old one is gone. A second copy started meanwhile takes over from the
+# first: the first stops at once, without loading the queue.
+newenv=("${app_env[@]}" TORBOX_LEGACY_PORT=$oldport TORBOX_LEGACY_SETTLE_MS=2500)
+env "${newenv[@]}" "$bin" >> "$work/app-legacy-a.log" 2>&1 &
+apid=$!
+pids+=($apid)
+sleep 0.7
+t0=$SECONDS
+env "${newenv[@]}" "$bin" >> "$work/app.log" 2>&1 &
+app_pid=$!
+pids+=($app_pid)
+for _ in $(seq 100); do kill -0 "$apid" 2>/dev/null || break; sleep 0.1; done
+check "second copy during the wait takes over at once ($((SECONDS - t0)) s)" bash -c "! kill -0 $apid 2>/dev/null && test $((SECONDS - t0)) -le 5"
+check "the first copy stopped without loading the queue" bash -c "! grep -q 'restored\|job ' $work/app-legacy-a.log && grep -q 'newer copy takes over' $work/app-legacy-a.log"
+check "the second copy replaced it" grep -q "replacing the running copy (pid $apid)" "$work/app.log"
+for _ in $(seq 100); do page_up && break; sleep 0.2; done
+check "new server stopped the old one" bash -c "! curl -s -m 2 http://127.0.0.1:$oldport/api/status > /dev/null"
+check "new server answers" page_up
+check "stopping the old server was asked" bash -c "grep -q 'older TorBox server answers on port $oldport' $work/app/log.txt"
+fi
+
+if [[ $DM_PART == space ]]; then
+# ---------- smart space: honest numbers before anything starts, the drives that fit ----------
+# smart-space: begin
+sq() { curl -s "$base/api/space?$1" | jq_ "$2"; } # query, expression over d: GET space
+spc=$work/spc
+mkdir -p "$spc/a" "$spc/b" "$spc/fat" "$spc/clus" "$spc/zs" "$spc/zbig" "$spc/zsmall"
+space_free() { # the free file: what each folder pretends to have; clus is the argument
+    printf '%s 100000000\n%s 30000000\n%s 100000000000000\n%s %s\n%s 1000000\n%s 100000000\n%s 2000000\n' \
+        "$spc/a" "$spc/b" "$spc/fat" "$spc/clus" "$1" "$spc/zs" "$spc/zbig" "$spc/zsmall" > "$work/free"
+}
+space_free 1000000
+# (the cluster of the drives that nothing says about is the test machine's own: 1 MiB on a Mac)
+printf '%s msdosfs 32768\n%s exfat 131072\n' "$spc/fat" "$spc/clus" > "$work/fs"
+for f in a b zs zbig zsmall; do printf '%s ufs 4096\n' "$spc/$f" >> "$work/fs"; done
+
+# The free space now and the free space after the queue are two numbers.
+r=$(sq "folder=$spc/a&need=0" '[d["free_now"], d["free"], d["pending"], d["why"], d["fits"]]')
+check "smart space: nothing pending, free now and free after the queue are the same ($r)" test "$r" = "[100000000, 100000000, 0, '', True]"
+slow=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/20000000?rate=2000000" -d name=slow.bin -d size=20000000 \
+    --data-urlencode "folder=$spc/a" | jq_ 'd["id"]')
+sleep 1
+r=$(sq "folder=$spc/a&need=0" '[d["free_now"], 0 < d["pending"] <= 20000000, d["free"] + d["pending"] == d["free_now"], d["root"] == "'"$work"'"]')
+check "smart space: while it arrives free now stays and free after the queue is lower by what is still to come ($r)" test "$r" = "[100000000, True, True, True]"
+post jobs/cancel -d "id=$slow" > /dev/null
+
+# Queued jobs count against their drive; the answer says which limit stopped it.
+first=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/20000000?rate=1000000" -d name=q1.bin -d size=20000000 \
+    --data-urlencode "folder=$spc/b" | jq_ 'd["id"]')
+code=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/20000000?rate=1000000" -d name=q2.bin -d size=20000000 \
+    --data-urlencode "folder=$spc/b" -o "$work/spc-b.json" -w '%{http_code}')
+check "smart space: a second download that no longer fits beside the queued one is refused ($code)" bash -c \
+    "[[ $code == 507 ]] && grep -q 'not enough space' $work/spc-b.json"
+r=$(sq "folder=$spc/b&need=5000000" '[d["fits"], d["why"]]')
+check "smart space: what fits beside it fits ($r)" test "$r" = "[True, '']"
+r=$(sq "folder=$spc/b&need=15000000" '[d["fits"], d["why"]]')
+check "smart space: what does not says it is the space ($r)" test "$r" = "[False, 'space']"
+post jobs/cancel -d "id=$first" > /dev/null
+
+# FAT32 cannot hold a file of 4 GiB: refused before it is queued, whatever the free space; elsewhere the size is fine.
+before=$(get jobs | jq_ 'len(d["jobs"])')
+code=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/4294967296?rate=1000" -d name=huge.bin -d size=4294967296 \
+    --data-urlencode "folder=$spc/fat" -o "$work/spc-fat.json" -w '%{http_code}')
+r=$(jq_ '[d["nospace"], "FAT32" in d["error"]]' < "$work/spc-fat.json")
+check "smart space: a file of 4 GiB on a FAT32 drive is refused before queueing, in words ($code $r)" test "$code $r" = "507 [True, True]"
+check "smart space: ... and nothing was queued" test "$(get jobs | jq_ 'len(d["jobs"])')" = "$before"
+r=$(sq "folder=$spc/fat&need=4294967296&largest=4294967296" '[d["fits"], d["why"], d["fat32"], d["cluster"]]')
+check "smart space: space says fat32 rather than space, with room to spare ($r)" test "$r" = "[False, 'fat32', True, 32768]"
+r=$(sq "folder=$spc/fat&need=4294967295&largest=4294967295" 'd["fits"]')
+check "smart space: one byte under 4 GiB fits FAT32 ($r)" test "$r" = True
+r=$(sq "folder=$spc/clus&need=100&largest=4294967296" 'd["fits"]')
+check "smart space: the same big file fits a drive that is not FAT32 ($r)" test "$r" = True
+# Its size not known beforehand: found out when it starts.
+id=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/4294967296?rate=1000" -d name=late-huge.bin \
+    --data-urlencode "folder=$spc/fat" | jq_ 'd["id"]')
+check "smart space: a file found to be 4 GiB when it starts stops on a FAT32 drive" wait_job "$id" failed 20
+check "smart space: ... flagged as a space problem, with the reason, nothing written" bash -c \
+    "[[ '$(job_field "$id" nospace)' == True && '$(job_field "$id" err)' == *FAT32* && ! -e $spc/fat/late-huge.bin.part ]]"
+post jobs/cancel -d "id=$id" > /dev/null
+
+# Small files take whole clusters: 100 bytes need a 128 KiB cluster, so 100000 bytes free are not enough.
+space_free 100000
+code=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/100" -d name=tiny.bin -d size=100 \
+    --data-urlencode "folder=$spc/clus" -o "$work/spc-clus.json" -w '%{http_code}')
+r=$(jq_ 'd["need"]' < "$work/spc-clus.json")
+check "smart space: 100 bytes need a whole 128 KiB cluster, 100000 free is not enough ($code, needs $r)" test "$code $r" = "507 131072"
+r=$(sq "folder=$spc/clus&need=100000&files=10" 'd["need"]')
+check "smart space: ten files add half a cluster each to the need ($r)" test "$r" = "$((100000 + 10 * 65536))"
+r=$(sq "folder=$spc/a&need=100000&files=10" 'd["need"] < 200000')
+check "smart space: ... and on a drive with small clusters hardly anything ($r)" test "$r" = True
+
+# The allocation unit is what the drive says it is (statvfs f_frsize), not its preferred I/O size (f_bsize: a Mac's 1 MiB on APFS). A
+# folder the hook says nothing about is asked for real:
+mkdir -p "$spc/real"
+want=$(python3 -I -c 'import os, sys; print(os.statvfs(sys.argv[1]).f_frsize)' "$spc/real")
+r=$(sq "folder=$spc/real&need=1" 'd["cluster"]')
+check "smart space: with no hook the cluster is the drive's own allocation unit, f_frsize ($r, wanted $want)" test "$r" = "$want"
+
+# Unpacking: the archive says how much comes out of it. A few KB of zeros that unpack to 5 MB do not fit 1 MB free;
+# the download stays, and moved to a drive with room it unpacks there.
+space_free 1000000
+python3 -I - "$work/served" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1] + "/bomb.zip", "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("bomb.bin", b"\0" * 5000000)
+PY
+id=$(fetch "$spc/zs" bomb.zip)
+check "smart space: an archive that unpacks to more than the room stops before unpacking" wait_job "$id" failed 30
+check "smart space: ... flagged as space, with the real size in words, the archive kept" bash -c \
+    "[[ '$(job_field "$id" nospace)' == True && '$(job_field "$id" err)' == *'needs 5 MB, 1 MB free'* && -f $spc/zs/bomb.zip && ! -e $spc/zs/bomb.bin ]]"
+need=$(job_field "$id" need)
+check "smart space: the job says what moving it takes: its size plus the 5 MB, not twice its size ($need)" test "$need" -ge 5000000 -a "$need" -lt 5100000
+check "smart space: the jobs list names the folder the job is in (the title works the other drives out from it)" test "$(job_field "$id" folder)" = "$spc/zs"
+code=$(post jobs/move -d "id=$id" --data-urlencode "folder=$spc/zsmall" -o "$work/spc-move.json" -w '%{http_code}')
+r=$(jq_ '"needs 5 MB" in d["error"]' < "$work/spc-move.json")
+check "smart space: a drive with 2 MB free is refused for it, in words ($code $r)" test "$code $r" = "507 True"
+check "smart space: ... and the job is still where it was" test "$(job_field "$id" state)" = failed
+post jobs/move -d "id=$id" --data-urlencode "folder=$spc/zbig" > /dev/null
+check "smart space: moved to a drive with room it is unpacked there" wait_job "$id" done 30
+check "smart space: ... the file is whole and nothing is left on the first drive" bash -c \
+    "[[ \$(wc -c < $spc/zbig/bomb.bin) -eq 5000000 && -z \$(ls $spc/zs) ]]"
+post jobs/clear > /dev/null
+rm -f "$work/served/bomb.zip" "$work/free" "$work/fs"
+
+# The other drives. A second copy of the service with three drives: ra, rb (another device as far as the accounting
+# goes) and rc (FAT32).
+mkdir -p "$spc/ra" "$spc/rb" "$spc/rc"
+printf '%s 1000000\n%s 9000000\n%s 3000000\n' "$spc/ra" "$spc/rb" "$spc/rc" > "$work/free2"
+printf '%s exfat 131072\n%s exfat 32768\n%s msdosfs 32768\n' "$spc/ra" "$spc/rb" "$spc/rc" > "$work/fs2"
+dport=$((18095 + off))
+env "${app_env[@]}" TORBOX_APP_DIR="$work/app-drives" TORBOX_ROOTS="$spc/ra:$spc/rb:$spc/rc" TORBOX_PORT=$dport \
+    DEBRID_TEST_FREE_FILE="$work/free2" DEBRID_TEST_FS_FILE="$work/fs2" DEBRID_TEST_OTHER_DRIVE="$spc/rb" \
+    TORBOX_DOWNLOADS="$spc/ra/debrid-downloads" "$bin" >> "$work/app-drives.log" 2>&1 &
+drives_pid=$!
+pids+=($drives_pid)
+for _ in $(seq 50); do curl -s "http://127.0.0.1:$dport/api/status" > /dev/null && break; sleep 0.1; done
+dq() { curl -s "http://127.0.0.1:$dport/api/space?$1" | jq_ "$2"; }
+r=$(dq "folder=$spc/ra/debrid-downloads&need=5000000&drives=1" \
+    '[d["root"].split("/")[-1], d["fits"], [(x["root"].split("/")[-1], "/".join(x["folder"].split("/")[-2:]), x["free"], x["fits"]) for x in d["drives"]]]')
+check "smart space: drives: the folder's own drive named, the others listed with folder, free space and verdict ($r)" \
+    test "$r" = "['ra', False, [('rb', 'rb/debrid-downloads', 9000000, True), ('rc', 'rc/debrid-downloads', 3000000, False)]]"
+r=$(dq "folder=$spc/ra/x&need=100&largest=4294967296&drives=1" '[(x["root"].split("/")[-1], x["fits"]) for x in d["drives"]]')
+check "smart space: drives: a FAT32 drive does not take a file of 4 GiB whatever its room ($r)" test "$r" = "[('rb', True), ('rc', False)]"
+r=$(dq "folder=$spc/ra/Games/PS5&need=1&drives=1" '[x["folder"].replace("'"$spc"'", "") for x in d["drives"]]')
+check "smart space: drives: the same relative folder on each ($r)" test "$r" = "['/rb/Games/PS5', '/rc/Games/PS5']"
+r=$(dq "folder=$spc/ra&need=1&drives=1" '[x["folder"].replace("'"$spc"'", "") for x in d["drives"]]')
+check "smart space: drives: a folder that is the drive itself gets the download folder's name ($r)" test "$r" = "['/rb/debrid-downloads', '/rc/debrid-downloads']"
+r=$(dq "folder=$spc/ra/debrid-downloads&need=1" '"drives" in d')
+check "smart space: drives are only listed when asked for ($r)" test "$r" = False
+# A download queued on ra counts against ra (and rc, which shares its device here), not against rb.
+code=$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Debrid-Manager: 1' -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/900000?rate=100000" \
+    -d name=on-ra.bin -d size=900000 --data-urlencode "folder=$spc/ra/debrid-downloads" "http://127.0.0.1:$dport/api/download")
+sleep 0.5
+r=$(dq "folder=$spc/ra/debrid-downloads&need=0&drives=1" '[d["pending"] > 0, d["free"] < 1000000, [x["free"] for x in d["drives"]][0], [x["free"] for x in d["drives"]][1] < 3000000]')
+check "smart space: drives: a queued download counts against its own drive ($code $r)" test "$code $r" = "200 [True, True, 9000000, True]"
+kill "$drives_pid" 2>/dev/null || true
+rm -f "$work/free2" "$work/fs2"
+
+# What an archive will unpack to is room spoken for, and room that the other downloads of the drive were promised is not its to
+# take. A third copy of the service holds an unpack for a few seconds (nothing is written in that time) so that it can be looked at:
+# the drive has 20 MB, a 12 MB zip of zeros is in it, packed it weighs nothing. FAT32 files of 8 MB or more do not fit (the 4 GiB
+# of the real thing, lowered so that small files can show it).
+mkdir -p "$spc/h" "$spc/hf" "$spc/hf2"
+printf '%s 20000000\n%s 100000000000\n%s 100000000000\n' "$spc/h" "$spc/hf" "$spc/hf2" > "$work/free3"
+printf '%s ufs 4096\n%s msdosfs 4096\n%s msdosfs 4096\n' "$spc/h" "$spc/hf" "$spc/hf2" > "$work/fs3"
+python3 -I - "$work/served" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1] + "/z12.zip", "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("z12.bin", b"\0" * 12000000)
+PY
+hport=$((18096 + off))
+env "${app_env[@]}" TORBOX_APP_DIR="$work/app-hold" TORBOX_PORT=$hport TORBOX_DOWNLOADS="$spc/h" TORBOX_ROOTS="$spc/h:$spc/hf:$spc/hf2" \
+    DEBRID_TEST_FREE_FILE="$work/free3" \
+    DEBRID_TEST_FS_FILE="$work/fs3" DEBRID_TEST_UNPACK_HOLD_MS=3000 DEBRID_TEST_FAT32_LIMIT=8000000 "$bin" >> "$work/app-hold.log" 2>&1 &
+hold_pid=$!
+pids+=($hold_pid)
+for _ in $(seq 50); do curl -s "http://127.0.0.1:$hport/api/status" > /dev/null && break; sleep 0.1; done
+hp() { local p=$1; shift; curl -s -H 'X-Debrid-Manager: 1' "$@" "http://127.0.0.1:$hport/api/$p"; }
+hg() { curl -s "http://127.0.0.1:$hport/api/$1"; }
+hjob() { hg jobs | jq_ "([j for j in d['jobs'] if j['id']==$1] or [{}])[0].get('$2')"; }
+hwait() { for _ in $(seq $(($3 * 10))); do [[ $(hjob "$1" state) == "$2" ]] && return 0; sleep 0.1; done; echo "     job $1 is $(hjob "$1" state): $(hjob "$1" err)"; return 1; }
+hfetch() { local folder=$1 name=$2; shift 2
+    hp download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/local/$name" -d "name=$name" --data-urlencode "folder=$folder" "$@" | jq_ 'd.get("id", d.get("error"))'; }
+hp settings -d parallel=2 > /dev/null
+
+# A download still to come on the drive takes room from the unpack: of 16 MB the first 4 are in (the mock sends a burst, then goes
+# slow), 12 are to come, and the zip needs 12 of the 20.
+slow=$(hp download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/16000000?rate=10000" -d name=slow16.bin -d size=16000000 \
+    --data-urlencode "folder=$spc/h" | jq_ 'd["id"]')
+sleep 1
+z=$(hfetch "$spc/h" z12.zip)
+check "smart space: an unpack leaves the room a download of the drive still has to fill: refused beside it" hwait "$z" failed 20
+r=$(hjob "$z" err)
+check "smart space: ... in words, with the room that is left for it ($r)" bash -c "[[ '$r' == *'needs 12 MB, '[0-9]*' MB free'* && '$(hjob "$z" nospace)' == True ]] && [[ -f $spc/h/z12.zip && ! -e $spc/h/z12.bin ]]"
+hp jobs/cancel -d "id=$slow" > /dev/null
+sleep 0.5
+# Retried with the room clear it unpacks, and while it does (held) its 12 MB are not free any more: what would fit alone is refused.
+hp jobs/resume -d "id=$z" > /dev/null
+check "smart space: retried with nothing else on the drive it unpacks" hwait "$z" unpacking 20
+r=$(hg "space?folder=$spc/h&need=0" | jq_ '[d["pending"], d["free"], d["free_now"]]')
+check "smart space: while it unpacks the drive counts what comes out of it, not the 20 KB of the zip: pending, free after, free now ($r)" \
+    test "$r" = "[12000000, 8000000, 20000000]"
+code=$(hp download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/10000000?rate=100000" -d name=beside.bin -d size=10000000 \
+    --data-urlencode "folder=$spc/h" -o "$work/spc-beside.json" -w '%{http_code}')
+check "smart space: a 10 MB download that fits the 20 MB alone is refused beside the unpack ($code)" bash -c \
+    "[[ $code == 507 ]] && grep -q 'not enough space' $work/spc-beside.json"
+check "smart space: the unpack finishes" hwait "$z" done 30
+check "smart space: ... whole" test "$(wc -c < "$spc/h/z12.bin" | tr -d ' ')" = 12000000
+r=$(hg "space?folder=$spc/h&need=0" | jq_ '[d["pending"]]')
+check "smart space: ... and its room is let go ($r)" test "$r" = "[0]"
+rm -f "$spc/h/z12.bin"
+hp jobs/clear > /dev/null
+
+# FAT32: a file of the limit or more inside an archive, found in its headers: refused before anything is written, the archive kept, and
+# no other FAT32 drive will do either; the drive that is not FAT32 takes it.
+z=$(hfetch "$spc/hf" z12.zip)
+check "smart space: a zip with a file over the FAT32 limit on a FAT32 drive is refused when it comes to unpacking" hwait "$z" failed 20
+r=$(hjob "$z" err)
+check "smart space: ... in the FAT32 words, flagged as space, nothing written ($r)" bash -c \
+    "[[ '$r' == *'FAT32 and cannot hold a file of 4 GB or more'* && '$(hjob "$z" nospace)' == True ]] && [[ -f $spc/hf/z12.zip && ! -e $spc/hf/z12.bin ]]"
+r=$(hjob "$z" largest)
+check "smart space: the jobs list gives the biggest file, for asking the other drives ($r)" test "$r" = 12000000
+r=$(hg "space?folder=$spc/hf&need=12000000&largest=$r&drives=1" | jq_ '[d["fits"], d["why"], [(x["root"].split("/")[-1], x["fits"]) for x in d["drives"]]]')
+check "smart space: ... which says the FAT32 drive is out and the other is in ($r)" test "$r" = "[False, 'fat32', [('h', True), ('hf2', False)]]"
+code=$(hp jobs/move -d "id=$z" --data-urlencode "folder=$spc/hf2" -o "$work/spc-hf2.json" -w '%{http_code}')
+check "smart space: moved to another FAT32 drive it is refused for the file inside ($code)" bash -c \
+    "[[ $code == 507 ]] && grep -q FAT32 $work/spc-hf2.json"
+hp jobs/move -d "id=$z" --data-urlencode "folder=$spc/h" > /dev/null
+check "smart space: moved to a drive that is not FAT32 it unpacks there" hwait "$z" done 30
+check "smart space: ... whole" test "$(wc -c < "$spc/h/z12.bin" | tr -d ' ')" = 12000000
+rm -f "$spc/h/z12.bin" "$work/served/z12.zip"
+kill "$hold_pid" 2>/dev/null || true
+rm -f "$work/free3" "$work/fs3"
+# smart-space: end
+fi
+
+if [[ $DM_PART == installs || $DM_PART == records ]]; then
 # ---------- installing finished downloads (ShadowMountPlus is played by tests/mock_smp.py) ----------
 # A second copy of the app with a data folder of its own; the mock lists the real files below $work, and the drives
 # are folders below $work/inst (DEBRID_TEST_DATA and DEBRID_TEST_MNT stand for /data and /mnt).
-iport=18082 imock=18343
+iport=$((18082 + off)) imock=$((18343 + off))
 ibase=http://127.0.0.1:$iport
 imockurl=http://127.0.0.1:$imock
 idl=$work/inst/dl
@@ -1505,7 +1487,9 @@ drives_refresh() { sleep 0.3; curl -s "$ibase/api/installs/destinations" > /dev/
 reset_free() { echo "/user 1000000000000" > "$work/inst-free"; }
 mkrec() { python3 -I "$here/tests/make_console_records.py" "$@"; }
 iu=$work/inst/user
+fi
 
+if [[ $DM_PART == installs ]]; then
 # --- the allow-list: one function builds every request, from a table of the endpoints that may be used
 for ep in games/delete games/uninstall games/content/uninstall sources/delete storage/eject backports/delete packages/stream packages/install manual/add \
     games/unpack games/move games/copy "games/storage/status/../delete" "version/../games/delete" "../games/delete" "games/info/x" "Version" ""; do
@@ -2001,7 +1985,7 @@ for _ in $(seq 20); do iget installs > /dev/null; done
 v1=$(grep -c 'api/v1/version' "$work/imock.log" || true)
 check "caps: what ShadowMountPlus can do is cached (20 requests, $((v1 - v0)) version calls)" test $((v1 - v0)) -le 2
 
-# --- without ShadowMountPlus's pkg_install: a PKG goes through shsrv, a folder or image can't be installed
+# --- without ShadowMountPlus's pkg_install: a PKG goes to the console's own installer, a folder or image can't be installed
 mkdir -p "$idl/fbdir"
 id=$(ipost download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/5000000" -d name=fb.pkg --data-urlencode "folder=$idl" -d subdir=fbdir | jq_ 'd["id"]')
 for _ in $(seq 100); do [[ $(ijob "$id" state) == done ]] && break; sleep 0.1; done
@@ -2010,11 +1994,11 @@ ipost installs/rescan -X POST > /dev/null
 for _ in $(seq 100); do [[ $(iget installs | jq_ 'd["smp"]["pkg_install"]') == False ]] && break; sleep 0.1; done
 check "fallback: without pkg_install ShadowMountPlus is reported as unavailable for installing" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; s=json.load(sys.stdin)[\"smp\"]; print(s[\"pkg_install\"], s[\"install_game_source\"])') == 'False False' ]]"
 check "fallback: the PKG is still found, by its extension" wait_item fb.pkg 15
-check "fallback: ... and goes through shsrv" bash -c "[[ \$(ifield fb.pkg via) == shsrv && \$(ifield fb.pkg can_install) == True ]]"
+check "fallback: ... and goes to the console's own installer" bash -c "[[ \$(ifield fb.pkg via) == console && \$(ifield fb.pkg can_install) == True ]]"
 ipost settings -d delete_after_install=1 > /dev/null
 : > "$work/imock.log"
 ireq fb.pkg > /dev/null
-check "fallback: the PKG is installed through shsrv" wait_field fb.pkg state installed 40
+check "fallback: the PKG is installed by it" wait_field fb.pkg state installed 40
 check "fallback: the installer read every byte right" bash -c "grep -q '^fb.pkg ok 5000000$' $work/installs.txt"
 check "fallback: nothing went to ShadowMountPlus's queue" bash -c "! grep -q 'packages/queue' $work/imock.log"
 check "fallback: nothing proves it installed, so the file is kept and it says so" bash -c "[[ \$(ifield fb.pkg cleanup) == kept && \$(ifield fb.pkg confirmed) == False && \$(ifield fb.pkg kept_reason) == 'The installation could not be confirmed.' ]] && test -s $(ipath fb.pkg)"
@@ -2023,9 +2007,13 @@ check "fallback: a game folder says it needs ShadowMountPlus" bash -c "[[ '$r' =
 r=$(ipost installs/add -w ' %{http_code}' --data-urlencode "path=$idl/pack2/disk.exfat")
 check "fallback: and so does an image" bash -c "[[ '$r' == *'Installing game folders and images needs ShadowMountPlus'* ]]"
 
+fi
+
+if [[ $DM_PART == records ]]; then
 # --- Without ShadowMountPlus: what is installed is read from the console's own records (app.db and the install folders)
-mkrec() { python3 -I "$here/tests/make_console_records.py" "$@"; }
-iu=$work/inst/user
+ictl caps=web_ui,storage_space
+iget installs > /dev/null
+for _ in $(seq 100); do [[ $(iget installs | jq_ 'd["smp"]["pkg_install"]') == False ]] && break; sleep 0.1; done
 mkdir -p "$work/inst/extra/PPSA84002"
 mkrec install "$iu" PPSA84001 base 01.000
 mkrec install "$iu" PPSA84001 patch 01.005
@@ -2087,9 +2075,10 @@ check "package reader: a category it does not know falls back to the content typ
 check "package reader: no category and an unknown content type is unknown, still read" pkg_is unknown_type "0 0 PPSA86001 "
 check "package reader: no param.sfo: the title id comes from the content id and the type decides" pkg_is no_sfo "0 3 PPSA86001 "
 for v in truncated_header truncated_wrapped entry_table_out entry_count_huge sfo_pos_out sfo_size_out sfo_bad_magic sfo_value_out \
-    wrapped_inner_out wrong_magic empty; do
+    wrapped_inner_out empty; do
     check "package reader: a damaged package ($v) is refused" pkg_is $v "-1 0  "
 done
+check "package reader: a file that is something else (wrong_magic) is told apart from a damaged package" pkg_is wrong_magic "-2 0  "
 check "package reader: a file that is not there is refused" bash -c "[[ \$(curl -s -m 10 -G '$ibase/api/installs/selftest' -d what=pkg -d path=$work/inst/variants/none.pkg | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"rc\"])') == -1 ]]"
 
 check "already installed without ShadowMountPlus: a title that is installed is marked" wait_field h9.pkg already_installed True 15
@@ -2099,33 +2088,33 @@ check "already installed without ShadowMountPlus: a patch whose base is missing 
 r=$(ireq x9.pkg)
 check "already installed without ShadowMountPlus: ... and refused: The base game is not installed." bash -c "[[ \$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1].rsplit(\" \",1)[0]); print(d[\"code\"], d[\"error\"])' '$r') == 'base_missing The base game is not installed.' ]]"
 
-# installed through shsrv: confirmed from the records, then (with the setting on) removed; otherwise kept
+# installed by the console itself: confirmed from the records, then (with the setting on) removed; otherwise kept
 ipost settings -d delete_after_install=1 > /dev/null
 b9=$(ipath b9.pkg); d9=$(ipath d9.pkg); m9=$(ipath m9.pkg); q9=$(ipath q9.pkg); n9=$(ipath n9.pkg)
 ireq b9.pkg > /dev/null
 sleep 2
 mkrec install "$iu" PPSA85001 base 01.000
-check "shsrv confirmation: a base that shows in the records with its version is confirmed and removed" wait_field b9.pkg cleanup deleted 30
-check "shsrv confirmation: ... confirmed, its package gone, the others are still there" bash -c "[[ \$(ifield b9.pkg confirmed) == True && \$(ifield b9.pkg deleted_after_install) == True ]] && test ! -e $b9 && test -s $d9 && test -s $m9"
+check "own installer: a base that shows in the records with its version is confirmed and removed" wait_field b9.pkg cleanup deleted 30
+check "own installer: ... confirmed, its package gone, the others are still there" bash -c "[[ \$(ifield b9.pkg confirmed) == True && \$(ifield b9.pkg deleted_after_install) == True ]] && test ! -e $b9 && test -s $d9 && test -s $m9"
 ipost installs/rescan -X POST > /dev/null; sleep 1.5
 ireq d9.pkg > /dev/null
 sleep 2
 mkrec install "$iu" PPSA85001 dlc 01.000
-check "shsrv confirmation: a DLC with its folder is confirmed and removed" wait_field d9.pkg cleanup deleted 30
-check "shsrv confirmation: ... file gone" test ! -e "$d9"
+check "own installer: a DLC with its folder is confirmed and removed" wait_field d9.pkg cleanup deleted 30
+check "own installer: ... file gone" test ! -e "$d9"
 ipost installs/rescan -X POST > /dev/null; sleep 1
 ireq q9.pkg > /dev/null
 sleep 2
 mkrec install "$iu" PPSA85003 patch 01.002
-check "shsrv confirmation: a patch whose version equals the package's is confirmed and removed" wait_field q9.pkg cleanup deleted 30
+check "own installer: a patch whose version equals the package's is confirmed and removed" wait_field q9.pkg cleanup deleted 30
 ireq m9.pkg > /dev/null
 sleep 2
 mkrec install "$iu" PPSA85002 patch 01.001
-check "shsrv confirmation: a patch with another version installed is kept" wait_field m9.pkg cleanup kept 40
-check "shsrv confirmation: ... with that reason, not confirmed, file there" bash -c "[[ \$(ifield m9.pkg kept_reason) == 'A different version is installed.' && \$(ifield m9.pkg confirmed) == False ]] && test -s $m9"
+check "own installer: a patch with another version installed is kept" wait_field m9.pkg cleanup kept 40
+check "own installer: ... with that reason, not confirmed, file there" bash -c "[[ \$(ifield m9.pkg kept_reason) == 'A different version is installed.' && \$(ifield m9.pkg confirmed) == False ]] && test -s $m9"
 ireq n9.pkg > /dev/null
-check "shsrv confirmation: a package that never shows in the records is kept after the wait" wait_field n9.pkg cleanup kept 40
-check "shsrv confirmation: ... with the reason, file there" bash -c "[[ \$(ifield n9.pkg kept_reason) == 'The installation could not be confirmed.' ]] && test -s $n9"
+check "own installer: a package that never shows in the records is kept after the wait" wait_field n9.pkg cleanup kept 40
+check "own installer: ... with the reason, file there" bash -c "[[ \$(ifield n9.pkg kept_reason) == 'The installation could not be confirmed.' ]] && test -s $n9"
 # the records alone never make a delete: the installed package must be the download's size, app.db (when it can be read)
 # must list a base, and the same answer must stand for the settle time (2.5 s here, 15 s on the console)
 mkpack pack9c.zip "realpkg,z1.pkg,PPSA85010,base,01.000" "realpkg,z2.pkg,PPSA85011,base,01.000" "realpkg,z3.pkg,PPSA85012,base,01.000" \
@@ -2167,17 +2156,17 @@ ictl version_status=500
 ipost installs/rescan -X POST > /dev/null
 for _ in $(seq 100); do [[ $(iget installs | jq_ 'd["smp"]["available"]') == False ]] && break; sleep 0.1; done
 check "fallback: with ShadowMountPlus down the PKG is still offered" bash -c "[[ \$(curl -s $ibase/api/installs | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d[\"smp\"][\"available\"], d[\"queue\"], d[\"current\"])') == 'False None None' ]]"
-# no ShadowMountPlus at all: there is no queue to ask, and the confirmed shsrv install is still cleaned up
+# no ShadowMountPlus at all: there is no queue to ask, and the confirmed install is still cleaned up
 mkpack pack9b.zip "realpkg,r9.pkg,PPSA85007,base,01.000" "realpkg,s9.pkg,PPSA85008,base,01.000"
 ifetch pack9b.zip pack9b > /dev/null
 ipost installs/rescan -X POST > /dev/null
 wait_item r9.pkg 15 || true
 r9=$(ipath r9.pkg); s9=$(ipath s9.pkg)
-check "no ShadowMountPlus: the package is classified from its header" bash -c "[[ \$(ifield r9.pkg classified_by) == 'package header' && \$(ifield r9.pkg via) == shsrv ]]"
+check "no ShadowMountPlus: the package is classified from its header" bash -c "[[ \$(ifield r9.pkg classified_by) == 'package header' && \$(ifield r9.pkg via) == console ]]"
 ireq r9.pkg > /dev/null
 sleep 2
 mkrec install "$iu" PPSA85007 base 01.000
-check "no ShadowMountPlus: a confirmed shsrv install is cleaned up (nothing to ask about a queue)" wait_field r9.pkg cleanup deleted 30
+check "no ShadowMountPlus: a confirmed install is cleaned up (nothing to ask about a queue)" wait_field r9.pkg cleanup deleted 30
 check "no ShadowMountPlus: ... confirmed, its package gone, the other one still there" bash -c "[[ \$(ifield r9.pkg confirmed) == True ]] && test ! -e $r9 && test -s $s9"
 
 # ---------- the final review's fixes, without ShadowMountPlus ----------
@@ -2221,20 +2210,27 @@ for _ in $(seq 50); do [[ -e $idl/f1b/f1b.zip ]] || break; sleep 0.1; done
 check "archives: ... an archive that was unpacked goes with it" test ! -e "$idl/f1b/f1b.zip"
 ipost settings -d unpack=1 -d delete=1 -d delete_after_install=0 > /dev/null
 
-# without ShadowMountPlus there is no queue to put the base ahead in: no offer, and "base first" is refused
-mkpack f2.zip "realpkg,f2base.pkg,PPSA86103,base,01.000" "realpkg,f2patch.pkg,PPSA86103,patch,01.001"
+# without ShadowMountPlus the console's own installer has a queue too: the base goes first, and its patch waits for it
+rcode() { python3 -I -c "import json,sys; d=json.loads(sys.argv[1].rsplit(' ',1)[0]); print(d.get('code'), d.get('offer_base_first'), d['ok'])" "$1"; }
+mkpack f2.zip "realpkg,f2base.pkg,PPSA86103,base,01.000" "realpkg,f2patch.pkg,PPSA86103,patch,01.001" \
+    "realpkg,refuse-f3base.pkg,PPSA86104,base,01.000" "realpkg,f3patch.pkg,PPSA86104,patch,01.001"
 ifetch f2.zip f2 > /dev/null
 ipost installs/rescan -X POST > /dev/null
-wait_item f2patch.pkg 15 || true
+wait_item f3patch.pkg 15 || true
 sleep 1
-r=$(ireq f2patch.pkg)
-check "base first: without ShadowMountPlus the patch is refused with no offer to install the base first" bash -c "[[ \$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1].rsplit(\" \",1)[0]); print(d[\"code\"], d[\"offer_base_first\"])' '$r') == 'base_missing False' ]]"
-r=$(ireq f2patch.pkg -d base_first=1)
-check "base first: asking for it anyway is refused in plain words" bash -c "[[ \$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1].rsplit(\" \",1)[0]); print(d[\"code\"], d[\"error\"])' '$r') == 'base_first_needs_smp Install the base game first, then this.' ]]"
-check "base first: ... and nothing was started" bash -c "[[ \$(ifield f2base.pkg state) == ready && \$(ifield f2patch.pkg state) == ready ]]"
+check "base first: without ShadowMountPlus the patch is refused, with the offer to install the base first" test "$(rcode "$(ireq f2patch.pkg)")" = 'base_missing True False'
+check "base first: asking for it is accepted" test "$(rcode "$(ireq f2patch.pkg -d base_first=1)")" = 'None None True'
+check "base first: the patch waits while its base installs" wait_field f2patch.pkg state queued 5
+for _ in $(seq 50); do grep -q '^begin f2base.pkg' "$work/console.log" && break; sleep 0.1; done
+mkrec install "$iu" PPSA86103 base 01.000
+check "base first: ... and then installs" wait_field f2patch.pkg state installing 20
+check "base first: ... in that order" test "$(grep '^begin f2' "$work/console.log" | tr '\n' ' ')" = 'begin f2base.pkg begin f2patch.pkg '
+mkrec install "$iu" PPSA86103 patch 01.001
+check "base first: a base the PS5 refuses fails its patch with it" bash -c "$(declare -f ireq ipost ipath iget ifield jq_ wait_field); ibase=$ibase; ireq f3patch.pkg -d base_first=1 > /dev/null; wait_field f3patch.pkg state failed 20"
+check "base first: ... each says why" test "$(ifield refuse-f3base.pkg error) $(ifield f3patch.pkg error)" = 'The PS5 reported error 80B2116F. The base game was not installed.'
 
 # a second copy of the app with a data folder of its own, to look at what stays on the Install screen
-xport=18084
+xport=$((18084 + off))
 xbase=http://127.0.0.1:$xport
 xdl=$work/inst/dl3
 mkdir -p "$xdl"
@@ -2301,9 +2297,9 @@ check "kept: a restart of the service (a title update brings one) keeps them" x_
 mkrow PPSA86202
 xpost settings -d delete_after_install=1 > /dev/null
 check "kept: a kept item can be installed after the restart" bash -c "[[ \$(curl -s -m 20 -H 'X-Debrid-Manager: 1' --data-urlencode 'path=$(xpath x1.pkg)' $xbase/api/installs/add) == *'\"ok\":true'* ]]"
-check "kept: ... through shsrv, and it runs" x_wait_field x1.pkg state installing 10
+check "kept: ... by the console's own installer, and it runs" x_wait_field x1.pkg state installing 10
 xpost installs/cancel -X POST > /dev/null
-check "cancel all: stops an install through shsrv too (it is cancelled, not left to finish)" x_wait_field x1.pkg state ready 15
+check "cancel all: stops an install of the console's own installer too (it is cancelled, not left to finish)" x_wait_field x1.pkg state ready 15
 check "cancel all: ... with its note, and its files are kept" test "$(xfield x1.pkg note)" = "Cancelled." -a -s "$(xpath x1.pkg)"
 # cleaned up after an install: it leaves the list
 curl -s -m 20 -H 'X-Debrid-Manager: 1' --data-urlencode "path=$(xpath x2.pkg)" "$xbase/api/installs/add" > /dev/null
@@ -2406,11 +2402,20 @@ check "no base version: the records agree: it is confirmed and removed, as a pat
 ictl blank_base_version=
 x_stop
 
+fi
+
+if [[ $DM_PART == installs || $DM_PART == records ]]; then
+ipost quit -X POST > /dev/null
+sleep 1
+check "installs: the second copy stopped" bash -c "! curl -s -m 2 $ibase/api/status > /dev/null"
+fi
+
+if [[ $DM_PART == delete ]]; then
 # ---------- deleting downloaded files at the user's request (POST installs/delete) ----------
 # Remove an Install item's files, or a whole finished download's, through the one safe remover. A copy of the app and of the
 # ShadowMountPlus stand-in of their own (ports 38xxx), so no other section can disturb it. File and title names here avoid
 # the words the allow-list test greps for.
-cport=38082 cmock=38343
+cport=$((38082 + off)) cmock=$((38343 + off))
 cbase=http://127.0.0.1:$cport
 cmockurl=http://127.0.0.1:$cmock
 cdl=$work/clean/dl cdata=$work/clean/data cmnt=$work/clean/mnt
@@ -3331,38 +3336,8 @@ check "no uninstall: ShadowMountPlus was never asked to delete, uninstall or eje
 check "the app is still running" kill -0 "$cpid"
 kill "$cpid" 2>/dev/null || true
 wait "$cpid" 2>/dev/null || true
+fi
 
-ipost quit -X POST > /dev/null
-sleep 1
-check "installs: the second copy stopped" bash -c "! curl -s -m 2 $ibase/api/status > /dev/null"
-
-# An older version still listening on its old port is stopped through its page before the new server loads the
-# queue. It is from before the lock file, so it gets a data folder of its own (and with it, no shared lock).
-oldport=18090
-TORBOX_APP_DIR=$work/app-old TORBOX_DOWNLOADS=$work/dl TORBOX_ROOTS=$work TORBOX_PORT=$oldport TORBOX_LEGACY_PORT=0 \
-    "$bin" >> "$work/app-old.log" 2>&1 &
-pids+=($!)
-for _ in $(seq 50); do curl -s "http://127.0.0.1:$oldport/api/status" > /dev/null && break; sleep 0.1; done
-check "old server up on its port" bash -c "curl -s -m 2 http://127.0.0.1:$oldport/api/status | grep -q providers"
-# The new server waits 2.5 s after the old one is gone. A second copy started meanwhile takes over from the
-# first: the first stops at once, without loading the queue.
-newenv=("${app_env[@]}" TORBOX_LEGACY_PORT=$oldport TORBOX_LEGACY_SETTLE_MS=2500)
-env "${newenv[@]}" "$bin" >> "$work/app-legacy-a.log" 2>&1 &
-apid=$!
-pids+=($apid)
-sleep 0.7
-t0=$SECONDS
-env "${newenv[@]}" "$bin" >> "$work/app.log" 2>&1 &
-app_pid=$!
-pids+=($app_pid)
-for _ in $(seq 100); do kill -0 "$apid" 2>/dev/null || break; sleep 0.1; done
-check "second copy during the wait takes over at once ($((SECONDS - t0)) s)" bash -c "! kill -0 $apid 2>/dev/null && test $((SECONDS - t0)) -le 5"
-check "the first copy stopped without loading the queue" bash -c "! grep -q 'restored\|job ' $work/app-legacy-a.log && grep -q 'newer copy takes over' $work/app-legacy-a.log"
-check "the second copy replaced it" grep -q "replacing the running copy (pid $apid)" "$work/app.log"
-for _ in $(seq 100); do page_up && break; sleep 0.2; done
-check "new server stopped the old one" bash -c "! curl -s -m 2 http://127.0.0.1:$oldport/api/status > /dev/null"
-check "new server answers" page_up
-check "stopping the old server was asked" bash -c "grep -q 'older TorBox server answers on port $oldport' $work/app/log.txt"
 post quit -X POST > /dev/null
 sleep 1
 echo "$fails failure(s); work dir $work"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plays the console for the direct-install tests: the payload loader, and the PS5's own package installer behind it.
 
-    fake_loader.py LOADER_PORT WORK SERVED USER_ROOT APP_DB KEY_FILE
+    fake_loader.py LOADER_PORT WORK SERVED USER_ROOT APP_DB KEY_FILE[:KEY_FILE...]
 
 The loader takes a program on LOADER_PORT until the connection ends and runs it, as elfldr does. What it runs is the helper
 of the host build (build/host/pkg-installer): its stand-in for the console's install library asks this program, over a port
@@ -15,7 +15,12 @@ program and not run it. When an install finishes, the console's own records are 
 A package's name picks what happens: refuse (the call fails with 80B2116F), hang (the call never returns), drop (the helper
 dies part-way), partial (the console stops pulling), cancel (it hangs up part-way), error (it reports 80990015), early (says
 playable long before the end), stale (first says what the installed copy says), gone (the task is gone once it is done),
-norecord (finishes without a record). Anything else installs.
+norecord (finishes without a record). Anything else installs. The words and their order (transferring, promoting, playable)
+are what a PS5 on 13.60 said during a real install.
+
+A package without a file of its name in SERVED is installed too, from what the service gives: its content id comes from its
+header, as on the console, and nothing is written in the records (tests/test_host.sh writes them itself). Without a package
+header its bytes must be i % 251.
 """
 import json
 import os
@@ -31,7 +36,7 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import make_console_records as records
 
-LOADER_PORT, WORK, SERVED, USER_ROOT, APP_DB, KEY_FILE = int(sys.argv[1]), *sys.argv[2:7]
+LOADER_PORT, WORK, SERVED, USER_ROOT, APP_DB, KEY_FILES = int(sys.argv[1]), *sys.argv[2:6], sys.argv[6].split(":")
 LOCK = threading.Lock()
 HELPERS, TASKS = [], {}  # running helpers; content id -> task
 CHUNK = 18 << 20
@@ -54,11 +59,21 @@ class Task:
     def __init__(self, url):
         self.url = url
         self.name = urllib.parse.unquote(url.rsplit("/", 1)[-1])
-        with open(os.path.join(SERVED, self.source()), "rb") as f:
-            self.data = f.read()
-        with open(os.path.join(SERVED, self.source() + ".json")) as f:
-            self.meta = json.load(f)
-        self.word, self.down, self.total, self.error, self.asked = "downloading", 0, len(self.data), 0, 0
+        self.data, self.meta = None, None
+        if os.path.exists(os.path.join(SERVED, self.source() + ".json")):
+            with open(os.path.join(SERVED, self.source()), "rb") as f:
+                self.data = f.read()
+            with open(os.path.join(SERVED, self.source() + ".json")) as f:
+                self.meta = json.load(f)
+            total, self.cid = len(self.data), self.meta["content_id"]
+            self.type = {"base": 0, "dlc": 1, "patch": 2}[self.meta["kind"]]
+        else:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"Range": "bytes=0-1023"}), timeout=60) as r:
+                total, head = int(r.headers["Content-Range"].rsplit("/", 1)[1]), r.read()
+            self.package = head[:4] == bytes.fromhex("7f434e54")
+            self.cid = head[0x40:0x64].decode() if self.package else ""
+            self.type = {0x1B: 1, 0x20: 2}.get(int.from_bytes(head[0x74:0x78], "big"), 0) if self.package else 0
+        self.word, self.down, self.total, self.error, self.asked = "transferring", 0, total, 0, 0
         self.stale = 2 if "stale" in self.name else 0
         self.cancelled = False
 
@@ -68,9 +83,14 @@ class Task:
         names = json.load(open(path)) if os.path.exists(path) else {}
         return names.get(self.name, self.name)
 
+    def wrong(self, got, a):
+        if self.data is not None:
+            return got != self.data[a:a + len(got)]
+        return not self.package and got != (bytes(range(251)) * (len(got) // 251 + 2))[a % 251:a % 251 + len(got)]
+
     def get(self, a, b):
         last = None
-        for _ in range(20):
+        for _ in range(60):
             if self.cancelled:
                 raise InterruptedError
             try:
@@ -84,7 +104,7 @@ class Task:
                         got += part
                         if self.cancelled:
                             raise InterruptedError
-                if got != self.data[a:b + 1]:
+                if self.wrong(got, a):
                     raise ValueError("wrong bytes at %d" % a)
                 with LOCK:
                     self.down = min(self.total, self.down + len(got))
@@ -140,7 +160,7 @@ class Task:
             self.down = self.total
             self.word = "promoting"
             time.sleep(0.4)
-            if "norecord" not in self.name:
+            if self.meta and "norecord" not in self.name:
                 record(self.meta)
             self.word = "none" if "gone" in self.name else "playable"
         except InterruptedError:
@@ -161,7 +181,7 @@ class Task:
         if self.stale:
             self.stale -= 1
             return "playable", self.total, self.total, 0
-        if "early" in self.name and self.word == "downloading":
+        if "early" in self.name and self.word == "transferring":
             return "playable", self.down, self.total, 0
         return self.word, self.down, self.total, self.error
 
@@ -191,10 +211,9 @@ class Console(socketserver.StreamRequestHandler):
                 time.sleep(600)
             if "refuse" in task.name:
                 return self.wfile.write(b"80b2116f\n")
-            TASKS[task.meta["content_id"]] = task
+            TASKS[task.cid] = task
             threading.Thread(target=task.run, daemon=True).start()
-            kind = {"base": 0, "dlc": 1, "patch": 2}[task.meta["kind"]]
-            self.wfile.write(("00000000\t%s\t%d\n" % (task.meta["content_id"], kind)).encode())
+            self.wfile.write(("00000000\t%s\t%d\n" % (task.cid, task.type)).encode())
         elif f[0] == "status":
             task = TASKS.get(f[1])
             word, down, total, error = task.state() if task else ("none", 0, 0, 0)
@@ -218,7 +237,8 @@ class Loader(socketserver.BaseRequestHandler):
         with open(path, "wb") as f:
             f.write(data)
         os.chmod(path, 0o755)
-        p = subprocess.Popen([path], env={"DM_INSTALLER_KEY": KEY_FILE, "DM_FAKE_CONSOLE": str(CONSOLE_PORT), "DM_FAKE_EVERY_MS": "200"})
+        key = next((k for k in KEY_FILES if os.path.exists(k)), KEY_FILES[0])  # the service that sent it has just written it
+        p = subprocess.Popen([path], env={"DM_INSTALLER_KEY": key, "DM_FAKE_CONSOLE": str(CONSOLE_PORT), "DM_FAKE_EVERY_MS": "200"})
         HELPERS.append(p)
         threading.Thread(target=p.wait, daemon=True).start()  # so that one that ended is gone, not a leftover
 

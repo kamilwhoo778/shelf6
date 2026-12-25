@@ -11,7 +11,7 @@ SPEC is comma separated:
                                                     prx/eossdk-ps5-shipping.prx, a/b/c/x.sprx, sce_module/libfoo.prx.esbak,
                                                     data/blob.dat, sce_sys/param.json and icon0.png
     image,FILE                                      a disk image (100000 bytes)
-    raw,FILE,SIZE                                   a file whose byte i is i % 251 (what tests/fake_shsrv.py checks)
+    raw,FILE,SIZE                                   a file whose byte i is i % 251 (what tests/fake_loader.py checks)
     realpkg,FILE,TITLE_ID,KIND,VERSION[,content_id=..] a package with a real header and param.sfo (tests/make_console_records.py)
 """
 import json

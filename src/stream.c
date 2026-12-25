@@ -1,7 +1,7 @@
 // Streaming to the PS5's package installer: a TorBox/Real-Debrid/Premiumize file is offered at
-// http://127.0.0.1:<port>/stream/<token>/<name> with HTTP byte ranges, and the system installer
-// (sceAppInstUtilInstallByPackage with that URL) pulls the package from there while it installs, so the package is
-// never stored on the console. Each request is passed on to the provider's direct link; when the link expires or
+// http://127.0.0.1:<port>/stream/<token>/<name> with HTTP byte ranges, and the system installer (asked by the installer
+// helper, for the queue in instqueue.c) pulls the package from there while it installs, so the package is never stored on
+// the console. Each request is passed on to the provider's direct link; when the link expires or
 // drops part-way, it is unrestricted again and the transfer continues where it stopped, unseen by the installer.
 // Direct links stay in memory only and are never logged.
 #include "app.h"
@@ -15,10 +15,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/statvfs.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
@@ -34,15 +32,15 @@ typedef struct {
     char name[256];
     int64_t size, served, created_ms, last_ms;
     int requests, active;
-    // Read-ahead window (see ra_thread): RA_WIN blocks from block `base` on, fetched ahead of the installer.
+    // Read-ahead window (see ra_thread): RA_WIN chunks from chunk `base` on, fetched ahead of the installer.
     struct rablock *win;
     int64_t base;
+    int64_t debt_ms; // requests to the service, see request_go_locked
     int64_t pos[4]; // where the installer's open requests are reading, -1 = free
     int ra_running, ra_quit; // ra_quit: asked to stop (the stream is being removed)
     int stopping;            // Stop pressed in the page: answer no more requests, then remove the stream
     int64_t gone_ms;         // when the installer last closed a connection in the middle of a transfer
     pthread_cond_t cv;
-    // Install through the helper (helper/installer.c), when the stream was made for one.
     // Speeds over the last ~20 s: the installer pulls in bursts (~900 MB at loopback speed, then ~5 s unpacking),
     // so shorter windows swing between ~15 and ~190 MB/s. What it pulled, and what the read-ahead fetched.
 #define SP_RING 21
@@ -53,12 +51,12 @@ typedef struct {
     int64_t saved_served, saved_ms; // `served` survives restarts (streams.tsv); when it was last saved
     int end_seen;                   // the installer read the file's end late in the install
     int restored;                   // restored mid-install: the installer's next big read shows where it is
-    int ins; // 0 none, 1 starting, 2 installing (the PS5 pulls the package), 3 done, 4 failed
-    char ins_status[24], ins_err[200], content_id[48];
+    int ins;                        // the install's state (instqueue.c); 2 = installing: the PS5 pulls the package
+    int owned;                      // an install in the queue: the queue says when it is over
+    int outcome;                    // STREAM_*
+    char ins_status[24], ins_err[300], content_id[48];
     int64_t ins_done, ins_total, ins_started_ms, ins_finished_ms, ins_report_ms;
 } stream_t;
-
-static const char *ins_names[] = {"", "starting", "installing", "installed", "failed", "stopped"};
 
 static pthread_once_t g_monitor_once = PTHREAD_ONCE_INIT;
 static void start_monitor(void); // finishes installs (defined with the install code below)
@@ -123,11 +121,6 @@ void stream_init(void) {
         s->ins = k > 6 ? atoi(field[6]) : 0;
         if (k > 7 && strcmp(field[7], "-")) snprintf(s->content_id, sizeof s->content_id, "%s", field[7]);
         if (k > 8) s->served = s->saved_served = atoll(field[8]); // progress so far (approximate after a restart)
-        if (s->ins == 4 && s->size > 0 && s->served >= s->size - s->size / 50) { // judged "stalled" by 1.2.0 near
-            s->ins = 3;                                                          // the end: it was delivered
-            snprintf(s->ins_status, sizeof s->ins_status, "delivered");
-            s->ins_err[0] = 0;
-        }
         if (s->ins == 1) { // the helper never picked it up before the restart
             s->ins = 4;
             snprintf(s->ins_err, sizeof s->ins_err, "the server restarted before the install started: try again");
@@ -149,7 +142,7 @@ static int server_port(void) {
     return httpd_port();
 }
 
-static void make_token(char out[33]) {
+void stream_token(char out[33]) {
     unsigned char r[16];
     int f = open("/dev/urandom", O_RDONLY);
     ssize_t n = f >= 0 ? read(f, r, sizeof r) : -1;
@@ -188,6 +181,52 @@ static int resolve(const char *kind, const char *link, char *direct, size_t dlen
     return 0;
 }
 
+// ---------- how each service's servers are asked ----------
+//
+// Measured against the real servers (1 GB each, 2026-12-23, in the owner's Ghostlight, where these values come from): how many
+// connections, and how many chunks a request asks for, at least and at most. TorBox and Premiumize keep a connection open for
+// the next request; TorBox was slower at 64 MB a request than at 32. Real-Debrid closes it after each one, so only long
+// requests pay there.
+#define RA_CHUNK (4ll * 1024 * 1024)
+#define MAX_CONNS 6
+#define NO_ANSWER_S 8L // a server that says nothing for this long does not answer
+
+typedef struct {
+    const char *name; // "" = any other server
+    int conns, run_min, run;
+} service;
+static const service k_torbox = {"TorBox", 3, 8, 8}, k_premiumize = {"Premiumize", 6, 8, 8}, k_rd = {"Real-Debrid", 4, 8, 16}, k_any = {"", 6, 1, 8};
+
+static const service *service_of(const char *kind, const char *direct) {
+    if (is_tb_kind(kind)) return &k_torbox;
+    if (!strcmp(kind, "rd")) return &k_rd;
+    if (!strcmp(kind, "pm") || !strcmp(kind, "pmfile")) return &k_premiumize;
+    if (direct && net_is_torbox_cdn(direct)) return &k_torbox;
+    if (direct && net_is_rd_cdn(direct)) return &k_rd;
+    return direct && net_is_pm_cdn(direct) ? &k_premiumize : &k_any;
+}
+
+// Not one request more than a service takes: REQ_BURST at once, then one for each REQ_EVERY_MS gone by. TorBox's servers stopped
+// answering after ~250 requests in 6 s and refused every connection for minutes; Real-Debrid's reset them after as many.
+// REQ_READER of them are only for what the installer waits for. 1 = it may go, and is counted (g_lock held).
+#define REQ_BURST 32
+#define REQ_EVERY_MS 500
+#define REQ_READER 4
+static int request_go_locked(stream_t *s, const service *sv, int waited_for) {
+    if (!sv->name[0]) return 1;
+    int64_t now = plat_now_ms();
+    if (s->debt_ms < now) s->debt_ms = now;
+    if (s->debt_ms - now > (REQ_BURST - 1 - (waited_for ? 0 : REQ_READER)) * REQ_EVERY_MS) return 0;
+    s->debt_ms += REQ_EVERY_MS;
+    return 1;
+}
+
+// Did the server not answer at all, as one does that takes no more connections? (came: bytes it had sent)
+static int server_silent(CURLcode rc, int64_t came) {
+    return rc == CURLE_COULDNT_CONNECT || rc == CURLE_SSL_CONNECT_ERROR ||
+           (!came && (rc == CURLE_GOT_NOTHING || rc == CURLE_OPERATION_TIMEDOUT || rc == CURLE_RECV_ERROR || rc == CURLE_SEND_ERROR));
+}
+
 typedef struct {
     int64_t total;
 } size_probe;
@@ -209,8 +248,9 @@ static size_t first_bytes_only(char *p, size_t sz, size_t n, void *ud) {
 }
 
 // The file size from a 1-byte range request; -1 if the server does not do ranges (the installer needs them).
-static int64_t remote_size(const char *url, char *err, size_t errlen) {
+static int64_t remote_size(const char *url, int *silent, char *err, size_t errlen) {
     CURL *c = curl_easy_init();
+    *silent = 0;
     if (!c) return -1;
     size_probe s = {-1};
     net_apply_dl(c, NULL); // HTTP/1.1, like the downloader's probe (HTTP/2 stalled on Real-Debrid's servers)
@@ -227,6 +267,7 @@ static int64_t remote_size(const char *url, char *err, size_t errlen) {
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
     curl_easy_cleanup(c);
     if (rc != CURLE_OK) {
+        *silent = server_silent(rc, 0);
         snprintf(err, errlen, "%s", curl_easy_strerror(rc));
         return -1;
     }
@@ -235,6 +276,13 @@ static int64_t remote_size(const char *url, char *err, size_t errlen) {
         return -1;
     }
     return s.total;
+}
+
+// A new TorBox link can name a server that failed a moment ago: another one then, if there is one.
+static void leave_failed_server(const char *kind, char *direct, size_t dlen) {
+    char *next = is_tb_kind(kind) && tbs_passed_over(direct) ? malloc(dlen) : NULL;
+    if (next && tbs_elsewhere(direct, 0, next, dlen)) snprintf(direct, dlen, "%s", next);
+    free(next);
 }
 
 int stream_resolve(const char *kind, const char *link, char *direct, size_t dlen, char *name, size_t nlen, int64_t *size,
@@ -248,16 +296,41 @@ int stream_resolve(const char *kind, const char *link, char *direct, size_t dlen
         return -1;
     }
     if (resolve(kind, link, direct, dlen, name, nlen, err, errlen)) return -1;
-    *size = remote_size(direct, err, errlen);
-    if (*size >= 0) return 0;
+    leave_failed_server(kind, direct, dlen);
+    int silent = 0;
+    for (int tries = 0; tries < 5; tries++) {
+        if ((*size = remote_size(direct, &silent, err, errlen)) >= 0) return 0;
+        char *next = (silent || tries) && is_tb_kind(kind) ? malloc(dlen) : NULL; // (another one may not have the file)
+        int found = next && tbs_elsewhere(direct, 1, next, dlen);
+        if (found) snprintf(direct, dlen, "%s", next);
+        free(next);
+        if (!found) break;
+    }
     memset(direct, 0, dlen);
     return -1;
 }
 
-// local: kind "file", link is the path of a file on this console (made by the service itself for a download it
-// installs, never from a request) and nothing is fetched from anywhere.
-static int create_impl(const char *kind, const char *link, const char *name_hint, sbuf *out, char *token_out, char *err,
-                       size_t errlen, int local) {
+void stream_name(const char *kind, const char *link, const char *hint, char *name, size_t len) {
+    snprintf(name, len, "%s", hint);
+    if (!name[0] && strcmp(kind, "file") && !is_tb_kind(kind)) { // the last path part of the link
+        const char *q = strstr(link, "://");
+        const char *path = q ? strchr(q + 3, '/') : NULL;
+        if (path) {
+            size_t end = strcspn(path, "?#");
+            const char *s = path + end;
+            while (s > path && s[-1] != '/') s--;
+            snprintf(name, len, "%.*s", (int)(path + end - s), s);
+            url_decode(name);
+        }
+    }
+    sanitize_name(name);
+    if (!name[0]) snprintf(name, len, "package.pkg");
+}
+
+// token: "" for a new one. local: kind "file", link is the path of a file on this console (made by the service itself for a
+// download it installs, never from a request) and nothing is fetched from anywhere. owned: made for an install in the queue.
+static int create_impl(const char *kind, const char *link, const char *name_hint, char token[33], char *err, size_t errlen,
+                       int local, int owned) {
     char *direct = NULL, name[256] = "";
     int64_t size = -1;
     if (local) {
@@ -275,23 +348,9 @@ static int create_impl(const char *kind, const char *link, const char *name_hint
             return -1;
         }
     }
-    if (name_hint && name_hint[0]) snprintf(name, sizeof name, "%s", name_hint);
-    if (!name[0] && !local && !is_tb_kind(kind)) { // the last path part of the link
-        const char *q = strstr(link, "://");
-        const char *path = q ? strchr(q + 3, '/') : NULL;
-        if (path) {
-            size_t end = strcspn(path, "?#");
-            const char *s = path + end;
-            while (s > path && s[-1] != '/') s--;
-            snprintf(name, sizeof name, "%.*s", (int)(path + end - s), s);
-            url_decode(name);
-        }
-    }
-    sanitize_name(name);
-    if (!name[0]) snprintf(name, sizeof name, "package.pkg");
-
-    char token[33];
-    make_token(token);
+    char shown[256];
+    stream_name(kind, link, name_hint && name_hint[0] ? name_hint : name, shown, sizeof shown);
+    if (!token[0]) stream_token(token);
     pthread_mutex_lock(&g_lock);
     stream_t *slot = NULL;
     for (int i = 0; i < MAX_STREAMS; i++) {
@@ -317,39 +376,86 @@ static int create_impl(const char *kind, const char *link, const char *name_hint
     for (int i = 0; i < 4; i++) slot->pos[i] = -1;
     snprintf(slot->token, sizeof slot->token, "%s", token);
     snprintf(slot->kind, sizeof slot->kind, "%s", kind);
-    snprintf(slot->name, sizeof slot->name, "%s", name);
+    snprintf(slot->name, sizeof slot->name, "%s", shown);
     slot->link = strdup(link);
     slot->direct = direct;
     slot->size = size;
-    slot->created_ms = slot->last_ms = plat_now_ms();
+    slot->created_ms = slot->last_ms = slot->ins_started_ms = slot->ins_report_ms = plat_now_ms();
+    slot->owned = owned;
+    slot->ins = owned ? 2 : 0;
     save_streams_locked();
     pthread_mutex_unlock(&g_lock);
+    plat_log("stream %.8s: %s, %lld bytes", token, shown, (long long)size);
+    return 0;
+}
 
-    if (token_out) snprintf(token_out, 33, "%s", token);
+static stream_t *find_locked(const char *token) {
+    for (int i = 0; i < MAX_STREAMS; i++)
+        if (g_streams[i].token[0] && !strcmp(g_streams[i].token, token)) return &g_streams[i];
+    return NULL;
+}
+
+static void stream_url(const char *token, const char *name, char *out, size_t len) {
     char ename[800];
     url_encode(name, ename, sizeof ename);
-    int port = server_port();
-    sb_printf(out, "{\"ok\":true,\"token\":\"%s\",\"size\":%lld,\"name\":", token, (long long)size);
-    sb_json_str(out, name);
-    sb_printf(out, ",\"url\":\"http://127.0.0.1:%d/stream/%s/%s\"}", port, token, ename);
-    plat_log("stream %.8s: %s, %lld bytes", token, name, (long long)size);
-    return 0;
+    snprintf(out, len, "http://127.0.0.1:%d/stream/%s/%s", server_port(), token, ename);
 }
 
 int stream_create(const char *kind, const char *link, const char *name_hint, sbuf *out, char *token_out, char *err,
                   size_t errlen) {
-    return create_impl(kind, link, name_hint, out, token_out, err, errlen, 0);
+    char token[33] = "", url[1200];
+    stream_view v;
+    if (create_impl(kind, link, name_hint, token, err, errlen, 0, 0)) return -1;
+    if (stream_get(token, &v)) {
+        snprintf(err, errlen, "stream lost");
+        return -1;
+    }
+    if (token_out) snprintf(token_out, 33, "%s", token);
+    stream_url(token, v.name, url, sizeof url);
+    sb_printf(out, "{\"ok\":true,\"token\":\"%s\",\"size\":%lld,\"name\":", token, v.size);
+    sb_json_str(out, v.name);
+    sb_printf(out, ",\"url\":\"%s\"}", url);
+    return 0;
 }
 
-// ---------- serving: each installer request is fetched as parallel 2 MiB parts over shared connections ----------
-//
-// The installer reads front to back in 18 MiB ranges, two at a time. One connection to a debrid server carries
-// ~6 MB/s on the console (512 KiB receive window), so each range is split into PART_SIZE parts fetched
-// PARTS_IN_FLIGHT at a time and sent back in order: two installer requests then keep ~16 connections busy. A libcurl
-// share keeps connections (and TLS sessions) open across requests.
+int stream_open(const char *token, const inst_source *src, char *url, size_t urllen, char *err, size_t errlen) {
+    char tok[33];
+    stream_view v;
+    snprintf(tok, sizeof tok, "%s", token);
+    if (stream_get(token, &v) && create_impl(src->kind, src->link, src->name, tok, err, errlen, src->local, 1)) return -1;
+    stream_adopt(token);
+    if (stream_get(token, &v)) {
+        snprintf(err, errlen, "stream lost");
+        return -1;
+    }
+    stream_url(token, v.name, url, urllen);
+    return 0;
+}
 
-#define PART_SIZE (2ll * 1024 * 1024)
-#define PARTS_IN_FLIGHT 8
+void stream_adopt(const char *token) {
+    pthread_mutex_lock(&g_lock);
+    stream_t *s = find_locked(token);
+    if (s) s->owned = 1;
+    pthread_mutex_unlock(&g_lock);
+    if (s) pthread_once(&g_monitor_once, start_monitor);
+}
+
+void stream_end(const char *token, int ins, const char *err) {
+    pthread_mutex_lock(&g_lock);
+    stream_t *s = find_locked(token);
+    if (s && !s->stopping) {
+        s->ins = ins;
+        s->ins_finished_ms = plat_now_ms();
+        snprintf(s->ins_err, sizeof s->ins_err, "%s", err);
+        save_streams_locked();
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+// ---------- serving: what the read-ahead does not hold is fetched in parts, sent back in order ----------
+
+#define PART_SIZE (2ll * 1024 * 1024) // from a service with a limit on requests: RA_CHUNK
+#define PARTS_IN_FLIGHT MAX_CONNS     // and no more than the service's connections
 #define PART_TRIES 8
 
 static CURLSH *g_share;
@@ -384,8 +490,14 @@ typedef struct {
     int64_t retry_at_ms;
     long code;
     int bad;
+    int64_t size, total; // the whole file's, as it should be and as the server says it
     CURL *h;
 } part;
+
+static int64_t range_total(const char *p, size_t len) { // of a Content-Range header line; -1 for any other line
+    const char *slash = len > 14 && !strncasecmp(p, "content-range:", 14) ? memchr(p, '/', len) : NULL;
+    return slash ? strtoll(slash + 1, NULL, 10) : -1;
+}
 
 static size_t part_hdr(char *p, size_t sz, size_t n, void *ud) {
     part *pt = ud;
@@ -393,14 +505,17 @@ static size_t part_hdr(char *p, size_t sz, size_t n, void *ud) {
     if (len > 5 && !strncasecmp(p, "HTTP/", 5)) {
         const char *sp = memchr(p, ' ', len);
         pt->code = sp ? strtol(sp + 1, NULL, 10) : 0;
+        pt->total = -1;
     }
+    int64_t total = range_total(p, len);
+    if (total >= 0) pt->total = total;
     return len;
 }
 
 static size_t part_body(char *p, size_t sz, size_t n, void *ud) {
     part *pt = ud;
     size_t len = sz * n;
-    if (pt->code != 206) { // only the asked byte range may reach the installer
+    if (pt->code != 206 || pt->total != pt->size) { // only the asked bytes of this very file may reach the installer
         pt->bad = 1;
         return 0;
     }
@@ -438,21 +553,55 @@ static int part_start(CURLM *m, part *pt, const char *direct) {
     return 0;
 }
 
+static void store_direct(const char *tok, const char *url) {
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < MAX_STREAMS; i++)
+        if (!strcmp(g_streams[i].token, tok)) {
+            free(g_streams[i].direct);
+            g_streams[i].direct = strdup(url);
+        }
+    pthread_mutex_unlock(&g_lock);
+}
+
+// Another request of this stream may have found a new link since *url: 1 when it did, and *url is that one.
+static int newer_direct(const char *tok, char **url) {
+    char *newer = NULL;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < MAX_STREAMS; i++)
+        if (!strcmp(g_streams[i].token, tok) && g_streams[i].direct && strcmp(g_streams[i].direct, *url)) newer = strdup(g_streams[i].direct);
+    pthread_mutex_unlock(&g_lock);
+    if (!newer) return 0;
+    free(*url);
+    *url = newer;
+    return 1;
+}
+
+// *url's server does not answer or gives another file: the same file from another of TorBox's servers, for the whole stream.
+static int next_server(const char *tok, char **url) {
+    if (newer_direct(tok, url)) return 1;
+    char *next = calloc(1, 4096), host[256];
+    int found = next && tbs_elsewhere(*url, 1, next, 4096);
+    if (found) {
+        store_direct(tok, next);
+        net_host_of(next, host, sizeof host);
+        plat_log("stream %.8s: TorBox's server does not answer, going on from %s", tok, host);
+        free(*url);
+        *url = strdup(next);
+    }
+    free(next);
+    return found;
+}
+
 // A fresh direct link for the stream (after a refusal): updates the stream and the caller's copy.
 static void refresh_link(const char *tok, int reqno, const char *kind, const char *link, char **direct) {
     if (!strcmp(kind, "url")) return;
     char *fresh = malloc(4096), err[300] = "", name[256];
     if (!fresh) return;
     if (!resolve(kind, link, fresh, 4096, name, sizeof name, err, sizeof err)) {
+        leave_failed_server(kind, fresh, 4096);
         free(*direct);
         *direct = strdup(fresh);
-        pthread_mutex_lock(&g_lock);
-        for (int i = 0; i < MAX_STREAMS; i++)
-            if (!strcmp(g_streams[i].token, tok)) {
-                free(g_streams[i].direct);
-                g_streams[i].direct = strdup(fresh);
-            }
-        pthread_mutex_unlock(&g_lock);
+        store_direct(tok, fresh);
         plat_log("stream %.8s #%d: new direct link", tok, reqno);
     } else plat_log("stream %.8s #%d: new link failed: %s", tok, reqno, err);
     memset(fresh, 0, 4096);
@@ -470,7 +619,9 @@ static int64_t serve_range(int fd, stream_t *s, const char *tok, int reqno, cons
     }
     part ring[PARTS_IN_FLIGHT];
     memset(ring, 0, sizeof ring);
-    int64_t nparts = (b - a) / PART_SIZE + 1, next_issue = 0, next_send = 0, sent = 0;
+    const service *sv = service_of(kind, *direct);
+    const int64_t psize = sv->name[0] ? RA_CHUNK : PART_SIZE;
+    int64_t nparts = (b - a) / psize + 1, next_issue = 0, next_send = 0, sent = 0;
     int failed = 0, gone = 0;
     while (next_send < nparts && !failed && !gone) {
         int64_t now = plat_now_ms();
@@ -482,22 +633,28 @@ static int64_t serve_range(int fd, stream_t *s, const char *tok, int reqno, cons
             break;
         }
         // Queue new parts into free ring slots, and restart failed ones once their wait is over.
-        while (next_issue < nparts && next_issue - next_send < PARTS_IN_FLIGHT) {
+        while (next_issue < nparts && next_issue - next_send < sv->conns) {
             part *pt = &ring[next_issue % PARTS_IN_FLIGHT];
-            if (!pt->buf) pt->buf = malloc(PART_SIZE);
+            if (!pt->buf) pt->buf = malloc((size_t)psize);
             if (!pt->buf) {
                 failed = 1;
                 *why = "out of memory";
                 break;
             }
-            pt->start = a + next_issue * PART_SIZE;
-            pt->end = pt->start + PART_SIZE - 1 < b ? pt->start + PART_SIZE - 1 : b;
+            pt->start = a + next_issue * psize;
+            pt->end = pt->start + psize - 1 < b ? pt->start + psize - 1 : b;
+            pt->size = s->size;
             pt->got = 0, pt->tries = 0, pt->state = 0, pt->retry_at_ms = 0;
             next_issue++;
         }
         for (int64_t k = next_send; k < next_issue && !failed; k++) {
             part *pt = &ring[k % PARTS_IN_FLIGHT];
-            if (pt->state == 0 && now >= pt->retry_at_ms && part_start(m, pt, *direct)) {
+            if (pt->state || now < pt->retry_at_ms) continue;
+            pthread_mutex_lock(&g_lock);
+            int go = request_go_locked(s, sv, 1);
+            pthread_mutex_unlock(&g_lock);
+            if (!go) break;
+            if (part_start(m, pt, *direct)) {
                 failed = 1;
                 *why = "could not start a transfer";
             }
@@ -507,7 +664,7 @@ static int64_t serve_range(int fd, stream_t *s, const char *tok, int reqno, cons
         curl_multi_perform(m, &running);
         CURLMsg *msg;
         int left;
-        int refused = 0;
+        int refused = 0, elsewhere = 0;
         while ((msg = curl_multi_info_read(m, &left))) {
             if (msg->msg != CURLMSG_DONE) continue;
             part *pt = NULL;
@@ -522,8 +679,10 @@ static int64_t serve_range(int fd, stream_t *s, const char *tok, int reqno, cons
                 continue;
             }
             // Dropped, stalled or refused: retry the rest of this part; a refusal gets a fresh link first.
-            int refusal = pt->bad || pt->code == 401 || pt->code == 403 || pt->code == 404 || pt->code == 410;
+            int another_file = pt->code == 206 && pt->bad;
+            int refusal = (pt->bad && !another_file) || pt->code == 401 || pt->code == 403 || pt->code == 404 || pt->code == 410;
             refused |= refusal;
+            elsewhere |= sv == &k_torbox && (another_file || server_silent(rc, (int64_t)pt->got));
             if (++pt->tries > PART_TRIES) {
                 failed = 1;
                 *why = "the file server kept failing";
@@ -536,7 +695,8 @@ static int64_t serve_range(int fd, stream_t *s, const char *tok, int reqno, cons
             pt->state = 0;
             pt->retry_at_ms = plat_now_ms() + (pt->tries > 1 ? 1000 : 100);
         }
-        if (refused) refresh_link(tok, reqno, kind, link, direct);
+        if (elsewhere && next_server(tok, direct)) refused = 0;
+        if (refused && !newer_direct(tok, direct)) refresh_link(tok, reqno, kind, link, direct);
         // Send finished parts to the installer, in order.
         while (next_send < next_issue && ring[next_send % PARTS_IN_FLIGHT].state == 2) {
             part *pt = &ring[next_send % PARTS_IN_FLIGHT];
@@ -565,85 +725,143 @@ static int64_t serve_range(int fd, stream_t *s, const char *tok, int reqno, cons
     return sent;
 }
 
-// ---------- read-ahead: the installer reads front to back, so blocks ahead of it are fetched in advance ----------
+// ---------- read-ahead: the installer reads front to back, so what lies ahead of it is fetched in advance ----------
 //
-// One thread per stream keeps up to RA_WIN connections busy, each fetching the next RA_BLOCK block after the
-// lowest position an installer request is reading (`base`). Requests are answered from those blocks; parts outside
-// the window (the installer's first reads near the end of the file) and small reads go through serve_range.
-
-// Real-Debrid's servers answer every request with "Connection: close", so each block costs a new TLS connection;
-// at 8 MiB blocks (~10 new connections a second at 80 MB/s) they started refusing handshakes. 64 MiB blocks make
-// that ~1.5 a second; connection errors halve the number of parallel connections for a while (added back one at a
-// time). A block is served while it fills (`avail`), so the installer never waits for a whole block.
-#define RA_BLOCK (64ll * 1024 * 1024)
-#define RA_WIN 16 // up to 1 GiB of read-ahead
-#define RA_MIN_CONNS 2
-#define RA_TRIES 30
+// One thread per stream runs the service's connections (see service). Each asks for a run of RA_CHUNK chunks, the nearest to
+// the installer that nobody has yet, and keeps its connection open for the next run. A chunk is served while it fills
+// (`avail`), so the installer never waits for a whole one. Parts outside the window (the installer's first reads near the end
+// of the file) and small reads go through serve_range.
+#define RA_WIN 256 // chunks: up to 1 GiB ahead. The installer takes ~900 MB in a burst and then unpacks for ~5 s
 #define RA_IDLE_MS 120000
+#define RA_GIVE_UP_MS 300000 // a chunk that does not get one byte for this long
 
 struct rablock {
-    int64_t idx; // block number, -1 = unused
+    int64_t idx; // chunk number, -1 = unused
     char *buf;
     size_t len, got;
     size_t avail; // bytes the installer may read: `got` as of the last loop (published under g_lock)
-    int state;    // 0 to fetch, 1 fetching, 2 ready, 3 failed
-    int tries;
-    int64_t retry_at_ms;
-    size_t got_at_start; // bytes it had when the current attempt started
-    long code;
-    int bad;
-    CURL *h;
+    int state;    // 0 to fetch, 1 in a request, 2 ready, 3 given up
+    int64_t stuck_ms; // since when nothing of it came, 0 = all is well
 };
 
+typedef struct {
+    CURL *h;     // kept, and its connection with it
+    char *url;   // what the request in flight went to
+    int on;      // a request is in flight
+    struct rablock *win;
+    int64_t k, end, size; // the chunk that is filling, the last one of the request; the whole file's size
+    int64_t came;         // bytes of this request so far
+    int64_t total;        // the file's size as the server says it
+    long code;
+    int bad;
+    int quick, streak; // failures in a row: quick tries first, then a growing wait
+    int64_t retry_at_ms;
+} raconn;
+
 static size_t ra_hdr(char *p, size_t sz, size_t n, void *ud) {
-    struct rablock *bl = ud;
+    raconn *c = ud;
     size_t len = sz * n;
     if (len > 5 && !strncasecmp(p, "HTTP/", 5)) {
         const char *sp = memchr(p, ' ', len);
-        bl->code = sp ? strtol(sp + 1, NULL, 10) : 0;
+        c->code = sp ? strtol(sp + 1, NULL, 10) : 0;
+        c->total = -1;
     }
+    int64_t total = range_total(p, len);
+    if (total >= 0) c->total = total;
     return len;
 }
 
 static size_t ra_body(char *p, size_t sz, size_t n, void *ud) {
-    struct rablock *bl = ud;
-    size_t len = sz * n;
-    if (bl->code != 206) {
-        bl->bad = 1;
+    raconn *c = ud;
+    size_t len = sz * n, done = 0;
+    if (c->code != 206 || c->total != c->size) { // only the asked bytes of this very file may reach the installer
+        c->bad = 1;
         return 0;
     }
-    size_t take = len < bl->len - bl->got ? len : bl->len - bl->got;
-    memcpy(bl->buf + bl->got, p, take);
-    bl->got += take;
-    return take < len ? 0 : len;
+    while (done < len && c->k <= c->end) {
+        struct rablock *bl = &c->win[c->k % RA_WIN];
+        size_t take = len - done < bl->len - bl->got ? len - done : bl->len - bl->got;
+        memcpy(bl->buf + bl->got, p + done, take);
+        bl->got += take, done += take;
+        if (bl->got == bl->len) c->k++;
+    }
+    c->came += (int64_t)done;
+    return done;
 }
 
-static void ra_drop(CURLM *m, struct rablock *bl) {
-    if (!bl->h) return;
-    curl_multi_remove_handle(m, bl->h);
-    curl_easy_cleanup(bl->h);
-    bl->h = NULL;
+// The request is over or not wanted any more: what it did not fill is free for the next (g_lock held).
+static void ra_release(raconn *c) {
+    for (int64_t k = c->k; k <= c->end; k++) {
+        struct rablock *bl = &c->win[k % RA_WIN];
+        if (bl->idx == k && bl->state == 1) bl->state = 0;
+    }
+    c->on = 0;
+}
+
+// The next request: the nearest chunk nobody has, and as many after it as a request may ask for there. Near the installer
+// requests are short, so that its bytes come first; further ahead they grow, because a long one keeps the line full.
+static int ra_claim(const struct rablock *win, const service *sv, int64_t base, int64_t nchunks, int64_t *from, int64_t *to) {
+    int64_t end = base + RA_WIN < nchunks ? base + RA_WIN : nchunks;
+    for (int64_t k = base; k < end; k++) {
+        if (win[k % RA_WIN].state) continue;
+        int64_t run = sv->run_min + (k - base) / sv->conns;
+        if (run > sv->run) run = sv->run;
+        if (k - base >= RA_WIN / 2 && k + run > end && end < nchunks) return 0; // far ahead: only once a whole one fits
+        *from = *to = k;
+        while (*to + 1 < k + run && *to + 1 < end && !win[(*to + 1) % RA_WIN].state && !win[(*to + 1) % RA_WIN].got) ++*to;
+        return 1;
+    }
+    return 0;
+}
+
+static int64_t lowest_pos(const stream_t *s) { // of the installer's open requests, -1 = none (g_lock held)
+    int64_t lo = -1;
+    for (int i = 0; i < 4; i++)
+        if (s->pos[i] >= 0 && (lo < 0 || s->pos[i] < lo)) lo = s->pos[i];
+    return lo;
+}
+
+static int ra_begin(CURLM *m, raconn *c, const char *direct) {
+    if (!c->h && !(c->h = curl_easy_init())) return -1;
+    struct rablock *bl = &c->win[c->k % RA_WIN], *last = &c->win[c->end % RA_WIN];
+    char range[64];
+    snprintf(range, sizeof range, "%lld-%lld", (long long)(c->k * RA_CHUNK + (int64_t)bl->got),
+             (long long)(c->end * RA_CHUNK + (int64_t)last->len - 1));
+    free(c->url);
+    c->url = strdup(direct);
+    c->code = 0, c->bad = 0, c->came = 0, c->total = -1;
+    net_apply_dl(c->h, NULL);
+    curl_easy_setopt(c->h, CURLOPT_URL, direct);
+    curl_easy_setopt(c->h, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(c->h, CURLOPT_RANGE, range);
+    curl_easy_setopt(c->h, CURLOPT_CONNECTTIMEOUT, NO_ANSWER_S);
+    curl_easy_setopt(c->h, CURLOPT_LOW_SPEED_LIMIT, 1L); // not one byte for this long
+    curl_easy_setopt(c->h, CURLOPT_LOW_SPEED_TIME, NO_ANSWER_S);
+    curl_easy_setopt(c->h, CURLOPT_HEADERFUNCTION, ra_hdr);
+    curl_easy_setopt(c->h, CURLOPT_HEADERDATA, c);
+    curl_easy_setopt(c->h, CURLOPT_WRITEFUNCTION, ra_body);
+    curl_easy_setopt(c->h, CURLOPT_WRITEDATA, c);
+    curl_easy_setopt(c->h, CURLOPT_PRIVATE, c);
+    return curl_multi_add_handle(m, c->h) == CURLM_OK ? 0 : -1;
 }
 
 static void *ra_thread(void *arg) {
     stream_t *s = arg;
     char tok[33], kind[12];
+    raconn conn[MAX_CONNS];
+    memset(conn, 0, sizeof conn);
     pthread_mutex_lock(&g_lock);
     snprintf(tok, sizeof tok, "%s", s->token);
     snprintf(kind, sizeof kind, "%s", s->kind);
     char *link = strdup(s->link);
-    if (!s->win) {
-        s->win = calloc(RA_WIN, sizeof *s->win);
-        for (int i = 0; s->win && i < RA_WIN; i++) s->win[i].idx = -1;
-    }
-    struct rablock *win = s->win;
-    int64_t nblocks = (s->size + RA_BLOCK - 1) / RA_BLOCK, size = s->size;
+    struct rablock *win = s->win; // made by serve_window
+    int64_t size = s->size, nchunks = (size + RA_CHUNK - 1) / RA_CHUNK;
+    const service *sv = service_of(kind, s->direct);
     pthread_mutex_unlock(&g_lock);
+    for (int i = 0; i < MAX_CONNS; i++) conn[i].win = win, conn[i].size = size;
     CURLM *m = curl_multi_init();
-    int64_t idle_since = plat_now_ms(), fetched = 0, calm_since = plat_now_ms();
-    int limit = RA_WIN, in_flight = 0; // parallel connections allowed / running
-    int64_t report_ms = plat_now_ms(), fetched_at_report = 0;
-    plat_log("stream %.8s: read-ahead started", tok);
+    int64_t idle_since = plat_now_ms(), report_ms = idle_since, fetched = 0, fetched_at_report = 0;
+    plat_log("stream %.8s: read-ahead started, %d connections%s%s", tok, sv->conns, sv->name[0] ? " to " : "", sv->name);
     while (win && m && link) {
         int64_t now = plat_now_ms();
         pthread_mutex_lock(&g_lock);
@@ -656,128 +874,103 @@ static void *ra_thread(void *arg) {
             pthread_mutex_unlock(&g_lock);
             break;
         }
-        // Slide the window to [base, base + RA_WIN): reuse slots of blocks the installer has passed.
-        int64_t base = s->base, end = base + RA_WIN < nblocks ? base + RA_WIN : nblocks;
+        // Slide the window to [base, base + RA_WIN): a request outside it (the installer jumped) is not wanted any more, and
+        // the places of chunks the installer has passed are used again.
+        int64_t base = s->base, end = base + RA_WIN < nchunks ? base + RA_WIN : nchunks;
+        for (int i = 0; i < sv->conns; i++)
+            if (conn[i].on && (conn[i].k < base || conn[i].end >= end)) {
+                curl_multi_remove_handle(m, conn[i].h);
+                ra_release(&conn[i]);
+            }
         for (int64_t k = base; k < end; k++) {
             struct rablock *bl = &win[k % RA_WIN];
             if (bl->idx == k) continue;
-            if (bl->h) in_flight--;
-            ra_drop(m, bl);
-            bl->idx = k, bl->state = 0, bl->got = 0, bl->avail = 0, bl->tries = 0, bl->retry_at_ms = 0;
-            bl->len = (size_t)(k * RA_BLOCK + RA_BLOCK <= size ? RA_BLOCK : size - k * RA_BLOCK);
+            bl->idx = k, bl->state = 0, bl->got = 0, bl->avail = 0, bl->stuck_ms = 0;
+            bl->len = (size_t)(k * RA_CHUNK + RA_CHUNK <= size ? RA_CHUNK : size - k * RA_CHUNK);
         }
-        int moved = 0;
-        for (int i = 0; i < RA_WIN; i++)
-            if (win[i].avail != win[i].got) s->ra_fetched += (int64_t)(win[i].got - win[i].avail), win[i].avail = win[i].got, moved = 1;
+        int moved = 0, in_flight = 0;
+        int64_t ready = 0, lo = lowest_pos(s);
+        for (int i = 0; i < RA_WIN; i++) {
+            struct rablock *bl = &win[i];
+            if (bl->avail != bl->got) {
+                fetched += (int64_t)(bl->got - bl->avail), s->ra_fetched += (int64_t)(bl->got - bl->avail);
+                bl->avail = bl->got, bl->stuck_ms = 0, moved = 1;
+            }
+            if (bl->idx >= 0 && bl->got == bl->len) bl->state = 2;
+            if (bl->idx >= base) ready += (int64_t)bl->avail;
+        }
         if (moved) pthread_cond_broadcast(&s->cv);
-        {
-            int64_t ready = 0, lo = -1;
-            for (int i = 0; i < RA_WIN; i++)
-                if (win[i].idx >= base) ready += (int64_t)win[i].avail;
-            for (int i = 0; i < 4; i++)
-                if (s->pos[i] >= 0 && (lo < 0 || s->pos[i] < lo)) lo = s->pos[i];
-            if (lo >= base * RA_BLOCK) ready -= lo - base * RA_BLOCK;
-            s->ahead = ready > 0 ? ready : 0;
-        }
-        if (limit < RA_WIN && now - calm_since >= 5000) limit++, calm_since = now; // no connection errors lately
+        if (lo >= base * RA_CHUNK) ready -= lo - base * RA_CHUNK;
+        s->ahead = ready > 0 ? ready : 0;
+        for (int i = 0; i < sv->conns; i++) in_flight += conn[i].on;
         if (now - report_ms >= 10000) { // what limits the speed: few MB ahead = the network, many = the installer
-            int64_t ahead = 0, done_now = fetched;
-            for (int i = 0; i < RA_WIN; i++) {
-                if (win[i].idx < base) continue;
-                ahead += (int64_t)win[i].avail;
-                if (win[i].state == 1) done_now += (int64_t)win[i].got;
-            }
-            int64_t lo = -1;
-            for (int i = 0; i < 4; i++)
-                if (s->pos[i] >= 0 && (lo < 0 || s->pos[i] < lo)) lo = s->pos[i];
-            if (lo >= base * RA_BLOCK) ahead -= lo - base * RA_BLOCK;
-            plat_log("stream %.8s: read-ahead %d/%d connections, %lld MB ready ahead, fetching %.1f MB/s", tok,
-                     in_flight, limit, (long long)(ahead / 1000000),
-                     (done_now - fetched_at_report) / 1e3 / (double)(now - report_ms));
-            report_ms = now, fetched_at_report = done_now;
+            plat_log("stream %.8s: read-ahead %d/%d connections, %lld MB ready ahead, fetching %.1f MB/s", tok, in_flight, sv->conns,
+                     (long long)(s->ahead / 1000000), (fetched - fetched_at_report) / 1e3 / (double)(now - report_ms));
+            report_ms = now, fetched_at_report = fetched;
         }
-        char *direct = s->direct ? strdup(s->direct) : NULL;
-        for (int64_t k = base; k < end && direct && in_flight < limit; k++) {
-            struct rablock *bl = &win[k % RA_WIN];
-            if (bl->state != 0 || now < bl->retry_at_ms) continue;
-            if (!bl->buf) bl->buf = malloc(RA_BLOCK);
-            CURL *c = bl->buf ? curl_easy_init() : NULL;
-            if (!c) break;
-            char range[64];
-            snprintf(range, sizeof range, "%lld-%lld", (long long)(k * RA_BLOCK + (int64_t)bl->got),
-                     (long long)(k * RA_BLOCK + (int64_t)bl->len - 1));
-            net_apply_dl(c, NULL);
-            curl_easy_setopt(c, CURLOPT_URL, direct);
-            curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
-            curl_easy_setopt(c, CURLOPT_RANGE, range);
-            curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1024L);
-            curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 30L);
-            curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, ra_hdr);
-            curl_easy_setopt(c, CURLOPT_HEADERDATA, bl);
-            curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, ra_body);
-            curl_easy_setopt(c, CURLOPT_WRITEDATA, bl);
-            curl_easy_setopt(c, CURLOPT_PRIVATE, bl);
-            bl->code = 0, bl->bad = 0;
-            if (curl_multi_add_handle(m, c) != CURLM_OK) {
-                curl_easy_cleanup(c);
-                break;
-            }
-            bl->h = c, bl->state = 1, bl->got_at_start = bl->got;
-            in_flight++;
+        for (int i = 0; i < sv->conns && s->direct; i++) {
+            raconn *c = &conn[i];
+            if (c->on || now < c->retry_at_ms || !ra_claim(win, sv, base, nchunks, &c->k, &c->end)) continue;
+            int64_t k = c->k;
+            while (k <= c->end && (win[k % RA_WIN].buf || (win[k % RA_WIN].buf = malloc(RA_CHUNK)))) k++;
+            c->end = k - 1; // no more than there is memory for
+            if (c->end < c->k || !request_go_locked(s, sv, c->k <= base + 1)) break;
+            if (ra_begin(m, c, s->direct)) break;
+            for (k = c->k; k <= c->end; k++) win[k % RA_WIN].state = 1;
+            c->on = 1;
         }
-        free(direct);
         pthread_mutex_unlock(&g_lock);
 
-        int running = 0, refused = 0;
+        int running = 0, refused = 0, elsewhere = 0;
+        char *failed_url = NULL;
         curl_multi_perform(m, &running);
         CURLMsg *msg;
         int left;
         while ((msg = curl_multi_info_read(m, &left))) {
             if (msg->msg != CURLMSG_DONE) continue;
-            struct rablock *bl = NULL;
-            curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, (char **)&bl);
+            raconn *c = NULL;
+            curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, (char **)&c);
             CURLcode rc = msg->data.result;
-            pthread_mutex_lock(&g_lock);
-            in_flight--;
-            if (bl) ra_drop(m, bl);
-            else curl_multi_remove_handle(m, msg->easy_handle), curl_easy_cleanup(msg->easy_handle);
-            if (bl && bl->got == bl->len) {
-                s->ra_fetched += (int64_t)(bl->got - bl->avail);
-                bl->state = 2, bl->avail = bl->got;
-                fetched += (int64_t)bl->len;
-            } else if (bl) {
-                int refusal = bl->bad || bl->code == 401 || bl->code == 403 || bl->code == 404 || bl->code == 410;
-                int conn_err = rc == CURLE_SSL_CONNECT_ERROR || rc == CURLE_COULDNT_CONNECT || rc == CURLE_GOT_NOTHING ||
-                               rc == CURLE_COULDNT_RESOLVE_HOST || (rc == CURLE_RECV_ERROR && !bl->got);
-                refused |= refusal;
-                if (conn_err || bl->code == 429 || bl->code == 503) { // the server pushes back: fewer connections
-                    int was = limit;
-                    limit = limit / 2 > RA_MIN_CONNS ? limit / 2 : RA_MIN_CONNS;
-                    calm_since = plat_now_ms();
-                    if (limit < was) plat_log("stream %.8s: read-ahead down to %d connections", tok, limit);
-                }
-                if (bl->got > bl->got_at_start && !conn_err) bl->tries = 0; // it moved: a dropped connection
-                bl->state = ++bl->tries > RA_TRIES ? 3 : 0;
-                int64_t wait = bl->tries == 1 ? 100 : 500ll << (bl->tries < 6 ? bl->tries : 5);
-                bl->retry_at_ms = plat_now_ms() + (wait < 15000 ? wait : 15000);
-                if (bl->tries <= 3 || bl->state == 3)
-                    plat_log("stream %.8s: read-ahead block %lld: %s (HTTP %ld), %s", tok, (long long)bl->idx,
-                             rc == CURLE_OK || rc == CURLE_WRITE_ERROR ? "stopped early" : curl_easy_strerror(rc),
-                             bl->code, bl->state == 3 ? "given up" : "retrying");
+            curl_multi_remove_handle(m, msg->easy_handle); // the connection stays with m, for the next request
+            if (!c) continue;
+            if (c->k > c->end) { // all of it came
+                c->on = 0, c->quick = c->streak = 0, c->retry_at_ms = 0;
+                continue;
             }
+            int another_file = c->code == 206 && c->total != c->size;
+            int refusal = c->code == 401 || c->code == 403 || c->code == 404 || c->code == 410 || (c->bad && !another_file);
+            int64_t t = plat_now_ms(), wait = 200;
+            if (c->came) c->quick = c->streak = 0; // it moved: a dropped connection
+            else if (c->streak || ++c->quick >= 3) wait = ++c->streak < 5 ? c->streak * 1000 : 5000;
+            c->retry_at_ms = t + wait;
+            if (sv == &k_torbox && (server_silent(rc, c->came) || another_file)) elsewhere = 1;
+            if (refusal || (elsewhere && c->streak)) refused = 1; // (no other server left: what TorBox says now)
+            if ((elsewhere || refused) && !failed_url && c->url) failed_url = strdup(c->url);
+            pthread_mutex_lock(&g_lock);
+            struct rablock *bl = &win[c->k % RA_WIN];
+            if (!bl->stuck_ms) bl->stuck_ms = t;
+            int given_up = t - bl->stuck_ms > RA_GIVE_UP_MS;
+            if (given_up) bl->state = 3;
+            if (c->streak <= 1 || given_up)
+                plat_log("stream %.8s: read-ahead at %lld: %s (HTTP %ld), %s", tok, (long long)(c->k * RA_CHUNK + (int64_t)bl->got),
+                         another_file ? "another file" : rc == CURLE_OK || rc == CURLE_WRITE_ERROR ? "stopped early" : curl_easy_strerror(rc),
+                         c->code, given_up ? "given up" : "retrying");
+            ra_release(c);
             pthread_cond_broadcast(&s->cv);
             pthread_mutex_unlock(&g_lock);
         }
-        if (refused) {
-            char *fresh = NULL; // refresh_link also stores the new link in the stream
-            refresh_link(tok, 0, kind, link, &fresh);
-            free(fresh);
-        }
+        if (failed_url && elsewhere && next_server(tok, &failed_url)) refused = 0;
+        if (failed_url && refused && !newer_direct(tok, &failed_url)) refresh_link(tok, 0, kind, link, &failed_url);
+        if (failed_url) memset(failed_url, 0, strlen(failed_url)), free(failed_url);
         curl_multi_poll(m, NULL, 0, 50, NULL);
+    }
+    for (int i = 0; i < MAX_CONNS; i++) {
+        if (conn[i].on && m) curl_multi_remove_handle(m, conn[i].h);
+        if (conn[i].h) curl_easy_cleanup(conn[i].h);
+        if (conn[i].url) memset(conn[i].url, 0, strlen(conn[i].url)), free(conn[i].url);
     }
     pthread_mutex_lock(&g_lock);
     for (int i = 0; win && i < RA_WIN; i++) {
-        if (m) ra_drop(m, &win[i]);
         free(win[i].buf);
         win[i].buf = NULL, win[i].idx = -1, win[i].state = 0;
     }
@@ -796,17 +989,15 @@ static void *ra_thread(void *arg) {
 
 // The window follows the lowest position any open installer request is reading (g_lock held).
 static void ra_update_base(stream_t *s) {
-    int64_t lo = -1;
-    for (int i = 0; i < 4; i++)
-        if (s->pos[i] >= 0 && (lo < 0 || s->pos[i] < lo)) lo = s->pos[i];
-    if (lo >= 0) s->base = lo / RA_BLOCK;
+    int64_t lo = lowest_pos(s);
+    if (lo >= 0) s->base = lo / RA_CHUNK;
 }
 
 // Sends a..b from the read-ahead window. Returns bytes sent; *next is where it stopped (b + 1 when all sent; less
 // when the rest lies outside the window or a block failed, for serve_range to finish); *gone if the installer left.
 static int64_t serve_window(int fd, stream_t *s, const char *tok, int64_t a, int64_t b, int64_t *next, int *gone) {
     *next = a, *gone = 0;
-    char *tmp = malloc(8 * 1024 * 1024);
+    char *tmp = malloc(RA_CHUNK);
     if (!tmp) return 0;
     pthread_mutex_lock(&g_lock);
     int me = -1;
@@ -819,19 +1010,20 @@ static int64_t serve_window(int fd, stream_t *s, const char *tok, int64_t a, int
     }
     s->pos[me] = a;
     ra_update_base(s);
-    if (!s->ra_running) {
+    if (!s->ra_running && (s->win = calloc(RA_WIN, sizeof *s->win))) { // here, so that this very request waits for it already
+        for (int i = 0; i < RA_WIN; i++) s->win[i].idx = -1;
         s->ra_running = 1;
-        if (plat_start_thread(ra_thread, s)) s->ra_running = 0;
+        if (plat_start_thread(ra_thread, s)) free(s->win), s->win = NULL, s->ra_running = 0;
     }
     int64_t off = a, sent = 0;
     while (off <= b && s->ra_running && !s->stopping) {
-        int64_t k = off / RA_BLOCK;
+        int64_t k = off / RA_CHUNK;
         s->pos[me] = off;
         ra_update_base(s);
         if (k >= s->base + RA_WIN) break; // outside the window: another request holds it further back
         struct rablock *bl = s->win ? &s->win[k % RA_WIN] : NULL;
         int64_t waited = plat_now_ms();
-        int64_t need = off - k * RA_BLOCK; // offset inside the block
+        int64_t need = off - k * RA_CHUNK; // offset inside the block
         while (s->ra_running && s->win &&
                !(bl->idx == k && (bl->state == 2 || bl->state == 3 || (int64_t)bl->avail > need)) &&
                plat_now_ms() - waited < 300000) {
@@ -844,8 +1036,7 @@ static int64_t serve_window(int fd, stream_t *s, const char *tok, int64_t a, int
             if (!bl) break;
         }
         if (!bl || bl->idx != k || (int64_t)bl->avail <= need) break; // failed or timed out: serve_range takes over
-        int64_t from = need, to = b - k * RA_BLOCK < (int64_t)bl->avail - 1 ? b - k * RA_BLOCK : (int64_t)bl->avail - 1;
-        if (to - from + 1 > 8 * 1024 * 1024) to = from + 8 * 1024 * 1024 - 1; // tmp holds 8 MiB
+        int64_t from = need, to = b - k * RA_CHUNK < (int64_t)bl->avail - 1 ? b - k * RA_CHUNK : (int64_t)bl->avail - 1;
         size_t n = (size_t)(to - from + 1);
         memcpy(tmp, bl->buf + from, n);
         pthread_mutex_unlock(&g_lock);
@@ -919,10 +1110,12 @@ void stream_handle(http_req *r) {
         http_send(r->fd, 404, "text/plain", "not found", 9, NULL);
         return;
     }
-    if (s->ins == 5) { // the PS5 pulls again after a pause we took for a cancel
+    if (s->ins == 5 || (s->ins == 4 && s->owned)) { // the PS5 pulls again after a pause we took for its end
         s->ins = 2;
+        s->outcome = STREAM_GOES_ON;
         s->ins_err[0] = 0;
         s->ins_finished_ms = 0;
+        s->gone_ms = 0;
         plat_log("install %.8s: the PS5 resumed", tok);
     }
     s->active++;
@@ -1034,76 +1227,10 @@ out:;
     pthread_mutex_unlock(&g_lock);
 }
 
-// ---------- installing: shsrv starts it, a monitor finishes it from the stream's progress ----------
-//
-// The system installer (sceAppInstUtilInstallByPackage) only works from a process spawned into a system image, as
-// shsrv's `pkg_install` does; the same call from this payload is refused (PlayGo 0x80B2116F). So the server asks
-// shsrv, on the console's shell port, to start the install pointed at our stream URL, and reads back the content id
-// it prints. The PS5 then pulls the package from the stream; a monitor thread marks the install done when the whole
-// package has been delivered, or failed if the PS5 stops pulling it.
+// ---------- how an install goes, as far as the pulling shows ----------
 
-#define SHSRV_PORT 2323
-
-// Sends "pkg_install <url>" to shsrv and reads the content id it prints. 0 if shsrv accepted the command.
-static int shsrv_start(const char *url, char *content_id, size_t cidlen, char *err, size_t errlen) {
-    content_id[0] = 0;
-    int port = SHSRV_PORT;
-#ifndef __PROSPERO__
-    const char *env = getenv("TORBOX_SHSRV_PORT"); // host tests run a fake shsrv
-    if (env && atoi(env) > 0) port = atoi(env);
-#endif
-    int sock = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in a;
-    memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET;
-    a.sin_port = htons((unsigned short)port);
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (sock < 0 || connect(sock, (struct sockaddr *)&a, sizeof a)) {
-        if (sock >= 0) close(sock);
-        snprintf(err, errlen, "the console's shell server (shsrv, port %d) is not running", port);
-        return -1;
-    }
-    char cmd[4200];
-    int n = snprintf(cmd, sizeof cmd, "pkg_install %s\nexit\n", url);
-    if (http_send_raw(sock, cmd, (size_t)n)) {
-        close(sock);
-        snprintf(err, errlen, "could not talk to shsrv");
-        return -1;
-    }
-    // Read until the shell closes or the content id appears. shsrv prints "... content_id = [ID] ..." then returns.
-    char buf[8192];
-    size_t got = 0;
-    int64_t t0 = plat_now_ms();
-    while (got + 1 < sizeof buf && plat_now_ms() - t0 < 30000) {
-        struct pollfd pfd = {sock, POLLIN, 0};
-        if (poll(&pfd, 1, 1000) <= 0) {
-            if (strstr(buf, "content_id")) break;
-            continue;
-        }
-        ssize_t r = recv(sock, buf + got, sizeof buf - 1 - got, 0);
-        if (r <= 0) break;
-        got += (size_t)r;
-        buf[got] = 0;
-        if (strstr(buf, "content_id")) break;
-    }
-    close(sock);
-    const char *p = strstr(buf, "content_id = [");
-    if (p) {
-        p += 14;
-        size_t k = strcspn(p, "]");
-        if (k && k < cidlen) {
-            memcpy(content_id, p, k);
-            content_id[k] = 0;
-        }
-    }
-    if (strstr(buf, "command not found") || strstr(buf, "not found")) {
-        snprintf(err, errlen, "this shsrv build has no pkg_install command");
-        return -1;
-    }
-    return 0; // the command was sent; the install proceeds even if no content id was parsed
-}
-
-// Finishes installs the shell started: done once the whole package has been pulled, failed if the PS5 stops pulling.
+// Measures the speeds, and says what the console's reading means: the whole package was pulled, it stopped, or it hung up. The
+// queue decides what comes of it; an install the queue does not know (started by an earlier version) ends here.
 static void *monitor_thread(void *arg) {
     (void)arg;
     int64_t quiet_done = 8000, quiet_stall = 180000; // after the last request: delivered / stopped
@@ -1161,32 +1288,32 @@ static void *monitor_thread(void *arg) {
                 save_streams_locked();
             }
             int64_t quiet = now - (s->last_ms > s->ins_started_ms ? s->last_ms : s->ins_started_ms);
-            int cancelled = s->gone_ms && s->gone_ms >= s->last_ms - 2000 && s->served < s->size;
-            if (delivered && !cancelled && !s->active && quiet > quiet_done) {
-                s->ins = 3;
-                s->ins_finished_ms = now;
-                snprintf(s->ins_status, sizeof s->ins_status, "delivered");
-                save_streams_locked();
-                plat_log("install %.8s: delivered %s (%lld bytes)", s->token, s->name, (long long)s->served);
-            } else if (!delivered && !s->active && s->gone_ms && s->gone_ms >= s->last_ms - 2000 &&
-                       now - s->last_ms > quiet_cancel) {
-                s->ins = 5; // the installer hung up mid-transfer and has not come back: cancelled on the PS5
-                s->ins_finished_ms = now;
+            int hung_up = s->gone_ms && s->gone_ms >= s->last_ms - 2000 && s->served < s->size;
+            int was = s->outcome;
+            s->outcome = STREAM_GOES_ON;
+            if (!s->active && delivered && !hung_up && quiet > quiet_done) {
+                s->outcome = STREAM_DELIVERED;
+                s->ins_err[0] = 0;
+            } else if (!s->active && !delivered && hung_up && now - s->last_ms > quiet_cancel) {
+                s->outcome = STREAM_HUNG_UP; // mid-transfer, and it has not come back: cancelled on the PS5
                 snprintf(s->ins_err, sizeof s->ins_err,
                          "stopped on the PS5 at %.1f of %.1f GB (cancelled there, or the install failed)",
                          s->served / 1e9, s->size / 1e9);
-                save_streams_locked();
-                plat_log("install %.8s: stopped on the PS5 at %lld/%lld", s->token, (long long)s->served,
-                         (long long)s->size);
-            } else if (!delivered && !s->active && quiet > quiet_stall) {
-                s->ins = 4;
-                s->ins_finished_ms = now;
+            }
+            if (!s->active && !delivered && quiet > quiet_stall) {
+                s->outcome = STREAM_STALLED;
                 snprintf(s->ins_err, sizeof s->ins_err,
                          "the PS5 stopped downloading the package at %lld of %lld bytes", (long long)s->served,
                          (long long)s->size);
-                save_streams_locked();
-                plat_log("install %.8s: stalled at %lld/%lld", s->token, (long long)s->served, (long long)s->size);
             }
+            if (s->outcome == was) continue;
+            static const char *const what[] = {"goes on", "delivered", "the PS5 stopped pulling", "the PS5 hung up"};
+            plat_log("install %.8s: %s at %lld/%lld", s->token, what[s->outcome], (long long)s->served, (long long)s->size);
+            if (s->owned || s->outcome == STREAM_GOES_ON) continue;
+            s->ins = s->outcome == STREAM_DELIVERED ? 9 : s->outcome == STREAM_HUNG_UP ? 5 : 4;
+            if (s->ins == 9) snprintf(s->ins_err, sizeof s->ins_err, "Sent to the PS5, but the result could not be confirmed.");
+            s->ins_finished_ms = now;
+            save_streams_locked();
         }
         pthread_mutex_unlock(&g_lock);
     }
@@ -1194,103 +1321,6 @@ static void *monitor_thread(void *arg) {
 }
 
 static void start_monitor(void) { plat_start_thread(monitor_thread, NULL); }
-
-static int install_impl(const char *kind, const char *link, const char *name, sbuf *out, char *err, size_t errlen,
-                        int local, char *token_out) {
-    sbuf tmp;
-    sb_init(&tmp);
-    char token[33] = "";
-    int rc = create_impl(kind, link, name, &tmp, token, err, errlen, local);
-    sb_free(&tmp);
-    if (rc) return -1;
-    pthread_mutex_lock(&g_lock);
-    stream_t *s = NULL;
-    for (int i = 0; i < MAX_STREAMS; i++)
-        if (!strcmp(g_streams[i].token, token)) s = &g_streams[i];
-    if (!s) {
-        pthread_mutex_unlock(&g_lock);
-        snprintf(err, errlen, "stream lost");
-        return -1;
-    }
-    int64_t size = s->size;
-    char ename[800], url[4200];
-    url_encode(s->name, ename, sizeof ename);
-    pthread_mutex_unlock(&g_lock);
-    snprintf(url, sizeof url, "http://127.0.0.1:%d/stream/%s/%s", server_port(), token, ename);
-
-    // The game needs about its package's size, plus the reserve the internal storage keeps while writing.
-    struct statvfs vs;
-    if (!statvfs("/user", &vs)) {
-        double free_b = (double)vs.f_bavail * vs.f_frsize, need = size * 1.2;
-        if (free_b < need) {
-            snprintf(err, errlen, "not enough space on the console: about %.1f GB needed, %.1f GB free", need / 1e9,
-                     free_b / 1e9);
-            pthread_mutex_lock(&g_lock);
-            s->ins = 4;
-            snprintf(s->ins_err, sizeof s->ins_err, "%s", err);
-            s->ins_finished_ms = plat_now_ms();
-            save_streams_locked();
-            pthread_mutex_unlock(&g_lock);
-            return -1;
-        }
-    }
-    pthread_mutex_lock(&g_lock);
-    s->ins = 1;
-    s->ins_started_ms = s->ins_report_ms = s->last_ms = plat_now_ms();
-    save_streams_locked();
-    pthread_mutex_unlock(&g_lock);
-    plat_log("install %.8s: %s, %lld bytes", token, s->name, (long long)size);
-
-    char cid[48] = "";
-    if (shsrv_start(url, cid, sizeof cid, err, errlen)) {
-        plat_log("install %.8s: not started: %s", token, err);
-        pthread_mutex_lock(&g_lock);
-        s->ins = 4;
-        snprintf(s->ins_err, sizeof s->ins_err, "%s", err);
-        s->ins_finished_ms = plat_now_ms();
-        save_streams_locked();
-        pthread_mutex_unlock(&g_lock);
-        return -1;
-    }
-    pthread_once(&g_monitor_once, start_monitor);
-    pthread_mutex_lock(&g_lock);
-    s->ins = 2;
-    s->ins_report_ms = s->last_ms = plat_now_ms();
-    if (cid[0]) snprintf(s->content_id, sizeof s->content_id, "%s", cid);
-    snprintf(s->ins_status, sizeof s->ins_status, "downloading");
-    save_streams_locked();
-    pthread_mutex_unlock(&g_lock);
-    plat_log("install %.8s: started by shsrv%s%s", token, cid[0] ? ", content id " : "", cid);
-    if (token_out) snprintf(token_out, 33, "%s", token);
-    if (out) sb_printf(out, "{\"ok\":true,\"token\":\"%s\"}", token);
-    return 0;
-}
-
-int stream_install(const char *kind, const char *link, const char *name, sbuf *out, char *err, size_t errlen) {
-    return install_impl(kind, link, name, out, err, errlen, 0, NULL);
-}
-
-// Installs a package file that is on this console (a finished download) through shsrv, the way a stream is: the PS5
-// pulls it from this server. token_out (33) gets the stream's token.
-int stream_install_file(const char *path, const char *name, char *token_out, char *err, size_t errlen) {
-    return install_impl("file", path, name, NULL, err, errlen, 1, token_out);
-}
-
-// How an install is going: ins is 0 none, 1 starting, 2 installing, 3 delivered, 4 failed, 5 stopped. 0 when the token
-// is known, -1 when it is not (the stream was removed).
-int stream_state(const char *token, int *ins, long long *done, long long *total, char *err, size_t errlen) {
-    int rc = -1;
-    pthread_mutex_lock(&g_lock);
-    for (int i = 0; i < MAX_STREAMS; i++) {
-        stream_t *s = &g_streams[i];
-        if (!s->token[0] || strcmp(s->token, token)) continue;
-        *ins = s->ins, *done = s->served, *total = s->size;
-        snprintf(err, errlen, "%s", s->ins_err);
-        rc = 0;
-    }
-    pthread_mutex_unlock(&g_lock);
-    return rc;
-}
 
 static void clear_slot_locked(stream_t *s) {
     free(s->link);
@@ -1341,35 +1371,61 @@ int stream_remove(const char *id, int force) {
     return rc;
 }
 
-void stream_list_json(sbuf *out) {
+static void view_locked(const stream_t *s, stream_view *v) {
+    const int64_t now = plat_now_ms();
+    memset(v, 0, sizeof *v);
+    snprintf(v->token, sizeof v->token, "%s", s->token);
+    snprintf(v->kind, sizeof v->kind, "%s", s->kind);
+    snprintf(v->name, sizeof v->name, "%s", s->name);
+    snprintf(v->content_id, sizeof v->content_id, "%s", s->content_id);
+    snprintf(v->status, sizeof v->status, "%s", s->ins_status);
+    snprintf(v->error, sizeof v->error, "%s", s->ins_err);
+    v->size = s->size, v->served = s->served, v->ins_done = s->ins_done, v->ins_total = s->ins_total, v->ahead = s->ahead;
+    v->requests = s->requests, v->active = s->active, v->ins = s->ins, v->outcome = s->outcome;
+    v->idle_s = (now - s->last_ms) / 1000;
+    v->ins_age_s = s->ins ? (now - s->ins_started_ms) / 1000 : -1;
+    v->report_age_s = s->ins ? (now - s->ins_report_ms) / 1000 : -1;
+    v->ins_time_s = s->ins_finished_ms > s->ins_started_ms ? (s->ins_finished_ms - s->ins_started_ms) / 1000 : -1;
+    v->speed = s->speed, v->net_speed = s->net_speed;
+    v->speed_ok = s->sp_n >= 11; // >= 10 s measured
+}
+
+int stream_get(const char *token, stream_view *v) {
     pthread_mutex_lock(&g_lock);
-    int64_t now = plat_now_ms();
-    sb_puts(out, "{\"ok\":true,\"streams\":[");
-    int first = 1;
+    const stream_t *s = find_locked(token);
+    if (s) view_locked(s, v);
+    pthread_mutex_unlock(&g_lock);
+    return s ? 0 : -1;
+}
+
+void stream_view_json(const stream_view *v, sbuf *out) {
+    sb_printf(out, "{\"id\":\"%.8s\",\"kind\":\"%s\",\"size\":%lld,\"served\":%lld,\"requests\":%d,\"active\":%d,"
+                   "\"idle_s\":%lld,\"install\":\"%s\",\"ins_done\":%lld,\"ins_total\":%lld,"
+                   "\"ins_age_s\":%lld,\"report_age_s\":%lld,\"ins_time_s\":%lld,\"speed\":%.0f,"
+                   "\"net_speed\":%.0f,\"ahead\":%lld,\"speed_ok\":%s,\"name\":",
+              v->token, v->kind, v->size, v->served, v->requests, v->active, v->idle_s, iq_state_name(v->ins), v->ins_done,
+              v->ins_total, v->ins_age_s, v->report_age_s, v->ins_time_s, v->speed, v->net_speed, v->ahead,
+              v->speed_ok ? "true" : "false");
+    sb_json_str(out, v->name);
+    sb_puts(out, ",\"status\":");
+    sb_json_str(out, v->status);
+    sb_puts(out, ",\"error\":");
+    sb_json_str(out, v->error);
+    sb_puts(out, ",\"content_id\":");
+    sb_json_str(out, v->content_id);
+}
+
+void stream_list_json(sbuf *out, int first) {
     for (int i = 0; i < MAX_STREAMS; i++) {
-        stream_t *s = &g_streams[i];
-        if (!s->token[0]) continue;
-        sb_printf(out, "%s{\"id\":\"%.8s\",\"kind\":\"%s\",\"size\":%lld,\"served\":%lld,\"requests\":%d,\"active\":%d,"
-                       "\"idle_s\":%lld,\"install\":\"%s\",\"ins_done\":%lld,\"ins_total\":%lld,"
-                       "\"ins_age_s\":%lld,\"report_age_s\":%lld,\"ins_time_s\":%lld,\"speed\":%.0f,"
-                       "\"net_speed\":%.0f,\"ahead\":%lld,\"speed_ok\":%s,\"name\":",
-                  first ? "" : ",", s->token, s->kind, (long long)s->size, (long long)s->served, s->requests, s->active,
-                  (long long)((now - s->last_ms) / 1000), ins_names[s->ins], (long long)s->ins_done,
-                  (long long)s->ins_total, s->ins ? (long long)((now - s->ins_started_ms) / 1000) : -1,
-                  s->ins ? (long long)((now - s->ins_report_ms) / 1000) : -1,
-                  s->ins_finished_ms > s->ins_started_ms ? (long long)((s->ins_finished_ms - s->ins_started_ms) / 1000)
-                                                         : -1,
-                  s->speed, s->net_speed, (long long)s->ahead, s->sp_n >= 11 ? "true" : "false"); // >= 10 s measured
-        sb_json_str(out, s->name);
-        sb_puts(out, ",\"status\":");
-        sb_json_str(out, s->ins_status);
-        sb_puts(out, ",\"error\":");
-        sb_json_str(out, s->ins_err);
-        sb_puts(out, ",\"content_id\":");
-        sb_json_str(out, s->content_id);
+        stream_view v;
+        pthread_mutex_lock(&g_lock);
+        const int show = g_streams[i].token[0] && !g_streams[i].owned;
+        if (show) view_locked(&g_streams[i], &v);
+        pthread_mutex_unlock(&g_lock);
+        if (!show) continue;
+        if (!first) sb_puts(out, ",");
+        stream_view_json(&v, out);
         sb_puts(out, "}");
         first = 0;
     }
-    sb_puts(out, "]}");
-    pthread_mutex_unlock(&g_lock);
 }

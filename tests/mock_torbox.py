@@ -48,6 +48,7 @@ Packages: the hoster link https://real-debrid.com/d/PKG-<name> gives /rdpkg/<num
   /control?rd_dead=<name> makes its link unavailable; /control/stats counts the requests for each file ("pkg").
 """
 import json
+import mmap
 import os
 import re
 import sys
@@ -170,6 +171,9 @@ PM_CLIENT = "pm-client-1"
 PM_DEVICE = "pm-device-secret-1"
 
 PM_TOKENS = {"pm-test-token"}
+LOCAL = {"rate": 0, "host": "", "dead": "", "short": "", "servers": []}
+LOCAL_LOG = []  # one [name, server asked, connection, first byte, last byte, begin, end] for each request of a file of $MOCK_DIR
+LOCAL.update({"tb": "", "pm": ""})  # /control?tb_file=NAME, pm_file=NAME: every TorBox / Premiumize file is this one of $MOCK_DIR
 PM = {"directdl": {}}
 PML = "https://1fichier.com/?PM"
 # hoster link -> [(path, size)] of what Premiumize would download for it
@@ -420,6 +424,10 @@ class Handler(BaseHTTPRequestHandler):
             if i not in PM_FILES:
                 return self.pm_fail("not_found", "File not found.")
             name, size = PM_FILES[i]
+            if LOCAL["pm"]:
+                return self.pm_ok({"id": i, "name": LOCAL["pm"], "size": os.path.getsize(os.path.join(os.environ["MOCK_DIR"], LOCAL["pm"])),
+                                   "created_at": 1764000000, "folder_id": "root", "mime_type": "application/octet-stream",
+                                   "link": "%s/local/%s" % (host, LOCAL["pm"])})
             return self.pm_ok({"id": i, "name": name, "size": size, "created_at": 1764000000, "folder_id": "root",
                                "mime_type": "video/x-matroska", "link": "%s/pmfile/%d/%s" % (host, PM_FILES[i][1], name)})
         if path == "/api/transfer/list":
@@ -454,7 +462,7 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path.startswith("/local/"):
-            return self.serve_local(unquote(u.path[len("/local/"):]))
+            return self.serve_local(unquote(u.path[len("/local/"):]), int(q.get("rate", 0)), int(q.get("drop", 0)))
         if u.path.startswith("/files/"):
             return self.serve_file(u.path, q)
         if u.path.startswith("/rest/1.0/"):
@@ -473,6 +481,19 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/control":
             if "rd_new_links" in q:
                 RD["pkg_from"] = RD["pkg_issued"]
+            if "tb_file" in q:
+                LOCAL["tb"] = q["tb_file"]
+            if "pm_file" in q:
+                LOCAL["pm"] = q["pm_file"]
+            # Files of $MOCK_DIR: bytes a second for each connection; the server TorBox links name; the server that takes no
+            # request any more; the one whose files are a byte short; what TorBox's server list says (HOST@LAT,LNG ..., nearest first)
+            for key in ("host", "dead", "short"):
+                if "local_" + key in q:
+                    LOCAL[key] = q["local_" + key].replace("none", "")
+            if "local_rate" in q:
+                LOCAL["rate"] = int(q["local_rate"])
+            if "tb_servers" in q:
+                LOCAL["servers"] = q["tb_servers"].split()
             if "rd_dead" in q:
                 RD["dead"].add(q["rd_dead"])
             if "title_zip" in q:
@@ -514,6 +535,16 @@ class Handler(BaseHTTPRequestHandler):
             if "rd_deny_refresh" in q:
                 RD["deny_refresh"] = int(q["rd_deny_refresh"])
             return self.send_json(200, {"ok": True})
+        if u.path == "/control/ranges":
+            return self.send_json(200, {"ranges": [r for r in LOCAL_LOG if r[0] == q.get("name")]})
+        if u.path == "/v1/api/speedtest":
+            rows = []
+            for i, row in enumerate(LOCAL["servers"]):
+                server, at = row.split("@")
+                lat, lng = map(float, at.split(","))
+                rows.append({"region": "r%d" % i, "name": "s%d" % i, "domain": "http://" + server, "path": "/t.dat",
+                             "url": "http://%s/t.dat" % server, "closest": i == 0, "coordinates": {"lat": lat, "lng": lng}})
+            return self.send_json(200, {"success": True, "error": None, "detail": "ok", "data": rows})
         if u.path == "/control/stats":
             return self.send_json(200, {"unrestrict": RD["unrestrict"], "tb_requestdl": TB_REQUESTDL,
                                         "pm_directdl": PM["directdl"], "rd_refresh": RD["refresh"],
@@ -525,7 +556,7 @@ class Handler(BaseHTTPRequestHandler):
             RD["pkg"][name] = RD["pkg"].get(name, 0) + 1
             if int(m.group(1)) <= RD["pkg_from"]:
                 return self.send_json(403, {"error": "link expired"})
-            return self.serve_local(name, 3000000 if "slow" in name else 0)
+            return self.serve_local(name, 500000 if "slower" in name else 3000000 if "slow" in name else 0)
         m = re.match(r"^/rdfile/(\d+)/(\d+)/", u.path)
         if m:
             if time.time() - int(m.group(1)) > RD["ttl"]:
@@ -565,6 +596,8 @@ class Handler(BaseHTTPRequestHandler):
             if not f:
                 return self.fail(404, "FILE_NOT_FOUND", "File not found.")
             size = f["size"]
+        if LOCAL["tb"]:
+            return self.send_json(200, {"success": True, "error": None, "detail": "ok", "data": "%s/local/%s" % (LOCAL["host"] and "http://" + LOCAL["host"] or host, LOCAL["tb"])})
         extra = "&drop=%d" % (7 * MIB) if kind == "webdl" else ""
         if kind == "torrents":
             sid = str(item["id"])
@@ -710,23 +743,40 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def serve_local(self, name, rate=0):
-        """A real file from $MOCK_DIR (archives for the unpack tests), with Range support."""
-        with open(os.path.join(os.environ["MOCK_DIR"], os.path.basename(name)), "rb") as f:
-            data = f.read()
-        start, end, code = 0, len(data) - 1, 200
+    def serve_local(self, name, rate=0, drop=0):
+        """A real file from $MOCK_DIR (archives, packages), with Range support. rate: bytes a second; drop: the connection ends
+        after that many bytes."""
+        name, server, rate = os.path.basename(name), self.headers.get("Host", "").split(":")[0], rate or LOCAL["rate"]
+        if server and server == LOCAL["dead"]:  # hangs up without a word
+            self.close_connection = True
+            return
+        with open(os.path.join(os.environ["MOCK_DIR"], name), "rb") as f:
+            data = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        size = len(data) - (server == LOCAL["short"])
+        start, end, code = 0, size - 1, 200
         m = re.match(r"bytes=(\d*)-(\d*)$", self.headers.get("Range") or "")
         if m:
             start = int(m.group(1) or 0)
-            end = min(int(m.group(2)) if m.group(2) else len(data) - 1, len(data) - 1)
+            end = min(int(m.group(2)) if m.group(2) else size - 1, size - 1)
             code = 206
         self.send_response(code)
         if code == 206:
-            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, len(data)))
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
         self.send_header("Content-Length", str(end - start + 1))
         self.end_headers()
         if self.command == "HEAD":
             return
+        row = [name, server, self.client_address[1], start, end, time.time(), 0]
+        LOCAL_LOG.append(row)
+        try:
+            self.send_local(data, start, end, rate, drop)
+        finally:
+            row[6] = time.time()
+
+    def send_local(self, data, start, end, rate, drop):
+        if drop and end - start + 1 > drop:
+            end = start + drop - 1
+            self.close_connection = True
         if not rate:
             self.wfile.write(data[start : end + 1])
             return

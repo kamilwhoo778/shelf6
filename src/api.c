@@ -358,39 +358,44 @@ static void route_install_check(http_req *r) {
     free(c);
 }
 
-// Install a .pkg while it downloads: kind rd/ad/url with url=, or a TorBox kind with id= and file_id=; name=.
+// Install a .pkg from its link: adds it to the queue. accept= has the codes of the questions the player said yes to.
 static void route_install(http_req *r) {
-    char kind[16], id[32], file_id[32], name[256], err[300] = "";
-    char *url = malloc(8192);
-    if (!url) return;
-    form_get(r->body, "kind", kind, sizeof kind);
-    form_get(r->body, "url", url, 8192);
-    form_get(r->body, "id", id, sizeof id);
-    form_get(r->body, "file_id", file_id, sizeof file_id);
-    form_get(r->body, "name", name, sizeof name);
-    if (!strcmp(kind, "torrents") || !strcmp(kind, "webdl") || !strcmp(kind, "usenet"))
-        snprintf(url, 8192, "%lld:%lld", atoll(id), atoll(file_id));
+    inst_source s;
+    char token[33], accept[128];
+    if (install_source(r, &s)) {
+        json_err(r->fd, 500, "Out of memory.");
+        return;
+    }
+    form_get(r->body, "accept", accept, sizeof accept);
     sbuf b;
     sb_init(&b);
-    if (stream_install(kind, url, name, &b, err, sizeof err)) json_err(r->fd, 400, err);
-    else http_send_json(r->fd, 200, &b);
-    memset(url, 0, 8192);
-    free(url);
+    int status = iq_add(&s, accept, token, &b);
+    http_send_json(r->fd, status, &b);
     sb_free(&b);
+    free_source(&s);
+}
+
+// The player's answer to an install that asks at its turn: id, go=1 (install it) or 0 (take it off the list).
+static void route_install_answer(http_req *r) {
+    char id[64], go[8];
+    form_get(r->body, "id", id, sizeof id);
+    form_get(r->body, "go", go, sizeof go);
+    if (iq_answer(id, go[0] == '1')) json_err(r->fd, 409, "That install is not waiting for an answer.");
+    else json_ok(r->fd);
 }
 
 static void route_stream_remove(http_req *r) {
     char id[64], force[8];
     form_get(r->body, "id", id, sizeof id);
     form_get(r->body, "force", force, sizeof force);
-    if (stream_remove(id, force[0] == '1')) json_err(r->fd, 409, "it is still running: use Stop");
+    if (iq_remove(id, force[0] == '1')) json_err(r->fd, 409, "it is still running: use Stop");
     else json_ok(r->fd);
 }
 
 static void route_streams(http_req *r) {
     sbuf b;
     sb_init(&b);
-    stream_list_json(&b);
+    iq_list_json(&b);
     http_send_json(r->fd, 200, &b);
     sb_free(&b);
 }
@@ -891,6 +896,7 @@ void api_handle(http_req *r) {
     else if (post && !strcmp(p, "stream")) route_stream_create(r);
     else if (post && !strcmp(p, "install")) route_install(r);
     else if (post && !strcmp(p, "install/check")) route_install_check(r);
+    else if (post && !strcmp(p, "install/answer")) route_install_answer(r);
     else if (post && !strcmp(p, "installer/attach")) inst_attach(r);
     else if (post && !strcmp(p, "stream/remove")) route_stream_remove(r);
     else if (get && !strcmp(p, "streams")) route_streams(r);

@@ -21,6 +21,12 @@ int tb_get(const char *path_and_query, const char *key, sbuf *body, char *err, s
     return status;
 }
 
+int tb_get_public(const char *path_and_query, long timeout_ms, sbuf *body) {
+    char url[1024];
+    snprintf(url, sizeof url, "%s/%s", g_api_base, path_and_query);
+    return net_get_within(url, timeout_ms, body);
+}
+
 // Puts TorBox's "detail" (or "error") of a failed response into err.
 static void api_error(const sbuf *b, int status, char *err, size_t errlen) {
     char detail[300] = "", code[64] = "";

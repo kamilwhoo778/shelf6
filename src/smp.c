@@ -7,7 +7,7 @@
 //   2 finds what can be installed in the files of finished downloads (a job's output, see dl_outputs): PKGs, game
 //     folders and images, through SMP's `packages` listing; without SMP, .pkg files by their extension
 //   3 installs them: a PKG through SMP's package queue, a game folder or image through `sources/install` into the
-//     homebrew folder of the chosen drive, and, without SMP, a PKG through shsrv's pkg_install (stream.c)
+//     homebrew folder of the chosen drive, and, without SMP, a PKG through the console's own installer (instqueue.c)
 //   4 refuses what is not safe (no room, already installed, a patch without its game, files still being written)
 //   5 when the setting is on, installs finished PKGs by itself, and removes an installed item's downloaded files,
 //     but only after it has confirmed the installation, and never on doubt
@@ -298,7 +298,7 @@ typedef struct {
     int state;
     char error[300], note[120];
     char dest[1024];           // a folder or image: the homebrew folder it goes to
-    char token[33];            // installing through shsrv: the stream's token
+    char token[33];            // installing through the console's own installer: its token in the install queue
     long long smp_job;         // the SMP storage job that does it
     int cancel_requested, auto_tried, q_completed_seen, queued_in_smp, ok_evidence;
     int was_head, q_ahead;     // seen as the entry the queue is working on; how many entries were ahead of it when last seen
@@ -1609,7 +1609,7 @@ static int verify_item(const item *it, char *why, size_t wlen, long long *seen) 
         snprintf(why, wlen, "The installation could not be confirmed.");
         return V_UNKNOWN;
     }
-    if (it->token[0]) return verify_from_records(it, why, wlen, seen); // installed through shsrv: only the records can say
+    if (it->token[0]) return verify_from_records(it, why, wlen, seen); // installed by the console itself: only the records can say
     smp_resp r;
     int ok = game_info(it->title_id, &r);
     if (!ok) { // SMP gave no answer: the console's records are the cross-check
@@ -1757,7 +1757,7 @@ static void item_json(sbuf *b, const item *it, const caps_t *caps) {
     sb_puts(b, ",\"warning\":");
     sb_json_str(b, bs ? "The base game is not installed" : "");
     sb_printf(b, ",\"can_install\":%s,\"via\":\"%s\"", can ? "true" : "false",
-              is_pkg && !caps_usable(caps) ? "shsrv" : "shadowmountplus");
+              is_pkg && !caps_usable(caps) ? "console" : "shadowmountplus");
     sb_printf(b, ",\"cleanup\":\"%s\",\"deleted_after_install\":%s,\"confirmed\":%s,\"deleting\":%s,\"partial\":%s,\"kept_reason\":", cleanup_names[it->cleanup],
               it->cleanup == CL_DELETED ? "true" : "false", it->confirmed ? "true" : "false", it->deleting ? "true" : "false",
               it->partial ? "true" : "false");
@@ -2098,11 +2098,9 @@ static int add_checked(const char *path, const char *dest_arg, int confirm, int 
     } else {
         int base = -1, bs = base_status_locked(it, &base);
         if (bs == 2) refuse(r, 409, "base_missing", "The base game is not installed.");
-        else if (bs == 1 && base_first && !caps_usable(&caps)) // two installs through shsrv would start at once
-            refuse(r, 409, "base_first_needs_smp", "Install the base game first, then this.");
         else if (bs == 1 && !base_first) {
             refuse(r, 409, "base_missing", "The base game is not installed.");
-            r->offer_base = caps_usable(&caps); // without ShadowMountPlus there is no queue to put it ahead in
+            r->offer_base = 1;
             snprintf(r->base_path, sizeof r->base_path, "%s", g_items[base].path);
         } else rc = 0;
         if (rc == 0 && bs == 1) snprintf(r->base_path, sizeof r->base_path, "%s", g_items[base].path);
@@ -2200,7 +2198,7 @@ int smp_add(const char *path, const char *dest, int confirm, int base_first, sbu
     caps_copy(&caps);
     sb_puts(out, "{\"ok\":true,\"state\":\"starting\",\"path\":");
     sb_json_str(out, path);
-    sb_printf(out, ",\"via\":\"%s\"}", caps_usable(&caps) ? "shadowmountplus" : "shsrv");
+    sb_printf(out, ",\"via\":\"%s\"}", caps_usable(&caps) ? "shadowmountplus" : "console");
     return 200;
 }
 
@@ -2394,20 +2392,27 @@ static void run_install(const char *path) {
                 if (!running) start_queue();
             }
             resp_free(&r);
-        } else { // no ShadowMountPlus: the console's own installer through shsrv, pulling the file from this server
+        } else { // no ShadowMountPlus: the console's own installer, pulling the file from this server
             char token[33] = "", err[300] = "";
-            if (stream_install_file(path, it->name, token, err, sizeof err)) item_set_failed(path, err);
-            else {
+            inst_source src = {.kind = "file", .link = (char *)path, .local = 1};
+            snprintf(src.name, sizeof src.name, "%s", it->name);
+            sbuf out;
+            sb_init(&out);
+            if (iq_add(&src, "", token, &out) != 200) {
+                if (out.data) jstr(out.data, "error", err, sizeof err);
+                item_set_failed(path, err[0] ? err : "The install could not be started.");
+            } else {
                 pthread_mutex_lock(&g_lock);
                 item *x = find_item_locked(path);
                 if (x) {
-                    x->state = IS_INSTALLING;
+                    x->state = IS_QUEUED;
                     snprintf(x->token, sizeof x->token, "%s", token);
                     x->total = it->size;
                     g_revision++;
                 }
                 pthread_mutex_unlock(&g_lock);
             }
+            sb_free(&out);
         }
         free(snap);
         return;
@@ -2498,7 +2503,7 @@ static void run_cancel(const char *path) {
     int remove_one = 0;      // take it out of SMP's queue
     long long job = 0;       // cancel this SMP job
     int clear_ours = 0;      // cancel everything of ours that waits in SMP's queue
-    char tokens[16][33];     // stop these shsrv installs
+    char tokens[16][33];     // stop these installs of the console's own installer
     int ntok = 0;
     char waiting[32][1024];  // ours that wait in SMP's queue
     int nwaiting = 0;
@@ -2578,7 +2583,7 @@ static void run_cancel(const char *path) {
         smp_post("games/storage/cancel", req, &r);
         resp_free(&r);
     }
-    for (int i = 0; i < ntok; i++) stream_remove(tokens[i], 1);
+    for (int i = 0; i < ntok; i++) iq_remove(tokens[i], 1);
 }
 
 // POST /api/installs/cancel: path names one item; none cancels the install that runs and everything waiting.
@@ -2759,31 +2764,38 @@ static void apply_smp(const curjob *others, int nothers) {
     }
 }
 
-// Installs started through shsrv: the stream tells how far the console has pulled the package.
+// Installs through the console's own installer: the install queue tells how they go.
 static void apply_streams(void) {
+    char held[8][33]; // an update or DLC whose game did not install: it fails here, so the queue need not keep it
+    int nheld = 0;
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < g_nitems; i++) {
         item *it = &g_items[i];
-        if (!it->token[0] || it->state != IS_INSTALLING || it->verifying) continue;
+        if (!it->token[0] || (it->state != IS_INSTALLING && it->state != IS_QUEUED) || it->verifying) continue;
         int ins = 0;
         long long done = 0, total = 0;
-        char err[200] = "";
-        if (stream_state(it->token, &ins, &done, &total, err, sizeof err)) {
+        char err[300] = "";
+        if (iq_state(it->token, &ins, &done, &total, err, sizeof err)) {
             finish_stopped_locked(it, "The install was removed.", 0);
-        } else if (ins == 3) {
-            // The console took the whole package; the install itself says nothing of how it went. What it left in its
-            // own records (installed.c) is looked at for a while: process_verifications decides.
+        } else if (ins == 3 || ins == 9) {
+            // The console took the whole package. What it left in its own records (installed.c) is looked at for a while,
+            // with what a deletion needs to know: process_verifications decides.
             it->ok_evidence = 1;
             it->verifying = 1;
             it->verify_deadline_ms = now_ms() + verify_ms() * 4;
             it->next_check_ms = 0;
             it->done = it->total;
-        } else if (ins == 4 || ins == 5) {
+        } else if (ins == 4 || ins == 5 || ins == 10) {
             finish_stopped_locked(it, err[0] ? err : "The console stopped the install.", ins == 5 && it->cancel_requested);
-        } else it->done = done, it->total = total;
+            if (ins == 10 && nheld < 8) snprintf(held[nheld++], sizeof held[0], "%s", it->token);
+        } else {
+            it->state = ins == 1 || ins == 2 || ins == 8 ? IS_INSTALLING : IS_QUEUED;
+            it->done = done, it->total = total;
+        }
     }
     g_revision++;
     pthread_mutex_unlock(&g_lock);
+    for (int i = 0; i < nheld; i++) iq_remove(held[i], 0);
 }
 
 // Another install or a running one that uses files at or inside path, or that path lies in: they must stay. skip is the
@@ -2820,8 +2832,8 @@ static void clean_up(const char *path) {
         free(snap);
         return;
     }
-    // Without a usable ShadowMountPlus there is no queue to ask: its installs cannot exist, and a stream or shsrv install
-    // that still reads the file is an item that is busy or verifying (checked by in_use_locked above).
+    // Without a usable ShadowMountPlus there is no queue to ask: its installs cannot exist, and an install that still
+    // reads the file is an item that is busy or verifying (checked by in_use_locked above).
     pthread_mutex_lock(&g_lock);
     int has_queue = caps_usable(&g_caps);
     pthread_mutex_unlock(&g_lock);

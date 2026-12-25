@@ -2,12 +2,30 @@
 # Direct install: the service (host build), the installer helper it starts through the payload loader, the checks, the queue
 # and the result. tests/fake_loader.py plays the loader and the console, tests/mock_torbox.py serves the packages. It uses
 # its own ports and folders, so it can run beside tests/test_host.sh.
+#
+#   tests/test_direct_install.sh [PART...]    PART: start, queue, result, reads, away, speed, servers (all of them without one)
+#
+# The parts do not depend on each other: they run at the same time, each with its own service, console and ports.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 bin=$here/build/host/debrid-manager
 [[ -x $bin && -x $here/build/host/pkg-installer ]] || "$here/build.sh" host
+if [[ ${DM_PART:-} == '' ]]; then
+    (($#)) || set -- start queue result reads away speed servers
+    out=$(mktemp -d "${TMPDIR:-/tmp}/direct-install.XXXXXX")
+    jobs=() failed=0
+    for p; do DM_PART=$p bash "${BASH_SOURCE[0]}" > "$out/$p.log" 2>&1 & jobs+=($!); done
+    trap 'kill ${jobs[@]} 2>/dev/null || true' INT TERM
+    for i in "${!jobs[@]}"; do wait "${jobs[$i]}" || failed=$((failed + 1)); done
+    for p; do echo "--- $p"; cat "$out/$p.log"; done
+    rm -rf "$out"
+    if ((failed)); then echo "$failed PART(S) FAILED"; exit 1; fi
+    echo "all direct-install checks passed"
+    exit 0
+fi
+case $DM_PART in start) n=0;; queue) n=1;; result) n=2;; reads) n=3;; away) n=4;; speed) n=5;; servers) n=6;; *) echo "no part $DM_PART" >&2; exit 1;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/direct-install.XXXXXX")
-mport=18865 port=18180 lport=18421 smpport=18441
+mport=$((18865 + n)) port=$((18180 + n)) lport=$((18421 + n)) smpport=$((18441 + n))
 base=http://127.0.0.1:$port
 served=$work/served con=$work/console user=$work/user brew=$work/homebrew app=$work/app
 pids=() app_pid=
@@ -49,8 +67,8 @@ start_app() {
         TORBOX_UPDATE_URL=http://127.0.0.1:$mport/gitlab/api/v4/projects/90242554/releases?per_page=5 \
         TORBOX_APP_DIR="$app" TORBOX_DOWNLOADS="$work/dl" TORBOX_ROOTS="$work" TORBOX_PORT=$port TORBOX_LEGACY_PORT=0 \
         DEBRID_HOMEBREW_DIR="$brew" DEBRID_SMP_PORT=$smpport DEBRID_LOADER_PORT=$lport DEBRID_TEST_USER="$user" DEBRID_TEST_APP_DB="$work/app.db" \
-        DEBRID_TEST_FREE_FILE="$work/free" DEBRID_SPACE_RESERVE=0 DEBRID_INSTALL_ATTACH_MS=2000 DEBRID_INSTALL_CALL_MS=2000 \
-        DEBRID_INSTALL_CONFIRM_MS=2500 TORBOX_INSTALL_QUIET_MS=1500 TORBOX_INSTALL_STALL_MS=6000 TORBOX_INSTALL_CANCEL_MS=2000 \
+        DEBRID_MANAGER_PORT=1 DEBRID_TEST_FREE_FILE="$work/free" TORBOX_TEST_NET_DOWN_FILE="$work/net-down" DEBRID_SPACE_RESERVE=0 DEBRID_INSTALL_ATTACH_MS=2000 DEBRID_INSTALL_CALL_MS=2000 \
+        DEBRID_INSTALL_CONFIRM_MS=2500 DEBRID_INSTALL_RETRY_MS=1000 TORBOX_INSTALL_QUIET_MS=1500 TORBOX_INSTALL_STALL_MS=6000 TORBOX_INSTALL_CANCEL_MS=2000 \
         TORBOX_INSTALL_SAVE_MS=300 "$bin" >> "$work/app.log" 2>&1 &
     app_pid=$!
     for _ in $(seq 50); do curl -s "$base/api/status" > /dev/null && return; sleep 0.1; done
@@ -72,6 +90,7 @@ ready() { get "install/selftest?what=ready"; }
 
 start_app
 
+if [[ $DM_PART == start ]]; then
 # ---------- starting the helper ----------
 r=$(ready)
 check "helper: no loader says so and offers the download" has "$r" 'The payload loader (port 9021) is not running. Start it, or download the file instead.'
@@ -171,8 +190,370 @@ r=$(chk nothere.pkg)
 check "check: a dead link says why" bash -c "[[ \$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); print(d[\"ok\"], bool(d[\"error\"]))' '$r') == 'False True' ]]"
 r=$(post install/check -d kind=nope -d url=http://x/y.pkg)
 check "check: a bad kind is refused" has "$r" 'kind must be'
+fi
+
+[[ $DM_PART == start ]] || start_loader
+echo "/user 1000000000000" > "$work/free"
+
+
+# ---------- the queue ----------
+ctl() { curl -s "http://127.0.0.1:$mport/control?$1" > /dev/null; }
+add() { # NAME [ACCEPTED CODES] [SHOWN NAME]: the answer, then its HTTP status on a line of its own
+    post install -w '\n%{http_code}' -d kind=rd --data-urlencode "url=$RDP$1" --data-urlencode "name=${3:-$1}" -d "accept=${2:-}"
+}
+status_of() { tail -1 <<<"$1"; }
+field_of() { head -1 <<<"$1" | jq_ "$2"; }
+q() { get streams | python3 -I -c "import json,sys; d=json.load(sys.stdin); print(next((x[sys.argv[2]] for x in d['streams'] if x['name']==sys.argv[1]), 'none'))" "$1" "$2"; }
+wait_q() { # NAME STATE SECONDS
+    for _ in $(seq $(($3 * 10))); do [[ $(q "$1" install) == "$2" ]] && return 0; sleep 0.1; done
+    echo "     $1 is $(q "$1" install) ($(q "$1" error)), not $2"; return 1
+}
+qid() { q "$1" id; }
+began() { grep '^begin ' "$con/console.log" | cut -d' ' -f2- | tr '\n' ' '; } # what the console started, in order
+one_at_a_time() { python3 -I - "$con/console.log" <<'EOF'
+import sys
+running, most = 0, 0
+for l in open(sys.argv[1]):
+    running += l.startswith("begin ") - l.startswith("end ")
+    most = max(most, running)
+sys.exit(0 if most == 1 else 1)
+EOF
+}
+fresh() { : > "$con/console.log"; : > "$con/installs.txt"; for i in $(get streams | jq_ "' '.join(x['id'] for x in d['streams'])"); do post stream/remove -d id="$i" -d force=1 > /dev/null; done; }
+S=4000000 # with "slow" in its name this takes over a second: time to add others behind it
+
+if [[ $DM_PART == queue ]]; then
+mkpkg slow-a.pkg PPSA71001 base 01.000 $S; mkpkg b.pkg PPSA71002 base 01.000; mkpkg c.pkg PPSA71003 base 01.000
+r=$(add slow-a.pkg)
+check "queue: an added package gets a token and waits its turn" test "$(status_of "$r") $(field_of "$r" "len(d['token']), d['state']")" = '200 32 waiting'
+add b.pkg > /dev/null; add c.pkg > /dev/null
+r=$(add b.pkg)
+check "queue: the same package twice is refused (in_list)" test "$(status_of "$r") $(field_of "$r" "d['code'] + ' ' + d['error']")" = '409 in_list This package is already in the list.'
+check "queue: the others wait while one installs" bash -c "[[ '$(q b.pkg install) $(q c.pkg install)' == 'waiting waiting' ]]"
+check "queue: three added, all installed" bash -c "$(declare -f q get wait_q); base=$base; wait_q c.pkg installed 20 && wait_q b.pkg installed 1 && wait_q slow-a.pkg installed 1"
+check "queue: three added, never two running at once" one_at_a_time
+check "queue: first come, first served" test "$(began)" = 'slow-a.pkg b.pkg c.pkg '
+check "result: finished and in the records is installed" test "$(q b.pkg install)" = installed
+check "install: the PS5's reads were exact" test "$(grep -c ' ok ' "$con/installs.txt")" = 3
+
+fresh
+mkrec PPSA71010 base 01.000
+mkpkg slower-d.pkg PPSA71004 base 01.000 $S; mkpkg u10.pkg PPSA71010 patch 01.005; mkpkg b10.pkg PPSA71010 base 01.001
+mkpkg b11.pkg PPSA71011 base 01.000; mkpkg u11.pkg PPSA71011 patch 01.002; mkpkg l11.pkg PPSA71011 dlc 01.000
+r=$(add u11.pkg)
+check "queue: an update without its game is refused, and says what it is" test "$(status_of "$r") $(field_of "$r" "d['code'], d['needs_confirmation'], d['kind'], d['title_id']")" = '409 base_missing False patch PPSA71011'
+r=$(add b10.pkg)
+check "queue: a question comes back before anything is added" test "$(status_of "$r") $(field_of "$r" "d['code'], d['needs_confirmation'], [q['code'] for q in d['questions']]") $(q b10.pkg install)" = "409 replaces True ['replaces'] none"
+add slower-d.pkg > /dev/null; add u10.pkg > /dev/null; add b10.pkg replaces > /dev/null; add b11.pkg > /dev/null
+r=$(add u11.pkg)
+check "queue: a base that is waiting lets its update through" test "$(status_of "$r")" = 200
+add l11.pkg > /dev/null
+stop_app; start_app
+check "queue: waiting entries survive a restart, in order" bash -c "[[ \$(curl -s $base/api/streams | python3 -I -c \"import json,sys; print(' '.join(x['name'] for x in json.load(sys.stdin)['streams']))\") == 'slower-d.pkg u10.pkg b10.pkg b11.pkg u11.pkg l11.pkg' ]]"
+wait_q l11.pkg installed 30 || true
+check "queue: a base added last still goes before its update" test "$(began)" = 'slower-d.pkg b10.pkg u10.pkg b11.pkg u11.pkg l11.pkg '
+check "queue: ... and never two at once across the restart" one_at_a_time
+
+fresh
+mkpkg slow-e.pkg PPSA71020 base 01.000 $S; mkpkg f.pkg PPSA71021 base 01.000; mkpkg g.pkg PPSA71022 base 01.000; mkpkg h.pkg PPSA71023 base 01.000
+add slow-e.pkg > /dev/null; add f.pkg > /dev/null; add g.pkg > /dev/null; add h.pkg > /dev/null
+mkrec PPSA71021 base 01.000; mkrec PPSA71022 base 01.000 # installed some other way while they wait
+check "queue: a new question at its turn holds it, and the next one goes" bash -c "$(declare -f q get wait_q); base=$base; wait_q h.pkg installed 20 && wait_q f.pkg needs_answer 1 && wait_q g.pkg needs_answer 1"
+check "queue: ... with the question" test "$(get streams | jq_ "[x['questions'] for x in d['streams'] if x['name']=='f.pkg'][0][0]['code']")" = already_installed
+r=$(post install/answer -d id="$(qid h.pkg)" -d go=1)
+check "queue: an answer to one that asks nothing is refused" has "$r" '"ok":false'
+post install/answer -d id="$(qid g.pkg)" -d go=0 > /dev/null
+post install/answer -d id="$(qid f.pkg)" -d go=1 > /dev/null
+check "queue: go=1 starts a held one" wait_q f.pkg installed 10
+check "queue: ... go=0 removes it" test "$(q g.pkg install) $(began)" = 'none slow-e.pkg h.pkg f.pkg '
+
+fresh
+mkpkg slow-i.pkg PPSA71030 base 01.000 $S; mkpkg refuse-j.pkg PPSA71031 base 01.000; mkpkg uj.pkg PPSA71031 patch 01.002; mkpkg j.pkg PPSA71031 base 01.000; mkpkg k.pkg PPSA71032 base 01.000
+add slow-i.pkg > /dev/null; add refuse-j.pkg > /dev/null; add uj.pkg > /dev/null; add k.pkg > /dev/null
+check "queue: a failed base holds its update and not another game" bash -c "$(declare -f q get wait_q); base=$base; wait_q k.pkg installed 20 && wait_q uj.pkg held 1"
+check "result: a refused install shows the PS5's code" test "$(q refuse-j.pkg install) $(q refuse-j.pkg error)" = 'failed The PS5 reported error 80B2116F.'
+check "queue: ... and says why the update is held" test "$(q uj.pkg error)" = 'The base game was not installed.'
+add j.pkg > /dev/null
+check "queue: ... it goes on when that base is added again" wait_q uj.pkg installed 10
+
+fresh
+mkpkg slower-m.pkg PPSA71040 base 01.000 $S; mkpkg dead.pkg PPSA71041 base 01.000; mkpkg n.pkg PPSA71042 base 01.000; mkpkg odd.pkg PPSA71043 base 01.000
+odd=$'Sp\ti"l \xe3\x82\xb2\xe3\x83\xbc\xe3\x83\xa0 '"'"'x'"'"'.pkg'; shown=$'Sp_i_l \xe3\x82\xb2\xe3\x83\xbc\xe3\x83\xa0 '"'"'x'"'"'.pkg'
+python3 -I -c 'import json,sys; json.dump({sys.argv[2]: "odd.pkg"}, open(sys.argv[1], "w"))' "$served/names.json" "$shown"
+add slower-m.pkg > /dev/null; add dead.pkg > /dev/null; add n.pkg > /dev/null; add odd.pkg "" "$odd" > /dev/null
+ctl rd_dead=dead.pkg
+stop_app; start_app
+check "queue: a dead link at its turn fails with the provider's reason, and the next one goes" bash -c "$(declare -f q get wait_q); base=$base; wait_q n.pkg installed 20 && wait_q dead.pkg failed 1 && [[ -n \$(q dead.pkg error) ]]"
+check "queue: a name with a tab, quotes and Japanese letters installs and survives a restart" wait_q "$shown" installed 10
+
+fresh
+mkpkg slower-o.pkg PPSA71050 base 01.000 $S; mkpkg p.pkg PPSA71051 base 01.000
+add slower-o.pkg > /dev/null; add p.pkg > /dev/null
+touch "$work/net-down" # the service also closes its socket now, until the network is back (rest mode)
+for _ in $(seq 100); do grep -q '^end slower-o.pkg' "$con/console.log" && break; sleep 0.1; done
+sleep 1
+check "queue: without a network the next one waits, and nothing is started for it" test "$(began)" = 'slower-o.pkg '
+check "queue: ... and it says what it waits for" grep -rq 'Waiting for the network\.' "$app" --include='*install*' --include='*stream*'
+rm "$work/net-down"
+check "queue: ... it starts by itself when the network is back" wait_q p.pkg installed 15
+
+fi
+
+if [[ $DM_PART == result ]]; then
+# ---------- how the console says it went ----------
+no_early_end() { # NAME: it is never called done, or nearly, before its bytes are there; then it installs
+    local s end=$((SECONDS + 20))
+    while ((SECONDS < end)); do
+        s=$(get streams | python3 -I -c "import json,sys; print(next((x['install'] + ' ' + str(int(x['served'] >= x['size'] * 0.9)) for x in json.load(sys.stdin)['streams'] if x['name']==sys.argv[1]), 'none'))" "$1")
+        case $s in 'installed 1') return 0;; 'installed 0' | 'finishing 0' | failed*) echo "     $s"; return 1;; esac
+        sleep 0.05
+    done
+    echo "     $s"; return 1
+}
+fresh
+mkpkg early-slow.pkg PPSA71050 base 01.000 $S; mkpkg norecord.pkg PPSA71051 base 01.000; mkpkg error.pkg PPSA71052 base 01.000
+mkpkg stale-slow.pkg PPSA71053 base 01.000 $S; mkpkg gone.pkg PPSA71054 base 01.000
+add early-slow.pkg > /dev/null
+check "result: an early playable is not finished" no_early_end early-slow.pkg
+mkrec PPSA71053 base 01.000
+add stale-slow.pkg already_installed > /dev/null
+check "result: a reinstall is not finished by the old copy's status" no_early_end stale-slow.pkg
+add norecord.pkg > /dev/null
+check "result: while it is being confirmed it is finishing" wait_q norecord.pkg finishing 5
+r=$(post update -X POST)
+check "result: ... which keeps a title update from starting" has "$r" 'wait for downloads and installs to finish'
+check "result: finished and not in the records is unconfirmed" wait_q norecord.pkg unconfirmed 10
+check "result: ... and says so" test "$(q norecord.pkg error)" = 'Sent to the PS5, but the result could not be confirmed.'
+add error.pkg > /dev/null
+check "result: an error shows its code" bash -c "$(declare -f q get wait_q); base=$base; wait_q error.pkg failed 10 && [[ \$(q error.pkg error) == 'The PS5 reported error 80990015.' ]]"
+add gone.pkg > /dev/null
+check "result: a task that is gone once it is done is installed" wait_q gone.pkg installed 10
+
+# ---------- the helper and the service come and go ----------
+fresh
+mkpkg drop-slow.pkg PPSA71060 base 01.000 $S; mkpkg hang.pkg PPSA71061 base 01.000; mkpkg p.pkg PPSA71062 base 01.000; mkpkg hang2.pkg PPSA71063 base 01.000
+n=$(lines "$con/loader.log")
+add drop-slow.pkg > /dev/null
+check "helper: a dropped connection is followed by a new helper, and the install finishes" wait_q drop-slow.pkg installed 15
+check "helper: ... one new helper, one install" bash -c "[[ $(lines "$con/loader.log") == $((n + 1)) && \$(grep -c '^install ' '$con/console.log') == 1 ]]"
+add hang.pkg > /dev/null; add p.pkg > /dev/null
+check "helper: a hung call fails that install, and the next one goes" bash -c "$(declare -f q get wait_q); base=$base; wait_q p.pkg installed 15 && wait_q hang.pkg failed 1"
+check "helper: ... in these words" test "$(q hang.pkg error)" = "The PS5's installer did not answer."
+add hang2.pkg > /dev/null
+wait_q hang2.pkg starting 5 || true
+for _ in $(seq 30); do grep -q '^install hang2' "$con/console.log" && break; sleep 0.1; done
+stop_app; start_app
+check "restart: an install that was starting is not sent twice" bash -c "$(declare -f q get wait_q); base=$base; wait_q hang2.pkg failed 5 && sleep 1 && [[ \$(grep -c '^install hang2' '$con/console.log') == 1 ]]"
+fresh
+mkpkg slow-r.pkg PPSA71064 base 01.000 $S; mkpkg s.pkg PPSA71065 base 01.000
+add slow-r.pkg > /dev/null; add s.pkg > /dev/null
+wait_q slow-r.pkg installing 5 || true
+stop_app; stop_loader; start_app
+check "helper: without the loader the rest waits and says so" bash -c "for i in \$(seq 150); do [[ \$(curl -s $base/api/streams) == *'The payload loader (port 9021) is not running.'* ]] && exit 0; sleep 0.1; done; exit 1"
+r=$(add p.pkg already_installed)
+check "helper: without it nothing new is added, and it says so" test "$(status_of "$r") $(field_of "$r" "d['code']")" = '503 no_helper'
+start_loader
+check "helper: ... and goes on when the loader is back" wait_q s.pkg installed 40
+
+# ---------- Stop ----------
+fresh
+mkrec PPSA71070 base 01.000
+mkpkg slow-up.pkg PPSA71070 patch 01.002 $S; mkpkg slow-new.pkg PPSA71071 base 01.000 $S; mkpkg slow-again.pkg PPSA71070 base 01.000 $S; mkpkg t.pkg PPSA71072 base 01.000
+gone_q() { for _ in $(seq 100); do [[ $(q "$1" install) == none ]] && return 0; sleep 0.1; done; return 1; }
+stop_running() { # NAME [ACCEPT]
+    add "$1" "${2:-}" > /dev/null
+    wait_q "$1" installing 10 && post stream/remove -d id="$(qid "$1")" -d force=1 > /dev/null && gone_q "$1"
+}
+check "stop: a running update is stopped and leaves the list" stop_running slow-up.pkg
+check "stop: a reinstall too" stop_running slow-again.pkg already_installed
+check "stop: neither sends cancel, which can remove the installed game" bash -c "! grep -q '^cancel' '$con/console.log'"
+check "stop: a new full game is stopped" stop_running slow-new.pkg
+check "stop: ... and its task on the console is cancelled" bash -c "[[ \$(grep -c '^cancel UP0000-PPSA71071' '$con/console.log') == 1 ]]"
+add t.pkg > /dev/null
+check "stop: the next one installs after that" wait_q t.pkg installed 15
+
+check "no link is in the queue's file or the logs beyond the hoster's own" bash -c "test -s '$app/install-queue.tsv' && ! grep -rq 'rdpkg' '$app' '$work/app.log'"
+check "queue: its file has no leftover temporary one" test ! -e "$app/install-queue.tsv.tmp"
+
+fi
+
+if [[ $DM_PART == reads || $DM_PART == away || $DM_PART == speed || $DM_PART == servers ]]; then
+# ---------- one install after another through every provider ----------
+ins_state() { get streams | jq_ "[x['install']+' '+x['status']+' '+x['content_id']+' '+x['error'] for x in d['streams'] if x['id']=='${1:0:8}'][0]"; }
+wait_install() { # token, wanted state prefix, seconds
+    for _ in $(seq $(($3 * 5))); do [[ $(ins_state "$1") == $2* ]] && return 0; sleep 0.2; done
+    ins_state "$1"; return 1
+}
+token() { jq_ 'd.get("token", "")' <<<"$1"; }
+M=1048576
+local_url() { echo "http://127.0.0.1:$mport/local/$1"; }
+fi
+if [[ $DM_PART == reads || $DM_PART == servers ]]; then
+sign_in() { # PROVIDER, ITS NAME IN /control, THE FILE WITH ITS KEY: approved on the site at once
+    post signin -d provider=$1 > /dev/null; sleep 0.5; ctl "$2_signin=approved"
+    for _ in $(seq 50); do [[ -e $app/$3 ]] && return; sleep 0.1; done
+    echo "no sign-in to $1" >&2; exit 1
+}
+sign_in premiumize pm premiumize-token.txt
+sign_in torbox tb torbox-key.txt
+fi
+if [[ $DM_PART == reads ]]; then
+mkpkg pmgame.pkg PPSA71101 base 01.000 $((16 * M)); ctl pm_file=pmgame.pkg
+mtok=$(token "$(post install -d kind=pmfile --data-urlencode url=f2 -d name=pmgame.pkg)")
+check "install: a Premiumize cloud file installs" wait_install "$mtok" installed 60
+check "install: its bytes are exact" grep -q "^pmgame.pkg ok $((16 * M))$" "$con/installs.txt"
+mkpkg game.pkg PPSA71102 base 01.000 $((60 * M))
+itok=$(token "$(post install -d kind=url --data-urlencode "url=$(local_url game.pkg)?drop=3000000" -d name=game.pkg)")
+check "install: a link of a server that keeps dropping installs" wait_install "$itok" installed 60
+check "install: ... with every byte right" grep -q "^game.pkg ok $((60 * M))$" "$con/installs.txt"
+check "install: content id from the console" has "$(ins_state "$itok")" 'UP0000-PPSA71102_00-FIXTURE000000000'
+post stream/remove -d id="${itok:0:8}" > /dev/null
+check "install: removed from the list" lacks "$(get streams)" "${itok:0:8}"
+mkpkg movie.pkg PPSA71103 base 01.000 $((60 * M)); ctl tb_file=movie.pkg
+ttok=$(token "$(post install -d kind=torrents -d id=101 -d file_id=0 -d name=movie.pkg)")
+check "install: a TorBox file installs too" wait_install "$ttok" installed 60
+check "install: TorBox bytes exact" grep -q "^movie.pkg ok $((60 * M))$" "$con/installs.txt"
+fi
+
+if [[ $DM_PART == servers ]]; then
+# How each service's servers are asked: the connections and request sizes measured best for them (src/stream.c).
+saw() { # NAME WHAT: what the servers saw of the big requests for that file
+    curl -s "http://127.0.0.1:$mport/control/ranges?name=$1" | python3 -I -c "
+import json, sys
+M = 1 << 20
+rows = [r for r in json.load(sys.stdin)['ranges'] if r[4] - r[3] >= M]
+sizes = sorted({(r[4] - r[3] + 1) // M for r in rows if r[4] < max(x[4] for x in rows)})
+most = max(sum(1 for x in rows if x[5] <= r[5] < (x[6] or 9e99)) for r in rows)
+connections = len({r[2] for r in rows})
+print($2)"
+}
+size=$((300 * M))
+saw_is() { # NAME WHAT WANTED
+    local r; r=$(saw "$1" "$2"); [[ $r == "$3" ]] && return 0; echo "     $1: $r"; return 1
+}
+one_of() { # NAME FORM...: installs that package of a service, 60 MB/s a connection
+    local name=$1 t; shift
+    t=$(token "$(post install -d name="$name" "$@")")
+    wait_install "$t" installed 60 && grep -q "^$name ok $size$" "$con/installs.txt"
+}
+mkpkg sv-tb.pkg PPSA71110 base 01.000 $size
+for n in pm:71111 rd:71112 any:71113; do mkpkg sv-${n%:*}.pkg PPSA${n#*:} base 01.000 $size; done
+ctl local_rate=60000000; ctl tb_file=sv-tb.pkg; ctl pm_file=sv-pm.pkg
+check "servers: a TorBox package installs, every byte right" one_of sv-tb.pkg -d kind=torrents -d id=101 -d file_id=0
+check "servers: TorBox gets 3 connections and requests of 32 MiB" saw_is sv-tb.pkg 'most, sizes' '3 [32]'
+check "servers: a connection is kept for the next request" saw_is sv-tb.pkg 'connections, len(rows) > 8' '3 True'
+check "servers: a Premiumize package installs, every byte right" one_of sv-pm.pkg -d kind=pmfile -d url=f2
+check "servers: Premiumize gets 6 connections and requests of 32 MiB" saw_is sv-pm.pkg 'most, sizes' '6 [32]'
+check "servers: a Real-Debrid package installs, every byte right" one_of sv-rd.pkg -d kind=rd -d url=${RDP}sv-rd.pkg
+check "servers: Real-Debrid gets 4 connections and requests of 32 to 64 MiB, the longer the further ahead" \
+    saw_is sv-rd.pkg 'most, sizes[0], sizes[-1], [(r[4] - r[3] + 1) // M for r in sorted(rows, key=lambda r: r[3])][:3]' '4 32 64 [32, 40, 48]'
+check "servers: a package of any other server installs, every byte right" one_of sv-any.pkg -d kind=url --data-urlencode "url=$(local_url sv-any.pkg)"
+check "servers: any other gets 6 connections and requests from 4 MiB, longer further ahead, 32 at most" saw_is sv-any.pkg 'most, sizes[0], 4 < sizes[-1] <= 32' '6 4 True'
+
+# Not one request more than TorBox takes: 32 at once, then two a second.
+url=$(post stream -d kind=torrents -d url=101:0 | jq_ 'd["url"]')
+asks=$(python3 -I - "$url" "$mport" <<'EOF'
+import json, sys, time, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+def read(i):
+    at = i * 1000000
+    urllib.request.urlopen(urllib.request.Request(sys.argv[1], headers={"Range": "bytes=%d-%d" % (at, at + 65535)}), timeout=30).read()
+t0 = time.time()
+with ThreadPoolExecutor(6) as pool: list(pool.map(read, range(38)))
+rows = [r for r in json.load(urllib.request.urlopen("http://127.0.0.1:%s/control/ranges?name=sv-tb.pkg" % sys.argv[2]))["ranges"] if r[5] >= t0 and r[4] - r[3] == 65535]
+at_once = sum(1 for r in rows if r[5] - rows[0][5] < 0.45)
+print(len(rows), 28 <= at_once <= 33, 2 <= rows[-1][5] - rows[0][5] <= 5)
+EOF
+)
+check "servers: 32 requests at once at most, then two a second ($asks)" test "$asks" = '38 True True'
+
+# A TorBox server that takes no connection any more: the same file from the nearest other one that has it. These are all the
+# one mock under other names: localhost is nearest but its file is a byte short, 127.0.0.1:2 is in Australia.
+size=$((100 * M))
+ctl local_rate=8000000; ctl local_host=127.0.0.1:$mport; ctl local_short=localhost
+ctl "tb_servers=127.0.0.1:$mport@52.37,4.9+localhost:$mport@52.4,4.9+127.0.0.1:2@-33.9,151.2+0.0.0.0:$mport@50.1,8.7"
+mkpkg sw-tb.pkg PPSA71114 base 01.000 $size; ctl tb_file=sw-tb.pkg
+wtok=$(token "$(post install -d kind=torrents -d id=101 -d file_id=0 -d name=sw-tb.pkg)")
+wait_install "$wtok" installing 10 || true
+sleep 1; ctl local_dead=127.0.0.1
+check "servers: a TorBox server that refuses is passed over for the nearest other one, and the install finishes" wait_install "$wtok" installed 30
+check "servers: ... every byte right" grep -q "^sw-tb.pkg ok $size$" "$con/installs.txt"
+check "servers: ... and one with a file of another size is not used" \
+    saw_is sw-tb.pkg 'sorted({r[1] for r in rows}), sum(r[1] == "localhost" for r in rows) <= 3' "['0.0.0.0', '127.0.0.1', 'localhost'] True"
+check "servers: ... never one on the other side of the world" lacks "$(cat "$work/app.log")" '127.0.0.1:2'
+mkpkg sx-tb.pkg PPSA71115 base 01.000 $size; ctl tb_file=sx-tb.pkg
+check "servers: a new link to the refused server goes to the other one at once" one_of sx-tb.pkg -d kind=torrents -d id=101 -d file_id=0
+mkpkg sy-any.pkg PPSA71116 base 01.000 $size; ctl local_dead=none
+ytok=$(token "$(post install -d kind=url --data-urlencode "url=$(local_url sy-any.pkg)" -d name=sy-any.pkg)")
+wait_install "$ytok" installing 10 || true
+sleep 0.5; ctl local_dead=127.0.0.1; sleep 2; ctl local_dead=none
+check "servers: a link that is not TorBox's waits for its own server and finishes" wait_install "$ytok" installed 30
+check "servers: ... no other server is asked for it" saw_is sy-any.pkg 'sorted({r[1] for r in rows})' "['127.0.0.1']"
+fi
+
+if [[ $DM_PART == speed ]]; then
+# Progress and speed move while it installs (not only when each 18 MiB request ends).
+mkpkg smooth.pkg PPSA71105 base 01.000 $((24 * M))
+stok=$(token "$(post install -d kind=url --data-urlencode "url=$(local_url smooth.pkg)?rate=2000000" -d name=smooth.pkg)")
+samples=""
+for _ in $(seq 10); do
+    sleep 0.5
+    samples+="$(get streams | jq_ "[str(x['served'])+':'+str(int(x['speed'])) for x in d['streams'] if x['id']=='${stok:0:8}'][0]") "
+done
+smooth() {
+    python3 -I - "$1" <<'EOF'
+import sys
+pts = [tuple(map(int, p.split(":"))) for p in sys.argv[1].split()]
+served = [p[0] for p in pts]
+steps = [b - a for a, b in zip(served, served[1:]) if b > a]
+# counted while a request runs: steps smaller than one whole 18 MiB installer request, and a speed shown
+sys.exit(0 if len(steps) >= 2 and any(x < 18 * 1048576 for x in steps) and any(p[1] > 0 for p in pts) else 1)
+EOF
+}
+check "install: progress grows smoothly and speed is shown ($samples)" smooth "$samples"
+check "install: slow one finishes" wait_install "$stok" installed 90
+# A server restart in the middle: progress carries on from where it was, and the install still finishes.
+mkpkg restart.pkg PPSA71106 base 01.000 $((70 * M))
+rtok=$(token "$(post install -d kind=url --data-urlencode "url=$(local_url restart.pkg)?rate=4000000" -d name=restart.pkg)")
+served_of() { get streams | jq_ "[x['served'] for x in d['streams'] if x['id']=='${1:0:8}'][0]"; }
+for _ in $(seq 100); do (( $(served_of "$rtok") > 20 * M )) && break; sleep 0.2; done
+sleep 1
+before=$(served_of "$rtok")
+stop_app; start_app
+after=$(served_of "$rtok")
+check "install: progress kept across a restart ($before -> $after)" test "$after" -ge $((before - 8 * M))
+check "install: finishes after the restart" wait_install "$rtok" installed 120
+check "install: bytes exact across the restart" grep -q "^restart.pkg ok $((70 * M))$" "$con/installs.txt"
+check "restart: ... and it was sent once" test "$(grep -c '^install restart.pkg\|^install.*PPSA71106' "$con/console.log")" = 1
+fi
+
+if [[ $DM_PART == away ]]; then
+mkpkg partial.pkg PPSA71104 base 01.000 $((8 * M))
+ptok=$(token "$(post install -d kind=url --data-urlencode "url=$(local_url partial.pkg)" -d name=partial.pkg)")
+check "install: a PS5 that stops pulling shows as failed" wait_install "$ptok" failed 60
+check "install: the failure says why" has "$(get streams)" 'stopped downloading the package'
+# Cancelled on the PS5: the installer hangs up mid-transfer and never comes back.
+mkpkg cancel.pkg PPSA71107 base 01.000 $((80 * M))
+ctok=$(token "$(post install -d kind=url --data-urlencode "url=$(local_url cancel.pkg)" -d name=cancel.pkg)")
+check "install: a cancel on the PS5 shows as stopped" wait_install "$ctok" stopped 30
+check "install: says it stopped on the PS5" has "$(get streams)" 'stopped on the PS5'
+post stream/remove -d id="${ctok:0:8}" > /dev/null
+check "install: a stopped one can be removed" lacks "$(get streams)" "${ctok:0:8}"
+# Stop from the page: a running install is refused without force, stopped and removed with it.
+mkpkg stopme.pkg PPSA71108 base 01.000 $((60 * M))
+xtok=$(token "$(post install -d kind=url --data-urlencode "url=$(local_url stopme.pkg)?rate=500000" -d name=stopme.pkg)")
+wait_install "$xtok" installing 20 || true
+sleep 1
+r=$(post stream/remove -d id="${xtok:0:8}")
+check "install: a running one is not removed without Stop" has "$r" 'use Stop'
+post stream/remove -d id="${xtok:0:8}" -d force=1 > /dev/null
+gone_soon() { for _ in $(seq 75); do [[ $(get streams) == *"$1"* ]] || return 0; sleep 0.2; done; return 1; }
+check "install: Stop removes it" gone_soon "${xtok:0:8}"
+check "install: after Stop its URL is refused" test "$(curl -s -o /dev/null -w '%{http_code}' -r 0-99 "$base/stream/$xtok/stopme.pkg")" = 404
+r=$(post install -d kind=nope --data-urlencode "url=http://x/y.pkg")
+check "install: a bad kind is refused" has "$r" 'kind must be'
+fi
 
 echo
 if ((fails)); then echo "$fails FAILED (logs in $work)"; exit 1; fi
-echo "all direct-install checks passed"
-rm -rf "$work"
+[[ -n ${DM_KEEP:-} ]] && echo "kept $work" || rm -rf "$work"

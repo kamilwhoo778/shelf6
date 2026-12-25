@@ -87,22 +87,32 @@ typedef struct {
 void net_apply(void *curl_handle); // CA bundle, socket tuning and common options for every curl handle
 void net_apply_dl(void *curl_handle, net_sock_info *si); // download-tuned options (HTTP/1.1, identity, keepalive, SO_RCVBUF)
 int net_is_debrid_cdn(const char *url);
+int net_is_torbox_cdn(const char *url); // the servers each service gives files from
+int net_is_rd_cdn(const char *url);
+int net_is_pm_cdn(const char *url);
 void net_host_of(const char *url, char *out, size_t len);
 // method "GET" or "POST" (form = x-www-form-urlencoded body); bearer may be NULL; total gets X-Total-Count (or -1).
 // Returns the HTTP status, 0 on a transport error (err set).
 int net_request(const char *method, const char *url, const char *bearer, const char *form, sbuf *body,
                 long long *total, char *err, size_t errlen);
+int net_get_within(const char *url, long timeout_ms, sbuf *body); // a GET without an account; the HTTP status, 0 = no answer
 // POST with a JSON body and no account: returns the HTTP status (0 = no answer, err set).
 int net_json(const char *url, const char *json, sbuf *body, char *err, size_t errlen);
 
 // ---- TorBox (torbox.c) ----
 void tb_init(void);
 int tb_get(const char *path_and_query, const char *key, sbuf *body, char *err, size_t errlen);
+int tb_get_public(const char *path_and_query, long timeout_ms, sbuf *body); // without an account; the HTTP status, 0 = no answer
 // Validates key with user/me: 1 valid (user gets {"name","plan","expires"}), 0 refused, -1 could not ask.
 int tb_check_key(const char *key, sbuf *user, char *err, size_t errlen);
 // Requests a download link. kind: "torrents", "webdl", "usenet". file_id < 0 = zip of the item.
 int tb_request_link(const char *kind, long long item_id, long long file_id, char *url, size_t urllen, char *err,
                     size_t errlen);
+
+// ---- TorBox's servers (tbservers.c) ----
+int tbs_passed_over(const char *url); // did this link's server fail in the last five minutes?
+// The link on the nearest other server that has not failed lately: 1 when there is one. failed: the link's own server did.
+int tbs_elsewhere(const char *url, int failed, char *out, size_t len);
 
 // ---- Real-Debrid (realdebrid.c) ----
 void rd_init(void);
@@ -334,25 +344,41 @@ int http_send_raw(int fd, const void *data, size_t len); // 0 = all sent
 void api_handle(http_req *req);
 
 // ---- streaming to the PS5 package installer (stream.c) ----
+// Where a package comes from: a link as /api/install takes it (kind rd, pm, pmfile, url or a TorBox kind), or, with local,
+// a file on this console (link is its path).
+typedef struct {
+    char kind[12], *link, name[256];
+    int local;
+} inst_source;
 // Makes a link servable at /stream/<token>/<name> (kind rd, ad, url, or a TorBox kind with link "item:file");
 // name may be NULL (the provider's or the link's name). out gets the stream as JSON, token_out (33) its token.
 int stream_create(const char *kind, const char *link, const char *name, sbuf *out, char *token_out, char *err,
                   size_t errlen);
-// Streams the file into the PS5 installer: a stream, started through shsrv's pkg_install (port 2323).
-int stream_install(const char *kind, const char *link, const char *name, sbuf *out, char *err, size_t errlen);
-// The same for a finished download that is on this console (a package file the service chose itself): token_out (33)
-// gets the stream's token.
-int stream_install_file(const char *path, const char *name, char *token_out, char *err, size_t errlen);
-// How an install is going: ins is 0 none, 1 starting, 2 installing, 3 delivered, 4 failed, 5 stopped. 0 when the token
-// is known, -1 when it is not any more.
-int stream_state(const char *token, int *ins, long long *done, long long *total, char *err, size_t errlen);
+// The stream of an install in the queue (instqueue.c), under the token the queue gave it; url gets the address the console
+// pulls it from. One that exists is used again. The package may be a file on this console.
+int stream_open(const char *token, const inst_source *src, char *url, size_t urllen, char *err, size_t errlen);
+void stream_adopt(const char *token); // after a restart: this stream belongs to an install in the queue
+void stream_end(const char *token, int ins, const char *err); // its install is over: ins says how (instqueue.c)
+void stream_token(char out[33]);
+void stream_name(const char *kind, const char *link, const char *hint, char *out, size_t len); // the name a stream would get
+enum { STREAM_GOES_ON = 0, STREAM_DELIVERED, STREAM_STALLED, STREAM_HUNG_UP };
+typedef struct {
+    char token[33], kind[12], name[256], content_id[48], status[24], error[300];
+    long long size, served, ins_done, ins_total, ahead;
+    long long idle_s, ins_age_s, report_age_s, ins_time_s;
+    int requests, active, ins, speed_ok;
+    double speed, net_speed;
+    int outcome; // STREAM_*: what the console's reading of an installing package says
+} stream_view;
+int stream_get(const char *token, stream_view *v); // 0, or -1 when there is no such stream
+void stream_view_json(const stream_view *v, sbuf *out); // an entry of /api/streams, without its last brace
 // A finished/failed install or idle stream, by token or its first 8 characters; force also stops a running one.
 int stream_remove(const char *id, int force);
 // The direct link, the size and (when it says one) the name behind a link, for reading a part of the file. Makes no stream.
 int stream_resolve(const char *kind, const char *link, char *direct, size_t dlen, char *name, size_t nlen, int64_t *size,
                    char *err, size_t errlen);
 void stream_handle(http_req *req); // GET/HEAD /stream/<token>/...
-void stream_list_json(sbuf *out);
+void stream_list_json(sbuf *out, int first); // the streams that belong to no install in the queue, as entries of an array
 int stream_busy(void);
 void stream_init(void); // restores streams saved before a restart
 
@@ -384,10 +410,25 @@ int inst_cancel(const char *id, const char *content_id);
 int inst_done(const char *id); // stop following it
 void inst_attach(http_req *r); // POST /api/installer/attach: keeps the connection until the helper goes
 
+// ---- the install queue (instqueue.c) ----
+// Packages on their way into the console's own installer, one at a time, with their result.
+void iq_init(void); // after stream_init: goes on with what a restart interrupted
+// Adds a package: returns the HTTP status, out gets the answer (a refusal has a code, and questions the player may say yes to;
+// accept lists the codes that were, separated by commas). token gets its token, "" when it was not added.
+int iq_add(const inst_source *src, const char *accept, char token[33], sbuf *out);
+int iq_answer(const char *id, int go); // to the questions of one that asks at its turn: install it, or take it off the list
+int iq_remove(const char *id, int force); // takes it off the list; force also stops one that runs. Other streams too
+// How an install goes: ins is 1 starting, 2 installing, 3 installed (the console's records show it), 4 failed, 5 stopped, 6 waiting,
+// 7 needs an answer, 8 finishing, 9 done but not confirmed, 10 held (its game did not install). -1 when it is not on the list.
+int iq_state(const char *token, int *ins, long long *done, long long *total, char *err, size_t errlen);
+const char *iq_state_name(int state);
+int iq_busy(void); // one is being installed now
+void iq_list_json(sbuf *out); // GET /api/streams: the queue, then the other streams
+
 // ---- installing finished downloads through ShadowMountPlus (smp.c) ----
 // Finds PKGs, game folders and images in the output of finished jobs and installs them: through ShadowMountPlus's JSON
 // API on loopback port 10101 (its package queue for PKGs, its sources/install for folders and images), or through
-// shsrv for a PKG when ShadowMountPlus is not there. Everything runs on one worker; the routes answer from its state.
+// the console's own installer (instqueue.c) for a PKG when ShadowMountPlus is not there. Everything runs on one worker; the routes answer from its state.
 void smp_init(void); // after dl_init: starts the worker
 void smp_installs_json(sbuf *out);      // GET /api/installs
 void smp_destinations_json(sbuf *out);  // GET /api/installs/destinations
@@ -445,15 +486,10 @@ typedef struct {
 int installed_detail(const char *title_id, const char *kind, const char *content_id, installed_info *out);
 
 // ---- what a package is and what to ask before installing it (instcheck.c) ----
-// Where a package comes from: a link as /api/install takes it (kind rd, pm, pmfile, url or a TorBox kind), or, with local,
-// a file on this console (link is its path).
-typedef struct {
-    char kind[12], *link, name[256];
-    int local;
-} inst_source;
 typedef struct {
     pkg_meta meta;
     long long size;
+    char name[256];                                    // as the provider names it, when it does
     char installed_version[40];
     int was_installed;                                 // INST_*: this very content, before the install
     struct { char code[24], text[300]; } q[4];         // questions: the player may say yes to them

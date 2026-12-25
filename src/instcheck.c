@@ -104,7 +104,6 @@ static int read_remote(void *ud, uint64_t off, void *dst, size_t len) {
 
 // PKG_READ_*, or 1 with a reason when the link does not work.
 static int read_package(const inst_source *src, inst_check *out, char *err, size_t errlen) {
-    char name[256] = "";
     if (src->local) {
         struct stat st;
         if (stat(src->link, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0) {
@@ -120,7 +119,7 @@ static int read_package(const inst_source *src, inst_check *out, char *err, size
     for (int i = 0; i < BLOCKS; i++) r.b[i].at = -1;
     r.direct = malloc(4096);
     int rc = 1;
-    if (r.direct && !stream_resolve(src->kind, src->link, r.direct, 4096, name, sizeof name, &r.size, err, errlen)) {
+    if (r.direct && !stream_resolve(src->kind, src->link, r.direct, 4096, out->name, sizeof out->name, &r.size, err, errlen)) {
         out->size = r.size;
         rc = pkg_read_meta_from(read_remote, &r, (uint64_t)r.size, &out->meta);
     }

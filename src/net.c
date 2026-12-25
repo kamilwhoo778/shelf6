@@ -85,7 +85,7 @@ static int big_rcvbuf(void *ud, curl_socket_t fd, curlsocktype purpose) {
         before = 0;
     }
     after = before;
-    static const int sizes[] = {2 << 20, 1536 << 10, 1 << 20, 896 << 10, 768 << 10, 512 << 10, 384 << 10, 256 << 10};
+    static const int sizes[] = {4 << 20, 3 << 20, 2 << 20, 1536 << 10, 1 << 20, 896 << 10, 768 << 10, 512 << 10, 384 << 10, 256 << 10};
     for (unsigned i = 0; i < sizeof sizes / sizeof *sizes; i++) {
         if (sizes[i] <= before) break;
         int got = 0;
@@ -165,19 +165,36 @@ static int host_has_suffix(const char *host, const char *domain) {
     return hl > dl && host[hl - dl - 1] == '.' && !strcmp(host + hl - dl, domain);
 }
 
-int net_is_debrid_cdn(const char *url) {
+static int host_in(const char *url, const char *const *domains, unsigned n) {
     char host[256];
     net_host_of(url, host, sizeof host);
-    if (!host[0]) return 0;
-    static const char *const domains[] = {
-        "tb-cdn.pw", "tb-cdn.to", "tb-cdn.earth", "tb-cdn.st", "tb-cdn.io", "tb-cdn.cx",
-        "real-debrid.com", "premiumize.me",
-    };
-    for (unsigned i = 0; i < sizeof domains / sizeof *domains; i++)
+    for (unsigned i = 0; host[0] && i < n; i++)
         if (host_has_suffix(host, domains[i])) return 1;
-    if (!strcmp(host, "storage.torbox.app")) return 1;
-    if (!strncmp(host, "storage-", 8) && host_has_suffix(host, "torbox.app")) return 1;
     return 0;
+}
+
+int net_is_torbox_cdn(const char *url) {
+    static const char *const domains[] = {"tb-cdn.pw", "tb-cdn.to", "tb-cdn.earth", "tb-cdn.st", "tb-cdn.io", "tb-cdn.cx", "tb-cdn.sh"};
+    if (host_in(url, domains, sizeof domains / sizeof *domains)) return 1;
+    char host[256];
+    net_host_of(url, host, sizeof host);
+    if (!strcmp(host, "storage.torbox.app")) return 1;
+    return !strncmp(host, "storage-", 8) && host_has_suffix(host, "torbox.app");
+}
+
+int net_is_rd_cdn(const char *url) {
+    static const char *const domains[] = {"real-debrid.com", "realdebrid.com"};
+    return host_in(url, domains, sizeof domains / sizeof *domains);
+}
+
+int net_is_pm_cdn(const char *url) {
+    static const char *const domains[] = {"premiumize.me", "energycdn.com", "pmcdn.net"};
+    return host_in(url, domains, sizeof domains / sizeof *domains);
+}
+
+int net_is_debrid_cdn(const char *url) {
+    static const char *const domains[] = {"real-debrid.com", "premiumize.me"};
+    return net_is_torbox_cdn(url) || host_in(url, domains, sizeof domains / sizeof *domains);
 }
 
 static size_t to_sbuf(char *p, size_t sz, size_t n, void *ud) {
@@ -221,6 +238,21 @@ int net_request(const char *method, const char *url, const char *bearer, const c
     if (rc == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
     else snprintf(err, errlen, "%s", curl_easy_strerror(rc));
     curl_slist_free_all(hdr);
+    curl_easy_cleanup(c);
+    return (int)status;
+}
+
+int net_get_within(const char *url, long timeout_ms, sbuf *body) {
+    CURL *c = curl_easy_init();
+    if (!c) return 0;
+    net_apply(c);
+    curl_easy_setopt(c, CURLOPT_URL, url);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, timeout_ms);
+    curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, to_sbuf);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, body);
+    long status = 0;
+    if (curl_easy_perform(c) == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
     curl_easy_cleanup(c);
     return (int)status;
 }

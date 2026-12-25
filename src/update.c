@@ -237,7 +237,7 @@ static void *launch_update(void *arg) {
     char *slot = arg, encoded[400], path[450], err[256] = "";
     sbuf reply; sb_init(&reply);
     plat_sleep_ms(1000);
-    if (dl_busy() || stream_busy()) plat_log("update: launch cancelled because a download or install started");
+    if (dl_busy() || stream_busy() || iq_busy()) plat_log("update: launch cancelled because a download or install started");
     else {
         url_encode(slot, encoded, sizeof encoded);
         snprintf(path, sizeof path, "launch?slot=%s", encoded);
@@ -252,7 +252,7 @@ int update_install(char *version, size_t version_len, char *err, size_t errlen) 
     sbuf reply; sb_init(&reply);
     int rc = -1;
     char slot[128] = "", encoded[400], path[450], reason[64] = "";
-    if (dl_busy() || stream_busy()) { snprintf(err, errlen, "wait for downloads and installs to finish before updating"); goto done; }
+    if (dl_busy() || stream_busy() || iq_busy()) { snprintf(err, errlen, "wait for downloads and installs to finish before updating"); goto done; }
     if (manager_call("GET", "info", &reply, err, errlen)) goto done;
     if (json_int(json_find(reply.data, "api"), 0) < 1 || json_bool(json_find(reply.data, "enabled")) != 1) {
         snprintf(err, errlen, "enable the payload manager API and use version 1 or newer"); goto done;
