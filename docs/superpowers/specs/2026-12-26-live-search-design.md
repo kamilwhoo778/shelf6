@@ -203,7 +203,8 @@ Behaviour of `GET /api/search`
 
 ### Add route
 
-`POST /api/search/add` (form fields `provider`, `hash`, `magnet`, `name`, `cached`)
+`POST /api/search/add` (form fields `provider`, `hash`, `magnet`, `name`, `cached`,
+`action=add|download|install`)
 
 Resolves via stored credential (`cred_get`), never accepts a token from the title.
 
@@ -217,8 +218,16 @@ Resolves via stored credential (`cred_get`), never accepts a token from the titl
   then `POST /torrents/selectFiles/<id>` form `files=all`. Existing RD request helper
   (rate limited, token renewed) is reused. Second step failure returns `ok:true` with
   `select_error` text; item still appears in RD library once selected.
-- Response `{"ok":true,"provider":"torbox","id":"…"}`, or error JSON with status
-  400/401/409/502 following existing route style (`json_err`).
+- `action=download` / `action=install` (TorBox and Premiumize only): after the add returns
+  `id`, the service resolves the item's files and queues the download (`dl_add`, TorBox
+  `kind=torrents`, file ids from `mylist`) or starts the install exactly as `/api/download`
+  and `/api/install` do for a library item. If the queue refuses (no space, guards), the
+  reply is `{"ok":false,"added":true,"id":"…","error":"…"}` with HTTP 409/507 so the
+  title can say the item is in the library but was not queued. `action=add` (default)
+  performs only the cloud add. For Real-Debrid `action=download|install` behaves like
+  `add` and returns `{"ok":true,"added":true,"next":"library"}`.
+- Response `{"ok":true,"provider":"torbox","id":"…","queued":true,"job_id":N}`, or error
+  JSON with status 400/401/409/502 following existing route style (`json_err`).
 
 ## Title
 
@@ -266,10 +275,23 @@ provider)` → result with error text.
 - States: loading with no cached list (spinner text per source), empty after filters
   ("No matches for these filters"), error banner for source failures, offline banner when
   `plat_net_online` is false while showing disk-cached results.
-- Actions on focused hit: Confirm (Cross) adds to selected provider via `/api/search/add`
-  with toast (`Added to TorBox`, `Added: waiting for TorBox` queued, or error text);
-  Triangle opens details text viewer showing title, hash, size, seeders, date, details
-  URL; Square refreshes.
+- Provider chip role (account selector): it decides which account is probed for cache
+  (`probeable` false for Real-Debrid, whose hits stay unchecked) and which actions a hit
+  offers. When only one provider is signed in the chip row shows just that provider.
+- Actions on a focused hit depend on provider and hit state (mirrors library buttons):
+
+  | Provider and hit state | Confirm (Cross) | Triangle |
+  | --- | --- | --- |
+  | TorBox/Premiumize, `cached=true` | **Install** when the hit is an installable `.pkg`, else **Download**: calls `/api/search/add` with `action=download|install`; the service creates the cached cloud item (`add_only_if_cached=true` on TorBox, `transfer/create` on Premiumize), resolves its link(s) through the existing download/install path, queues it in Downloads/Install and the item appears in that provider's library | Details |
+  | TorBox/Premiumize, `cached=false` (only listed when Cached only is off) | **Add to cloud** (`action=add`): queues the transfer on the provider; no download/install offered until it is ready in the library | Details |
+  | Real-Debrid, any hit (`checked=false`) | **Add to cloud** (`action=add`): `addMagnet` + `selectFiles/files=all`; toast `Added to Real-Debrid`, item appears in RD library where existing Download/Install actions apply | Details |
+
+  Details opens the text viewer showing title, hash, size (size after cache probe may
+  replace the source's size), seeders, date, details URL. Square refreshes.
+- Why Download/Install needs a cloud item even for a cached hit: TorBox `requestdl` takes
+  a `torrent_id` and Premiumize resolves links from a transfer, so a download is always
+  preceded by an account-side add. `add_only_if_cached=true` keeps uncached TorBox slot
+  limits untouched for a cached hit.
 - Behaviour on entry: if `Cache` holds results for current query/provider, show them
   immediately and mark stale if > 15 min old, then automatically issue one `fresh=1`;
   a `fresh=1` refusal/timeout keeps cached list with status note. Empty query triggers
