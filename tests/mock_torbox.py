@@ -43,6 +43,9 @@ badsidecar (a .sha256 that is not the zip's, with a right SHA256SUMS next to it)
 Files: /files/<size>[?norange=1][&drop=<bytes>][&rate=<bytes/s>] serve <size> bytes whose byte i is i % 251.
   norange: ignore Range headers;  drop: close each connection after that many bytes (tests resume);
   rate: throttle each connection;  maxconn: answer 429 beyond that many parallel connections.
+Packages: the hoster link https://real-debrid.com/d/PKG-<name> gives /rdpkg/<number>/<name>, the file <name> of MOCK_DIR
+  (with "slow" in its name at 3 MB/s a connection). /control?rd_new_links=1 makes every one given so far answer 403;
+  /control?rd_dead=<name> makes its link unavailable; /control/stats counts the requests for each file ("pkg").
 """
 import json
 import os
@@ -51,7 +54,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 KEY = "test-key-0000"
 PATTERN = bytes(i % 251 for i in range(251 * 4096))
@@ -110,7 +113,7 @@ ITEMS = {
 
 
 RD_TOKEN = "rd-test-token"
-RD = {"ttl": 600, "429": 0, "unrestrict": {}}
+RD = {"ttl": 600, "429": 0, "unrestrict": {}, "pkg": {}, "pkg_issued": 0, "pkg_from": 0, "dead": set()}
 RDL = "https://real-debrid.com/d/"
 # hoster link -> (file name, size, chunks, extra query for the direct link)
 RD_LINKS = {
@@ -261,6 +264,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.rd_fail(503, "service_unavailable", 25)
             if link.startswith("https://unsupported.example/"):
                 return self.rd_fail(503, "hoster_unsupported", 16)
+            if link.startswith(RDL + "PKG-"):
+                name = link[len(RDL + "PKG-"):]
+                path = os.path.join(os.environ["MOCK_DIR"], os.path.basename(name))
+                if name in RD["dead"] or not os.path.exists(path):
+                    return self.rd_fail(503, "unavailable_file", 24)
+                RD["pkg_issued"] += 1
+                return self.send_json(200, {"id": "U2", "filename": name, "filesize": os.path.getsize(path), "link": link,
+                                            "host": "example.com", "chunks": 0, "download": "http://%s/rdpkg/%d/%s" % (
+                                                self.headers.get("Host"), RD["pkg_issued"], quote(name))})
             if link not in RD_LINKS:
                 return self.rd_fail(503, "unavailable_file", 24)
             name, size, chunks, extra = RD_LINKS[link]
@@ -459,6 +471,10 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return self.serve_file("/files/" + m.group(1), q)
         if u.path == "/control":
+            if "rd_new_links" in q:
+                RD["pkg_from"] = RD["pkg_issued"]
+            if "rd_dead" in q:
+                RD["dead"].add(q["rd_dead"])
             if "title_zip" in q:
                 TITLE["zip"] = q["title_zip"]
             if "title_digest" in q:
@@ -502,7 +518,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"unrestrict": RD["unrestrict"], "tb_requestdl": TB_REQUESTDL,
                                         "pm_directdl": PM["directdl"], "rd_refresh": RD["refresh"],
                                          "rd_access": sorted(RD["access"]), "tb_app": SIGN_EXTRA["app"],
-                                        "gitlab": GITLAB_HITS})
+                                        "gitlab": GITLAB_HITS, "pkg": RD["pkg"]})
+        m = re.match(r"^/rdpkg/(\d+)/(.+)$", u.path)
+        if m:
+            name = unquote(m.group(2))
+            RD["pkg"][name] = RD["pkg"].get(name, 0) + 1
+            if int(m.group(1)) <= RD["pkg_from"]:
+                return self.send_json(403, {"error": "link expired"})
+            return self.serve_local(name, 3000000 if "slow" in name else 0)
         m = re.match(r"^/rdfile/(\d+)/(\d+)/", u.path)
         if m:
             if time.time() - int(m.group(1)) > RD["ttl"]:
@@ -687,7 +710,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def serve_local(self, name):
+    def serve_local(self, name, rate=0):
         """A real file from $MOCK_DIR (archives for the unpack tests), with Range support."""
         with open(os.path.join(os.environ["MOCK_DIR"], os.path.basename(name)), "rb") as f:
             data = f.read()
@@ -702,8 +725,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, len(data)))
         self.send_header("Content-Length", str(end - start + 1))
         self.end_headers()
-        if self.command != "HEAD":
+        if self.command == "HEAD":
+            return
+        if not rate:
             self.wfile.write(data[start : end + 1])
+            return
+        t0 = time.time()
+        for at in range(start, end + 1, 65536):
+            self.wfile.write(data[at : min(at + 65536, end + 1)])
+            time.sleep(max(0, (at - start) / rate - (time.time() - t0)))
 
     def serve_file(self, path, q):
         limit = int(q.get("maxconn", 0))

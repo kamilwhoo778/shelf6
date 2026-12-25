@@ -16,6 +16,23 @@ trap cleanup EXIT
 mkdir -p "$served" "$con" "$user" "$brew/PPSA83626/assets" "$app"
 cp "$here/build/host/pkg-installer" "$brew/PPSA83626/assets/pkg-installer.elf"
 python3 -I "$here/tests/make_console_records.py" db "$work/app.db"
+mkdir -p "$user/app" "$user/patch" "$user/addcont"
+printf 'rd-test-token\n' > "$app/realdebrid-token.txt"
+mkrec() { python3 -I "$here/tests/make_console_records.py" install "$user" "$@"; } # what the console keeps: TITLE KIND VERSION
+mkpkg() { # NAME TITLE KIND VERSION [SIZE]: a package to serve, and what tests/fake_loader.py knows of it
+    python3 -I - "$here/tests" "$served" "$@" <<'EOF'
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import make_console_records as r
+folder, name, title, kind, version = sys.argv[2:7]
+data, cid = r.real_pkg(title, kind, version, None, 20000)
+size = int(sys.argv[7]) if len(sys.argv) > 7 else 200000
+data += (bytes(range(256)) * (size // 256 + 1))[: max(0, size - len(data))]
+open(os.path.join(folder, name), "wb").write(data)
+json.dump({"title_id": title, "kind": kind, "version": version, "content_id": cid}, open(os.path.join(folder, name + ".json"), "w"))
+EOF
+}
+RDP=https://real-debrid.com/d/PKG-
 MOCK_DIR=$served python3 -E "$here/tests/mock_torbox.py" $mport > "$work/mock.log" 2>&1 &
 pids+=($!)
 start_loader() {
@@ -101,6 +118,59 @@ stop_app
 sleep 0.5
 check "helper: it leaves with the service" bash -c "! kill -0 $helper 2>/dev/null"
 start_app
+
+# ---------- the check before an install ----------
+chk() { post install/check -d kind=rd --data-urlencode "url=$RDP$1" --data-urlencode "name=$1"; }
+codes() { jq_ "','.join(q['code'] for q in d['questions']) + ('|' + d['refuse']['code'] if d['refuse'] else '')" <<<"$1" 2>/dev/null || echo error; }
+words() { jq_ "' '.join([q['text'] for q in d['questions']] + ([d['refuse']['text']] if d['refuse'] else []))" <<<"$1"; }
+echo "/user 1000000000000" > "$work/free"
+mkrec PPSA70002 base 01.000
+mkrec PPSA70003 base 02.000
+mkrec PPSA70003 patch 02.005
+mkpkg new.pkg PPSA70001 base 01.000
+r=$(chk new.pkg)
+check "check: a new game asks nothing" test "$(codes "$r")" = ""
+check "check: ... and says what it is" bash -c "[[ \$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); print(d[\"title_id\"], d[\"title\"], d[\"kind\"], d[\"package_version\"], d[\"size\"])' '$r') == 'PPSA70001 Game PPSA70001 base 01.000 200000' ]]"
+check "check: the header is read in few requests" test "$(curl -s http://127.0.0.1:$mport/control/stats | jq_ 'd["pkg"]["new.pkg"]')" -le 8
+check "check: nothing is added to the list" bash -c "[[ \$(curl -s $base/api/streams) == '{\"ok\":true,\"streams\":[]}' ]]"
+check "check: no direct link is in the answer or the log" bash -c "! grep -rq rdpkg '$app/log.txt' <(echo '$r')"
+mkpkg same.pkg PPSA70002 base 01.000; r=$(chk same.pkg)
+check "check: the same version asks" test "$(codes "$r")" = already_installed
+check "check: ... in these words" test "$(words "$r")" = 'This version is already installed. The PS5 removes the installed copy first.'
+mkpkg older.pkg PPSA70003 base 01.000; r=$(chk older.pkg)
+check "check: an older version asks and names both" test "$(codes "$r") $(words "$r")" = 'older Version 02.000 is installed. This package is the older version 01.000.'
+mkpkg newer.pkg PPSA70002 base 01.004; r=$(chk newer.pkg)
+check "check: a newer full game asks and names both" test "$(codes "$r") $(words "$r")" = 'replaces Version 01.000 is installed. This full game, version 01.004, replaces it.'
+mkpkg up.pkg PPSA70003 patch 02.006; r=$(chk up.pkg)
+check "check: an update newer than the installed one asks nothing" test "$(codes "$r")" = ""
+mkpkg upold.pkg PPSA70003 patch 02.001; r=$(chk upold.pkg)
+check "check: an older update asks" test "$(codes "$r")" = older
+mkpkg dlc.pkg PPSA70003 dlc 01.000; r=$(chk dlc.pkg)
+check "check: DLC of an installed game asks nothing" test "$(codes "$r")" = ""
+mkpkg lone.pkg PPSA70009 patch 01.002; r=$(chk lone.pkg)
+check "check: an update without its game is refused" test "$(codes "$r") $(words "$r")" = '|base_missing Install the base game first.'
+mkpkg lonedlc.pkg PPSA70009 dlc 01.000; r=$(chk lonedlc.pkg)
+check "check: DLC without its game is refused" test "$(codes "$r")" = '|base_missing'
+echo "/user 100000" > "$work/free"; r=$(chk same.pkg)
+check "check: installed and too little space gives two questions" test "$(codes "$r")" = already_installed,space
+mkpkg big.pkg PPSA70001 base 01.000 3000000; echo "/user 3000000" > "$work/free"; r=$(chk big.pkg)
+check "check: too little space asks and says how much" test "$(codes "$r") $(words "$r")" = 'space About 0.0 GB is needed and 0.0 GB is free on the console. It can still fit if the PS5 installs to another drive.'
+echo "/user 1000000000000" > "$work/free"
+echo "<html>not found</html>" > "$served/page.pkg"; r=$(chk page.pkg)
+check "check: a page that is not a package is refused" test "$(codes "$r") $(words "$r")" = '|not_a_package This file is not a whole package.'
+tail -c 100000 "$served/new.pkg" > "$served/new_1.pkg"; r=$(chk new_1.pkg)
+check "check: a later part of a split package is refused" test "$(codes "$r")" = '|not_a_package'
+head -c 400 "$served/new.pkg" > "$served/cut.pkg"; r=$(chk cut.pkg)
+check "check: a package that cannot be read asks" test "$(codes "$r") $(words "$r")" = 'unreadable This package could not be checked. Install anyway?'
+mv "$work/app.db" "$work/app.db.keep"; r=$(chk new.pkg)
+check "check: without readable records it asks" test "$(codes "$r") $(words "$r")" = 'unknown_installed Debrid Manager could not check whether this is installed.'
+r=$(chk lone.pkg)
+check "check: ... and an update is asked about once, not refused" test "$(codes "$r")" = unknown_installed
+mv "$work/app.db.keep" "$work/app.db"
+r=$(chk nothere.pkg)
+check "check: a dead link says why" bash -c "[[ \$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); print(d[\"ok\"], bool(d[\"error\"]))' '$r') == 'False True' ]]"
+r=$(post install/check -d kind=nope -d url=http://x/y.pkg)
+check "check: a bad kind is refused" has "$r" 'kind must be'
 
 echo
 if ((fails)); then echo "$fails FAILED (logs in $work)"; exit 1; fi

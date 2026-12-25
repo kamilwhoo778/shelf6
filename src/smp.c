@@ -101,7 +101,7 @@ static long long jint(const char *obj, const char *key, long long def) { return 
 static int jbool(const char *obj, const char *key) { return json_bool(json_find(obj, key)) == 1; }
 
 // Compares two versions such as "01.000.000" and "1.0": -1, 0, 1, or 2 when one of them is not made of numbers.
-static int ver_cmp(const char *a, const char *b) {
+int ver_cmp(const char *a, const char *b) {
     if (!a || !b || !strpbrk(a, "0123456789") || !strpbrk(b, "0123456789")) return 2;
     for (;;) {
         while (*a && (*a < '0' || *a > '9')) a++;

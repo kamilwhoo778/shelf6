@@ -237,6 +237,23 @@ static int64_t remote_size(const char *url, char *err, size_t errlen) {
     return s.total;
 }
 
+int stream_resolve(const char *kind, const char *link, char *direct, size_t dlen, char *name, size_t nlen, int64_t *size,
+                   char *err, size_t errlen) {
+    if (strcmp(kind, "rd") && strcmp(kind, "pm") && strcmp(kind, "pmfile") && strcmp(kind, "url") && !is_tb_kind(kind)) {
+        snprintf(err, errlen, "kind must be rd, pm, pmfile, url, torrents, webdl or usenet");
+        return -1;
+    }
+    if (!is_tb_kind(kind) && strcmp(kind, "pmfile") && strncmp(link, "http://", 7) && strncmp(link, "https://", 8)) {
+        snprintf(err, errlen, "the link must start with http:// or https://");
+        return -1;
+    }
+    if (resolve(kind, link, direct, dlen, name, nlen, err, errlen)) return -1;
+    *size = remote_size(direct, err, errlen);
+    if (*size >= 0) return 0;
+    memset(direct, 0, dlen);
+    return -1;
+}
+
 // local: kind "file", link is the path of a file on this console (made by the service itself for a download it
 // installs, never from a request) and nothing is fetched from anywhere.
 static int create_impl(const char *kind, const char *link, const char *name_hint, sbuf *out, char *token_out, char *err,
@@ -251,25 +268,9 @@ static int create_impl(const char *kind, const char *link, const char *name_hint
         }
         size = st.st_size;
     } else {
-        if (strcmp(kind, "rd") && strcmp(kind, "pm") && strcmp(kind, "pmfile") && strcmp(kind, "url") &&
-            !is_tb_kind(kind)) {
-            snprintf(err, errlen, "kind must be rd, pm, pmfile, url, torrents, webdl or usenet");
-            return -1;
-        }
-        if (!is_tb_kind(kind) && strcmp(kind, "pmfile") && strncmp(link, "http://", 7) &&
-            strncmp(link, "https://", 8)) {
-            snprintf(err, errlen, "the link must start with http:// or https://");
-            return -1;
-        }
         direct = malloc(4096);
         if (!direct) return -1;
-        if (resolve(kind, link, direct, 4096, name, sizeof name, err, errlen)) {
-            free(direct);
-            return -1;
-        }
-        size = remote_size(direct, err, errlen);
-        if (size < 0) {
-            memset(direct, 0, 4096);
+        if (stream_resolve(kind, link, direct, 4096, name, sizeof name, &size, err, errlen)) {
             free(direct);
             return -1;
         }

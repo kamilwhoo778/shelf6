@@ -1,5 +1,5 @@
 // What is installed on the console, read from the console's own records, read-only. This is what lets the service tell,
-// without ShadowMountPlus (SMP), that a package it installed through shsrv really is installed, that a download is
+// without ShadowMountPlus (SMP), that a package it handed to the console really is installed, that a download is
 // installed already, and what a .pkg file is (title, kind, version).
 //
 // Written from the public descriptions of the formats and paths (the PS5's app database, the folders the system installs
@@ -104,10 +104,13 @@ enum {
     PKG_FLAGS_PATCH = 0x40100000
 };
 
-// The file, its size, and where the header being read starts: every offset given to read_span() is relative to that.
+// The package, its size, and where the header being read starts: every offset given to read_span() is relative to that.
+// The bytes come from a file here or through a link (instcheck.c).
 typedef struct {
-    int fd;
+    pkg_read_fn read;
+    void *ud;
     uint64_t size, origin;
+    int no_package; // it was read, and it does not start as a package does
 } pkg_reader;
 
 typedef struct {
@@ -124,13 +127,17 @@ static uint32_t get_u32le(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)
 static uint64_t get_u64le(const uint8_t *p) { return (uint64_t)get_u32le(p) | (uint64_t)get_u32le(p + 4) << 32; }
 static uint32_t get_u32be(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | (uint32_t)p[3]; }
 
-// The one place the file is read: len bytes at off (from the reader's origin) or -1 when they are not all inside the file.
+// The one place the package is read: len bytes at off (from the reader's origin) or -1 when they are not all inside it.
 static int read_span(const pkg_reader *r, uint64_t off, void *dst, size_t len) {
     if (r->origin > r->size || off > r->size - r->origin || len > r->size - r->origin - off) return -1;
+    return r->read(r->ud, r->origin + off, dst, len);
+}
+
+static int read_file(void *ud, uint64_t at, void *dst, size_t len) {
+    const int fd = *(const int *)ud;
     uint8_t *out = dst;
-    uint64_t at = r->origin + off;
     while (len) {
-        ssize_t n = pread(r->fd, out, len, (off_t)at);
+        ssize_t n = pread(fd, out, len, (off_t)at);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return -1;
         out += n;
@@ -149,7 +156,10 @@ static int find_header(pkg_reader *r, int *delta) {
     if (read_span(r, 0, outer, 4)) return -1;
     uint32_t magic = get_u32be(outer);
     if (magic == PKG_MAGIC) return 0;
-    if (magic != PKG_WRAPPED_MAGIC && magic != PKG_DELTA_MAGIC) return -1;
+    if (magic != PKG_WRAPPED_MAGIC && magic != PKG_DELTA_MAGIC) {
+        r->no_package = 1;
+        return -1;
+    }
     *delta = magic == PKG_DELTA_MAGIC;
     uint32_t at = *delta ? PKG_DELTA_POS : PKG_WRAPPED_POS;
     if (read_span(r, 0, outer, at + 8)) return -1;
@@ -288,18 +298,22 @@ static int read_meta(pkg_reader *r, pkg_meta *m) {
     return 0;
 }
 
+int pkg_read_meta_from(pkg_read_fn fn, void *ud, uint64_t size, pkg_meta *m) {
+    memset(m, 0, sizeof *m);
+    pkg_reader r = {fn, ud, size, 0, 0};
+    if (!read_meta(&r, m)) return PKG_READ_OK;
+    memset(m, 0, sizeof *m);
+    return r.no_package ? PKG_NOT_A_PACKAGE : PKG_READ_FAILED;
+}
+
 int pkg_read_meta(const char *path, pkg_meta *m) {
     memset(m, 0, sizeof *m);
     int fd = open(path, O_RDONLY);
     if (fd < 0) return -1;
     struct stat st;
-    int rc = -1;
-    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0) {
-        pkg_reader r = {fd, (uint64_t)st.st_size, 0};
-        rc = read_meta(&r, m);
-    }
+    int rc = PKG_READ_FAILED;
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0) rc = pkg_read_meta_from(read_file, &fd, (uint64_t)st.st_size, m);
     close(fd);
-    if (rc) memset(m, 0, sizeof *m);
     return rc;
 }
 

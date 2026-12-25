@@ -312,6 +312,52 @@ static void route_stream_create(http_req *r) {
     sb_free(&b);
 }
 
+// What to install, from the form: kind rd/pm/pmfile/url with url=, or a TorBox kind with id= and file_id=; name=. The link is
+// allocated: free_source() wipes and frees it. -1 when there is no memory.
+static int install_source(http_req *r, inst_source *s) {
+    char id[32], file_id[32];
+    memset(s, 0, sizeof *s);
+    s->link = calloc(1, 8192);
+    if (!s->link) return -1;
+    form_get(r->body, "kind", s->kind, sizeof s->kind);
+    form_get(r->body, "url", s->link, 8192);
+    form_get(r->body, "id", id, sizeof id);
+    form_get(r->body, "file_id", file_id, sizeof file_id);
+    form_get(r->body, "name", s->name, sizeof s->name);
+    if (!strcmp(s->kind, "torrents") || !strcmp(s->kind, "webdl") || !strcmp(s->kind, "usenet"))
+        snprintf(s->link, 8192, "%lld:%lld", atoll(id), atoll(file_id));
+    return 0;
+}
+
+static void free_source(inst_source *s) {
+    if (s->link) memset(s->link, 0, 8192), free(s->link);
+    s->link = NULL;
+}
+
+// What a package is and what an install of it would ask. Nothing is added or started.
+static void route_install_check(http_req *r) {
+    inst_source s;
+    char err[300] = "";
+    inst_check *c = calloc(1, sizeof *c);
+    if (!c || install_source(r, &s)) {
+        free(c);
+        json_err(r->fd, 500, "Out of memory.");
+        return;
+    }
+    if (instcheck_run(&s, NULL, c, err, sizeof err)) json_err(r->fd, 400, err);
+    else {
+        sbuf b;
+        sb_init(&b);
+        sb_puts(&b, "{\"ok\":true,");
+        instcheck_json(c, &b);
+        sb_puts(&b, "}");
+        http_send_json(r->fd, 200, &b);
+        sb_free(&b);
+    }
+    free_source(&s);
+    free(c);
+}
+
 // Install a .pkg while it downloads: kind rd/ad/url with url=, or a TorBox kind with id= and file_id=; name=.
 static void route_install(http_req *r) {
     char kind[16], id[32], file_id[32], name[256], err[300] = "";
@@ -844,6 +890,7 @@ void api_handle(http_req *r) {
     else if (post && !strcmp(p, "settings")) route_settings(r);
     else if (post && !strcmp(p, "stream")) route_stream_create(r);
     else if (post && !strcmp(p, "install")) route_install(r);
+    else if (post && !strcmp(p, "install/check")) route_install_check(r);
     else if (post && !strcmp(p, "installer/attach")) inst_attach(r);
     else if (post && !strcmp(p, "stream/remove")) route_stream_remove(r);
     else if (get && !strcmp(p, "streams")) route_streams(r);
