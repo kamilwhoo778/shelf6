@@ -31,6 +31,12 @@ python3 ../PS5_VulkanTemplate/ps5/tools/new-title.py title --title-id PPSA83626 
 `../ddsconv`'s BC7 encoder; `build-mac.sh` runs it when they are missing or older than the art. The
 DDS files are build outputs and are not committed.
 
+`ps5/sce_sys/snd0.at9` is the music the PS5 plays on its home screen while Debrid Manager is selected: 78 seconds of First Light, one
+of the app's own songs, as a loop. `tools/make-home-music.py` makes it, with `tools/at9-loop.cpp` built on the
+[PS5 ATRAC9 toolkit](https://gitlab.com/johninnld/ps5-at9-toolkit). The PS5 keeps its own copy of `sce_sys`, made when the title is
+registered: after an update, a changed picture or song shows only once the tile is deleted from the home screen and ShadowMountPlus
+has registered the title again.
+
 ## How it relates to `debrid-manager.elf`
 
 `debrid-manager.elf` (built from `src/` in the repository root) stays the resident background service:
@@ -56,7 +62,7 @@ bash title/tools/build-mac.sh
 Host tests: `bash title/tests/run.sh`. A screen to a PNG on the Mac: `title/tools/preview.sh --list`, then
 `title/tools/preview.sh <scene>`.
 
-It writes `title/dist/PPSA83626/`: the signed `eboot.bin`, `sce_sys/` (`param.json`, `icon0.png`),
+It writes `title/dist/PPSA83626/`: the signed `eboot.bin`, `sce_sys/` (`param.json`, `icon0.png`, `snd0.at9`),
 `sce_module/libc.prx`, the assets (among them `debrid-manager.elf` and `dm/release-notes.txt`), and `LEGAL.txt` with `licenses/`. Build files go to `title/build/`
 and the SDK fork install to `title/.deps/`; all three folders are git-ignored.
 

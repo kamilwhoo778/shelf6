@@ -5,6 +5,7 @@ the modes the build leaves (eboot.bin and the modules without an execute bit); p
 """
 import json
 import os
+import struct
 import subprocess
 import sys
 
@@ -12,6 +13,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PACKAGER = os.path.join(HERE, "..", "tools", "package_title.py")
 ELF = b"\x7fELF" + b"service " * 600
 HELPER = b"\x7fELF" + b"installer " * 100
+
+
+def music():
+    """The home screen's music as the PS5 takes it: 48 kHz ATRAC9 in stereo, one loop over all of it."""
+    guid = bytes.fromhex("d242e147ba368d4d88fc61654f8c836c")
+    fmt = struct.pack("<HHIIHHHHI", 0xFFFE, 2, 48000, 21000, 448, 0, 34, 1024, 3) + guid + bytes(12)
+    loop = bytes(28) + struct.pack("<II", 1, 0) + struct.pack("<6I", 0, 0, 256, 1279, 0, 0)
+    body = b"".join(name + struct.pack("<I", len(data)) + data for name, data in
+                    ((b"fmt ", fmt), (b"fact", struct.pack("<III", 1024, 256, 256)), (b"smpl", loop), (b"data", bytes(896))))
+    return b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WAVE" + body
 
 
 def make_dist(folder, content_version="09.009.009"):
@@ -24,6 +35,7 @@ def make_dist(folder, content_version="09.009.009"):
         "LEGAL.txt": (b"licences\n", 0o644),
         "sce_sys/param.json": (json.dumps(param).encode(), 0o644),
         "sce_sys/icon0.png": (b"\x89PNG" + bytes(range(256)), 0o644),
+        "sce_sys/snd0.at9": (music(), 0o644),
         "sce_module/libvk.prx": (b"\x7fELF" + b"prx " * 100, 0o644),
         "sce_module/libc.PRX": (b"\x7fELF" + b"prx " * 100, 0o600),
         "sce_module/libm.sprx": (b"\x7fELF" + b"sprx " * 100, 0o644),

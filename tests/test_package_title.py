@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -132,6 +133,26 @@ class PackageTest(unittest.TestCase):
     def test_missing_eboot_and_release_notes_are_refused(self):
         os.unlink(os.path.join(self.root, "eboot.bin"))
         self.refused("eboot.bin is missing")
+
+    def test_the_home_screens_music_is_there_and_is_what_the_ps5_takes(self):
+        music = os.path.join(self.root, "sce_sys", "snd0.at9")
+        good = read(music)
+        size = lambda n: good + b"JUNK" + struct.pack("<I", n - len(good) - 8) + bytes(n - len(good) - 8)
+        put(music, size(2 << 20))
+        self.assertEqual(self.pack().returncode, 0)  # the most the PS5 takes
+        os.unlink(self.out), os.unlink(self.out + ".sha256")
+        for data, why in ((size((2 << 20) + 2), "too large"), (good.replace(b"smpl", b"JUNK"), "no loop"), (b"OggS" + good[4:], "another format"),
+                          (good.replace(struct.pack("<I", 48000), struct.pack("<I", 44100), 1), "another rate")):
+            with self.subTest(why):
+                put(music, data)
+                self.refused("sce_sys/snd0.at9 is not what the PS5 takes")
+        os.unlink(music)
+        self.refused("sce_sys/snd0.at9 is missing")
+
+    def test_the_app_has_its_music(self):
+        with open(os.path.join(HERE, "..", "title/ps5/sce_sys/snd0.at9"), "rb") as f:
+            put(os.path.join(self.root, "sce_sys", "snd0.at9"), f.read())
+        self.assertEqual(self.pack().returncode, 0)
 
     def test_a_link_is_refused(self):
         os.symlink("/etc/passwd", os.path.join(self.root, "assets", "link"))

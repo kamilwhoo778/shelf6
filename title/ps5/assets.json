@@ -208,7 +208,7 @@
       "author": "BlackBearReloaded",
       "licence": "GPL-3.0-or-later",
       "url": "https://github.com/blackbearreloaded/ps5-homebrew-ui",
-      "changes": "48 kHz OGG Vorbis at -18 LUFS, as ps5-homebrew-ui ships them",
+      "changes": "48 kHz OGG Vorbis at -18 LUFS, as ps5-homebrew-ui ships them; the home screen's music, sce_sys/snd0.at9, is a loop of 78 seconds of First Light (title/tools/make-home-music.py)",
       "licence_file": "licenses/GPL-3.0.txt"
     },
     {

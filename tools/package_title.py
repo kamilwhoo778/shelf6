@@ -19,6 +19,7 @@ import json
 import os
 import re
 import stat
+import struct
 import sys
 import time
 import zipfile
@@ -33,12 +34,28 @@ MAX_NAME = 600
 NEVER = ("test-run.txt", "test-results.txt", "screenshots", "klog", ".env", "radv-shader-cache")
 SKIPPED = (".DS_Store",)
 EXECUTABLE = (".prx", ".sprx", ".elf", ".self")
-REQUIRED = ("eboot.bin", "sce_sys/param.json", "assets/debrid-manager.elf", "assets/pkg-installer.elf", "assets/dm/release-notes.txt")
+REQUIRED = ("eboot.bin", "sce_sys/param.json", "sce_sys/snd0.at9", "assets/debrid-manager.elf", "assets/pkg-installer.elf",
+            "assets/dm/release-notes.txt")
 ELVES = ("assets/debrid-manager.elf", "assets/pkg-installer.elf")  # the service, and the installer helper it starts
 
 
 def fail(message):
     sys.exit(f"package_title.py: {message}")
+
+
+def plays_on_the_home_screen(data):
+    """Is this the music the PS5's home screen plays? At most 2 MiB of ATRAC9 at 48 kHz in stereo, with one loop."""
+    if len(data) > 2 << 20 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return False
+    chunks, at = {}, 12
+    while at + 8 <= len(data):
+        size = struct.unpack_from("<I", data, at + 4)[0]
+        chunks[data[at:at + 4]] = data[at + 8:at + 8 + size]
+        at += 8 + size + (size & 1)
+    fmt, loop = chunks.get(b"fmt ", b""), chunks.get(b"smpl", b"")
+    return (len(fmt) >= 40 and struct.unpack_from("<HHI", fmt) == (0xFFFE, 2, 48000) and
+            fmt[24:40] == bytes.fromhex("d242e147ba368d4d88fc61654f8c836c") and
+            len(loop) >= 60 and struct.unpack_from("<I", loop, 28)[0] == 1 and bool(chunks.get(b"data")))
 
 
 def display_version(content_version):
@@ -106,6 +123,8 @@ def main():
         with open(folder / rel, "rb") as f:
             if f.read(4) != b"\x7fELF":
                 fail(f"{rel} is not an ELF file")
+    if not plays_on_the_home_screen((folder / "sce_sys/snd0.at9").read_bytes()):
+        fail("sce_sys/snd0.at9 is not what the PS5 takes (title/tools/make-home-music.py makes it)")
     param = json.loads((folder / "sce_sys/param.json").read_text(encoding="utf-8"))
     if param.get("titleId") != TITLE_ID:
         fail(f"sce_sys/param.json is for {param.get('titleId')!r}, not {TITLE_ID}")
