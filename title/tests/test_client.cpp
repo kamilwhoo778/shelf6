@@ -134,6 +134,14 @@ TEST(api_install) {
 	u.url = "https://x/g.pkg";
 	u.name = "g.pkg";
 	CHECK_EQ(form_text(api::install(u)), std::string("kind=rd&url=https%3A%2F%2Fx%2Fg.pkg&name=g.pkg"));
+	// the check asks about the same file; what the player accepted goes with the install only
+	Request c = api::install_check(u);
+	CHECK(c.post);
+	CHECK_EQ(c.path, std::string("install/check"));
+	CHECK_EQ(form_text(c), std::string("kind=rd&url=https%3A%2F%2Fx%2Fg.pkg&name=g.pkg"));
+	u.accept = "older,space";
+	CHECK_EQ(form_text(api::install(u)), std::string("kind=rd&url=https%3A%2F%2Fx%2Fg.pkg&name=g.pkg&accept=older%2Cspace"));
+	CHECK_EQ(form_text(api::install_check(u)), std::string("kind=rd&url=https%3A%2F%2Fx%2Fg.pkg&name=g.pkg"));
 }
 
 TEST(api_settings_change_sends_only_what_changed) {

@@ -371,7 +371,7 @@ struct Plan {
 	std::string why;                  // when !ok: what is missing, in plain words
 	std::string title;                // the entry or file the confirmation names
 	std::vector<DownloadSpec> jobs;   // Download: one per file (folder is filled in when it starts)
-	InstallSpec install;              // Install
+	std::vector<InstallSpec> installs;   // Install: one per package
 	int files = 0;
 	int64_t size = kUnknown;          // the sum when every file's size is known
 	bool zip = false;
@@ -387,10 +387,21 @@ Plan plan_download_file(const Entry &e, const Inventory &inv, size_t index);
 Plan plan_download_link(const Entry &e, const Inventory &inv, size_t index);
 // TorBox: the whole item as one ZIP
 Plan plan_zip(const Entry &e);
-// Stream Install of a .pkg file of the entry (web: installButton specs)
+// Installs a .pkg file of the entry straight from its link (web: installButton specs)
 Plan plan_install_file(const Entry &e, const Inventory &inv, size_t index);
 // A single-link Real-Debrid torrent whose name is a .pkg
 Plan plan_install_link(const Entry &e, const Inventory &inv, size_t index);
+// Every file of the entry; not ok unless each of them is a package
+Plan plan_install_all(const Entry &e, const Inventory &inv);
+
+// The buttons of an entry's details, in order. A package is installed first of all; downloading it is the second choice.
+struct ActSpec {
+	enum class What { Retry, DownloadAll, Zip, Download, Install, InstallAll } what = What::DownloadAll;
+	std::string label;
+	bool primary = false;
+	bool enabled = true;
+};
+std::vector<ActSpec> library_actions(const Entry &e, const Inventory &inv);
 
 // ---------- queuing (web: queue) ----------
 
@@ -437,6 +448,55 @@ private:
 	std::string last_, why_, refusal_;
 	bool blocked_ = false;
 	SpaceAnswer answer_;
+};
+
+// ---------- installing ----------
+
+// Installs packages straight from their links, one request at a time like QueueRun: first every package is checked (what it is,
+// what the player must be asked, why it cannot go), then it stops for the player, and after go() the packages that may go are
+// added, each with the questions the player accepted. A game goes before its updates and DLC, and an update whose game is in the
+// same run is not refused for want of it. A service or an installer that is not there stops the run; retry() goes on from there.
+class InstallRun {
+public:
+	explicit InstallRun(std::vector<InstallSpec> specs);
+
+	std::optional<Request> next();   // the request to send now; nullopt while waiting for an answer, for the player, or when finished
+	void accept(const Reply &reply);
+	void go();                       // the player said yes
+	void retry();                    // after stopped()
+
+	bool checking() const { return phase_ == Phase::Check; }
+	bool ready() const { return phase_ == Phase::Ask && !order_.empty(); }   // something can be installed: the player may say yes
+	bool adding() const { return phase_ == Phase::Add; }
+	bool done() const { return phase_ == Phase::Done; }
+	bool stopped() const { return done() && !stop_.empty(); }
+	bool no_helper() const { return stopped() && no_helper_; }   // the PS5 side of installing is missing: a download still works
+	bool succeeded() const { return done() && stop_.empty() && added_ == total(); }
+	bool partial() const { return done() && added_ > 0 && !succeeded(); }
+
+	int total() const { return static_cast<int>(items_.size()); }
+	// Questions and refusals in plain words; with several packages each starts with the package's name
+	std::vector<std::string> notes() const;
+	std::string result() const;      // what to say once done
+
+private:
+	enum class Phase { Check, Ask, Add, Done };
+	struct Item {
+		InstallSpec spec;
+		std::string kind, title_id;            // what the check said it is
+		std::vector<std::string> questions;
+		std::string refused, refused_code;     // why it cannot go
+	};
+	void checked();   // every package has been looked at: which go, and in what order
+	std::vector<Item> items_;
+	std::vector<size_t> order_;
+	Phase phase_ = Phase::Check;
+	bool waiting_ = false;
+	size_t at_ = 0;       // Check: in items_; Add: in order_
+	int added_ = 0;
+	std::string stop_, last_;
+	bool no_helper_ = false;
+	bool stopped_checking_ = false;
 };
 
 } // namespace dm::lib

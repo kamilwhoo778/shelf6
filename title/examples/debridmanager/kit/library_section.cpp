@@ -206,13 +206,7 @@ const char *help_of(lib::Provider p) {
 	return "";
 }
 
-// One button of the details panel
-struct Act {
-	enum class What { DownloadAll, Zip, Download, Install, Retry } what = What::DownloadAll;
-	std::string label;
-	bool primary = false;
-	bool enabled = true;
-};
+using Act = lib::ActSpec;   // one button of the details panel
 
 const char *hint_of(Act::What what) {
 	switch (what) {
@@ -220,6 +214,7 @@ const char *hint_of(Act::What what) {
 	case Act::What::Zip: return "Download as ZIP";
 	case Act::What::Download: return "Download";
 	case Act::What::Install: return "Install";
+	case Act::What::InstallAll: return "Install all";
 	case Act::What::Retry: return "Try again";
 	}
 	return "Select";
@@ -299,7 +294,7 @@ public:
 		if (space_.is_open())
 			return space_.back();   // Cancel: the rest is not queued
 		if (confirm_open_) {
-			confirm_open_ = false;
+			close_confirm();
 			return true;
 		}
 		if (sort_open_) {
@@ -433,7 +428,8 @@ private:
 		bar_ = -1;
 	}
 	void close_layers() {
-		details_open_ = confirm_open_ = sort_open_ = search_open_ = false;
+		close_confirm();
+		details_open_ = sort_open_ = search_open_ = false;
 		details_amount_ = confirm_amount_ = sort_amount_ = search_amount_ = 0.0f;
 		if (picker_.is_open())
 			picker_.back();
@@ -514,28 +510,6 @@ private:
 		inv_ = hub().inventory(e);
 		inv_age_ = 0.0f;
 	}
-	std::vector<Act> actions_for(const lib::Entry &e, const lib::Inventory &inv) const {
-		std::vector<Act> acts;
-		const lib::Capabilities cap = lib::capabilities(e);
-		if (!inv.error.empty()) {
-			acts.push_back({Act::What::Retry, "Try again", true, true});
-			return acts;
-		}
-		if (inv.loading || !inv.known) {
-			acts.push_back({Act::What::DownloadAll, "Download all", true, false});
-			return acts;
-		}
-		if (cap.multiple) {
-			acts.push_back({Act::What::DownloadAll, "Download all", true, true});
-			if (cap.zip)
-				acts.push_back({Act::What::Zip, "As one ZIP", false, true});
-			return acts;
-		}
-		acts.push_back({Act::What::Download, "Download", true, true});
-		if (cap.single_pkg)
-			acts.push_back({Act::What::Install, "Install", false, true});
-		return acts;
-	}
 	std::vector<Row> rows_for(const lib::Entry &e, const lib::Inventory &inv) const {
 		std::vector<Row> rows;
 		if (!inv.known || lib::capabilities(e).multiple == false)
@@ -556,12 +530,14 @@ private:
 		case Act::What::Zip: return lib::plan_zip(e);
 		case Act::What::Download: return by_link ? lib::plan_download_link(e, inv, 0) : lib::plan_download_file(e, inv, 0);
 		case Act::What::Install: return by_link ? lib::plan_install_link(e, inv, 0) : lib::plan_install_file(e, inv, 0);
+		case Act::What::InstallAll: return lib::plan_install_all(e, inv);
 		case Act::What::Retry: break;
 		}
 		return {};
 	}
-	// The user chose something that downloads or installs: confirm it first
-	void ask(const lib::Plan &plan, hui::ui::Feedback &fb) {
+	// The user chose something that downloads or installs: confirm it first. An install is checked while its dialog is already up;
+	// `instead` is the download of the same files, offered when the PS5's side of installing is missing.
+	void ask(const lib::Plan &plan, hui::ui::Feedback &fb, lib::Plan instead = {}) {
 		if (!plan.ok) {
 			hub().start(plan);  // says why in a toast
 			fb.play(Cue::error);
@@ -569,9 +545,47 @@ private:
 		}
 		plan_ = plan;
 		chosen_folder_.clear();   // the service's default folder, until the picker chooses another
+		instead_ = std::move(instead);
+		if (plan.kind == lib::Plan::Kind::Install) {
+			install_view_ = {};
+			hub().begin_install(plan);
+			follow_install();
+		}
 		confirm_open_ = true;
 		confirm_focus_ = 0;
 		fb.play(Cue::modal_open);
+	}
+	void close_confirm() {
+		if (confirm_open_ && installing())
+			hub().leave_install();   // what is being added goes on without the dialog
+		confirm_open_ = false;
+	}
+	bool installing() const { return plan_.kind == lib::Plan::Kind::Install; }
+	// What the install dialog says now. Kept when the run is over, for the frames in which the dialog fades.
+	void follow_install() {
+		const lib::InstallRun *run = hub().install();
+		if (!run)
+			return;
+		InstallView v;
+		const bool several = run->total() > 1;
+		if (run->checking())
+			v.status = several ? "Checking the packages..." : "Checking the package...";
+		else if (run->adding())
+			v.status = several ? "Adding the packages..." : "Adding the package...";
+		if (run->stopped()) {
+			v.notes = {run->result()};
+			v.yes = "Try again";
+			v.no = run->no_helper() && instead_.ok ? "Download instead" : "Cancel";
+			v.can = v.bad = true;
+		} else {
+			v.notes = run->notes();
+			v.can = run->ready();
+			v.no = run->adding() ? "Close" : "Cancel";
+			v.nothing = !run->checking() && !run->adding() && !run->ready();
+		}
+		if (v.nothing && !install_view_.nothing)
+			confirm_focus_ = 1;   // there is nothing to say yes to
+		install_view_ = std::move(v);
 	}
 	// Task 8: the folder picker. It changes where `plan_` downloads to; the confirmation shows the new folder.
 	void choose_destination() {
@@ -680,7 +694,16 @@ private:
 	bool confirm_open_ = false;
 	Presence confirm_amount_;
 	lib::Plan plan_;
+	lib::Plan instead_;           // Install: the download of the same files
 	int confirm_focus_ = 0;
+	struct InstallView {
+		std::string status;               // what it is doing, empty while the player is asked
+		std::vector<std::string> notes;   // what to know before saying yes, or why it cannot be done
+		const char *yes = "Install", *no = "Cancel";
+		bool can = false;                 // the yes button works
+		bool bad = false;                 // the notes say why it stopped
+		bool nothing = false;             // none of the packages can be installed
+	} install_view_;
 	std::string chosen_folder_;   // debrid-manager: Task 8: where this download goes, when the picker chose; empty: the default
 
 	// the sort menu
@@ -763,8 +786,10 @@ void LibrarySection::update(const SectionFrame &f) {
 	}
 
 	// the details panel follows its entry; one that disappeared (a sign-out) closes it
-	if (details_open_ && !hub().find(details_key_))
-		details_open_ = confirm_open_ = false;
+	if (details_open_ && !hub().find(details_key_)) {
+		close_confirm();
+		details_open_ = false;
+	}
 	if (const lib::Entry *e = details_entry()) {
 		inv_age_ += dt;
 		if (inv_age_ > 0.2f) {
@@ -837,6 +862,11 @@ void LibrarySection::update(const SectionFrame &f) {
 		cell_ = std::clamp(cell_, 0, cells_ - 1);
 		if (static_cast<size_t>(cell_) < l.rows.size())
 			focus_key_ = l.rows[static_cast<size_t>(cell_)]->key;
+	}
+
+	if (confirm_open_ && installing()) {
+		follow_install();
+		confirm_open_ = hub().install() != nullptr;   // all is added: the toast says so
 	}
 
 	// ---- motion ----
@@ -936,8 +966,11 @@ void LibrarySection::build_hints(Mode m, const Listing &l) {
 		return;
 	}
 	if (confirm_open_) {
-		hints_.push_back({Button::cross, plan_.kind == lib::Plan::Kind::Install ? "Install" : "Start"});
-		if (kFolderPicker && plan_.kind == lib::Plan::Kind::Download)
+		if (!installing())
+			hints_.push_back({Button::cross, "Start"});
+		else if (confirm_focus_ == 1 || install_view_.can)
+			hints_.push_back({Button::cross, confirm_focus_ == 1 ? install_view_.no : install_view_.yes});
+		if (kFolderPicker && !installing())
 			hints_.push_back({Button::square, "Choose folder"});
 		return;
 	}
@@ -962,12 +995,13 @@ void LibrarySection::build_hints(Mode m, const Listing &l) {
 		const lib::Entry *e = details_entry();
 		if (!e)
 			return;
-		const std::vector<Act> acts = actions_for(*e, inv_);
+		const std::vector<Act> acts = lib::library_actions(*e, inv_);
 		if (file_ >= 0) {
 			const std::vector<Row> rows = rows_for(*e, inv_);
-			hints_.push_back({Button::cross, "Download"});
-			if (static_cast<size_t>(file_) < rows.size() && rows[static_cast<size_t>(file_)].pkg)
-				hints_.push_back({Button::triangle, "Install"});
+			const bool pkg = static_cast<size_t>(file_) < rows.size() && rows[static_cast<size_t>(file_)].pkg;
+			hints_.push_back({Button::cross, pkg ? "Install" : "Download"});
+			if (pkg)
+				hints_.push_back({Button::triangle, "Download"});
 		} else if (!acts.empty()) {
 			hints_.push_back({Button::cross, hint_of(acts[static_cast<size_t>(std::min<int>(action_, static_cast<int>(acts.size()) - 1))].what)});
 		}
@@ -1099,7 +1133,7 @@ void LibrarySection::input_details(const SectionFrame &f) {
 		details_open_ = false;
 		return;
 	}
-	const std::vector<Act> acts = actions_for(*e, inv_);
+	const std::vector<Act> acts = lib::library_actions(*e, inv_);
 	const std::vector<Row> rows = rows_for(*e, inv_);
 	const int n_rows = static_cast<int>(rows.size());
 	action_ = std::clamp(action_, 0, std::max(0, static_cast<int>(acts.size()) - 1));
@@ -1154,14 +1188,19 @@ void LibrarySection::input_details(const SectionFrame &f) {
 				inv_age_ = 0.0f;
 				f.feedback.play(Cue::select);
 			} else {
-				ask(plan_for(*e, inv_, a.what), f.feedback);
+				const Act::What instead = a.what == Act::What::Install ? Act::What::Download : Act::What::DownloadAll;
+				ask(plan_for(*e, inv_, a.what), f.feedback, plan_for(*e, inv_, instead));
 			}
 		} else {
-			const bool link = rows[static_cast<size_t>(file_)].link;
-			ask(link ? lib::plan_download_link(*e, inv_, static_cast<size_t>(file_)) : lib::plan_download_file(*e, inv_, static_cast<size_t>(file_)), f.feedback);
+			const size_t i = static_cast<size_t>(file_);
+			const lib::Plan download = rows[i].link ? lib::plan_download_link(*e, inv_, i) : lib::plan_download_file(*e, inv_, i);
+			if (rows[i].pkg)
+				ask(lib::plan_install_file(*e, inv_, i), f.feedback, download);
+			else
+				ask(download, f.feedback);
 		}
 	} else if (pad.is_pressed(Action::north) && file_ >= 0 && rows[static_cast<size_t>(file_)].pkg) {
-		ask(lib::plan_install_file(*e, inv_, static_cast<size_t>(file_)), f.feedback);
+		ask(lib::plan_download_file(*e, inv_, static_cast<size_t>(file_)), f.feedback);
 	}
 }
 
@@ -1176,8 +1215,28 @@ void LibrarySection::input_confirm(const SectionFrame &f) {
 		confirm_focus_ = 1;
 		f.feedback.play(Cue::focus);
 	}
-	if (kFolderPicker && pad.is_pressed(Action::west) && plan_.kind == lib::Plan::Kind::Download)
+	if (kFolderPicker && pad.is_pressed(Action::west) && !installing())
 		choose_destination();
+	if (pad.is_pressed(Action::confirm) && installing()) {
+		const lib::InstallRun *run = hub().install();
+		if (confirm_focus_ == 1) {
+			const bool download = run && run->stopped() && run->no_helper() && instead_.ok;
+			close_confirm();
+			if (download)
+				ask(lib::Plan(instead_), f.feedback);
+			else
+				f.feedback.play(Cue::back);
+		} else if (run && run->stopped()) {
+			hub().retry_install();
+			f.feedback.play(Cue::select);
+		} else if (run && run->ready()) {
+			hub().confirm_install();
+			f.feedback.play(Cue::launch);
+		} else {
+			f.feedback.play(Cue::error);
+		}
+		return;
+	}
 	if (pad.is_pressed(Action::confirm)) {
 		if (confirm_focus_ == 0) {
 			hub().start(plan_, chosen_folder_);
@@ -1634,7 +1693,7 @@ void LibrarySection::draw_details(const SectionDraw &d) const {
 	hui::ui::text(list, context_.fonts.regular, fitted(context_.fonts.regular, meta, 26.0f, kPanelW - 64.0f), g.panel.x + 32.0f, g.meta_baseline, 26.0f, k.muted);
 
 	// the buttons
-	const std::vector<Act> acts = actions_for(*e, inv_);
+	const std::vector<Act> acts = lib::library_actions(*e, inv_);
 	for (size_t i = 0; i < acts.size(); i++) {
 		const Rect r = action_rect(g, i, acts);
 		const bool on = file_ < 0 && static_cast<int>(i) == action_ && d.focused;
@@ -1691,12 +1750,12 @@ void LibrarySection::draw_confirm(const SectionDraw &d) const {
 	const float a = util::shown(confirm_amount_);
 	DrawList &list = d.overlay;
 	list.rounded_rect({0.0f, 0.0f, kScreenW, kScreenH}, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.62f * backing_alpha(a)});
-	const bool install = plan_.kind == lib::Plan::Kind::Install;
+	const bool install = installing();
 	const float w = 900.0f;
 	const float inner = w - 80.0f;
 	std::string heading;
 	if (install)
-		heading = "Install on the PS5?";
+		heading = plan_.files == 1 ? "Install on the PS5?" : "Install " + std::to_string(plan_.files) + " packages on the PS5?";
 	else if (plan_.zip)
 		heading = "Download as one ZIP?";
 	else
@@ -1705,10 +1764,27 @@ void LibrarySection::draw_confirm(const SectionDraw &d) const {
 	static const char *const kInstallCopy =
 	    "The PS5 installs it while it downloads: no .pkg file is saved, only the installed game takes space. Progress shows in Downloads and on the PS5.";
 	const std::vector<std::string> copy_lines = install ? context_.fonts.regular.font->wrap(kInstallCopy, 26.0f, inner) : std::vector<std::string>();
+	// what the check found, above the copy: as many notes as fit, then how many more there are
+	std::vector<std::string> note_lines;
+	if (install) {
+		constexpr size_t kMost = 9;
+		const std::vector<std::string> &notes = install_view_.notes;
+		for (size_t i = 0; i < notes.size(); i++) {
+			const std::vector<std::string> lines = context_.fonts.semibold.font->wrap(notes[i], 26.0f, inner);
+			if (i && note_lines.size() + lines.size() > kMost) {
+				note_lines.push_back("And " + std::to_string(notes.size() - i) + " more.");
+				break;
+			}
+			note_lines.insert(note_lines.end(), lines.begin(), lines.end());
+		}
+		if (!install_view_.status.empty())
+			note_lines.push_back(install_view_.status);
+	}
+	const float notes_h = note_lines.empty() ? 0.0f : 10.0f + 36.0f * static_cast<float>(note_lines.size());
 	const int info_lines = install ? 1 : (free_text_.empty() ? 2 : 3);
 	// heading, the name, the facts (or the install copy), then the buttons
 	const float h = 122.0f + 36.0f * static_cast<float>(name_lines.size()) + 6.0f + 40.0f * static_cast<float>(info_lines) +
-	                (install ? 6.0f + 36.0f * static_cast<float>(copy_lines.size()) : 0.0f) + 18.0f + 64.0f + 40.0f - 10.0f;
+	                notes_h + (install ? 6.0f + 36.0f * static_cast<float>(copy_lines.size()) : 0.0f) + 18.0f + 64.0f + 40.0f - 10.0f;
 	const Rect r{(kScreenW - w) / 2.0f, (kScreenH - h) / 2.0f - 20.0f, w, h};
 	util::push_panel(list, r, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
@@ -1729,7 +1805,13 @@ void LibrarySection::draw_confirm(const SectionDraw &d) const {
 	};
 	line("Size", plan_.size != lib::kUnknown ? format_bytes(plan_.size) : std::string("Not known yet"));
 	if (install) {
-		y += 6.0f;
+		for (size_t i = 0; i < note_lines.size(); i++) {
+			const bool status = i + 1 == note_lines.size() && !install_view_.status.empty();
+			hui::ui::text(list, status ? context_.fonts.regular : context_.fonts.semibold, note_lines[i], x, y + 4.0f, 26.0f,
+			              status ? k.accent : install_view_.bad || install_view_.nothing ? k.danger : k.text);
+			y += 36.0f;
+		}
+		y += note_lines.empty() ? 6.0f : 16.0f;
 		for (const std::string &part : copy_lines) {
 			hui::ui::text(list, context_.fonts.regular, part, x, y, 26.0f, k.muted);
 			y += 36.0f;
@@ -1746,10 +1828,10 @@ void LibrarySection::draw_confirm(const SectionDraw &d) const {
 		}
 	}
 	const float by = r.y + r.h - 40.0f - 64.0f;
-	const char *go = install ? "Install" : "Start";
-	const float bw = 220.0f;
-	lit_button(list, paint, {x, by, bw, 64.0f}, go, ButtonKind::primary, Look{confirm_focus_ == 0 ? 1.0f : 0.0f, 0.0f, false});
-	lit_button(list, paint, {x + bw + 20.0f, by, bw, 64.0f}, "Cancel", ButtonKind::secondary, Look{confirm_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
+	const std::string go = install ? install_view_.yes : "Start", back = install ? install_view_.no : "Cancel";
+	const float bw = 220.0f, back_w = std::max(bw, context_.fonts.semibold.measure(back, 28.0f) + 64.0f);
+	lit_button(list, paint, {x, by, bw, 64.0f}, go, ButtonKind::primary, Look{confirm_focus_ == 0 ? 1.0f : 0.0f, 0.0f, install && !install_view_.can});
+	lit_button(list, paint, {x + bw + 20.0f, by, back_w, 64.0f}, back, ButtonKind::secondary, Look{confirm_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
 	list.pop_transform();
 	list.pop_opacity();
 }

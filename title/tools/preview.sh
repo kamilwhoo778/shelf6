@@ -93,7 +93,8 @@ if [[ ! -f $build/build.ninja ]]; then
         -DCMAKE_OSX_ARCHITECTURES=arm64 -DPS5_HOST_APP_ROOT="$build/app" > "$build/configure.log" 2>&1 \
         || { cat "$build/configure.log" >&2; rm -f "$build/build.ninja"; fail "cmake could not configure the preview"; }
 fi
-ninja -C "$build" ps5-samples-host 2>&1 | grep -v -e "Entering directory" -e "no work to do" | tail -n 3 || true
+ninja -C "$build" ps5-samples-host > "$build/build.log" 2>&1 \
+    || { grep -A 8 'error:' "$build/build.log" >&2 || tail -n 20 "$build/build.log" >&2; fail "the preview program did not build ($build/build.log)"; }
 [[ -x $build/ps5-samples-host ]] || fail "the preview program did not build"
 
 # The run's folder: the title's assets and shaders, and the test run the program reads and deletes

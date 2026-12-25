@@ -132,7 +132,7 @@ public:
 	Files files_state(const lib::Entry &e) const;
 
 	// ---- doing ----
-	// Runs a plan: downloads queue one after another, an install is one call. Toasts tell how it went.
+	// Runs a plan of downloads: they queue one after another. Toasts tell how it went.
 	// debrid-manager: Task 8. `folder` (empty: the service's default) is where the downloads go: the one the folder picker chose.
 	void start(const lib::Plan &plan, const std::string &folder = std::string());
 	// debrid-manager: Task 8. Reads the date format again (Settings may have changed it since the library was last open)
@@ -141,6 +141,13 @@ public:
 		load_settings();
 	}
 	int working() const { return static_cast<int>(runs_.size()) + installs_; }
+
+	// ---- installing packages (lib::InstallRun): one at a time, shown by the dialog of the library screen ----
+	void begin_install(const lib::Plan &plan);   // checks every package, then waits for the player; a plan that is not ok says why in a toast
+	const lib::InstallRun *install() const { return install_ ? &*install_ : nullptr; }   // what the dialog shows; null: nothing (left)
+	void confirm_install();                      // yes. When all is added it goes away by itself, with a toast
+	void retry_install();                        // after stopped(): goes on where it stopped
+	void leave_install();                        // the dialog was closed: packages being added go on, a question that was not answered is dropped
 
 	// ---- a download that does not fit its folder ----
 	// A run whose folder cannot hold what is left does not give up: it waits here for the user to say where the rest goes. The offer
@@ -234,6 +241,7 @@ private:
 	void pump_groups();
 	void apply_group(const std::string &id);
 	void pump_run(const std::shared_ptr<Run> &run);
+	void pump_install(const std::shared_ptr<lib::InstallRun> &run);
 	void load_settings();
 	void changed() { revision_++; }
 
@@ -254,7 +262,8 @@ private:
 	std::map<std::string, RdInfo> rd_info_;
 	std::vector<std::shared_ptr<Run>> runs_;
 	std::deque<Offer> offers_;
-	int installs_ = 0;
+	std::shared_ptr<lib::InstallRun> install_;   // the one on screen
+	int installs_ = 0;                           // runs that are adding their packages, on screen or not
 
 	uint64_t revision_ = 1;
 	// find() by key without walking every entry: built when asked, after the library changed

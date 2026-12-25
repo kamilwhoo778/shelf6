@@ -774,25 +774,64 @@ void LibraryHub::start(const lib::Plan &plan, const std::string &folder) {
 		toasts_.push(plan.why.empty() ? "That cannot be done right now." : plan.why, ToastKind::Warning, 6.0f);
 		return;
 	}
-	if (plan.kind == lib::Plan::Kind::Install) {
-		installs_++;
-		const std::string name = plan.title;
-		toasts_.push("Sending " + name + " to the PS5 installer...", ToastKind::Info);
-		router_.submit(api::install(plan.install), [this, name](const ActionResult &r) {
-			installs_--;
-			if (r.reply.ok)
-				toasts_.push("Installing " + name + " on the PS5. Progress shows in Downloads.", ToastKind::Success, 6.0f);
-			else
-				toasts_.push("Not started: " + r.reply.error, ToastKind::Error, 8.0f);
-			router_.source().refresh();
-		});
-		return;
-	}
 	auto run = std::make_shared<Run>(plan.jobs, folder.empty() ? folder_ : folder, plan.title);
 	runs_.push_back(run);
 	const int n = run->queue.total();
 	toasts_.push(n == 1 ? "Adding " + plan.title + " to the queue..." : "Adding " + std::to_string(n) + " downloads to the queue...", ToastKind::Info);
 	pump_run(run);
+}
+
+void LibraryHub::begin_install(const lib::Plan &plan) {
+	if (!plan.ok || plan.installs.empty()) {
+		start(plan);   // says why
+		return;
+	}
+	install_ = std::make_shared<lib::InstallRun>(plan.installs);
+	pump_install(install_);
+}
+
+void LibraryHub::confirm_install() {
+	if (!install_ || !install_->ready())
+		return;
+	install_->go();
+	installs_++;
+	pump_install(install_);
+}
+
+void LibraryHub::retry_install() {
+	if (!install_ || !install_->stopped())
+		return;
+	install_->retry();
+	if (install_->adding())
+		installs_++;
+	pump_install(install_);
+}
+
+void LibraryHub::leave_install() { install_.reset(); }
+
+void LibraryHub::pump_install(const std::shared_ptr<lib::InstallRun> &run) {
+	const bool adding = run->adding();
+	if (std::optional<Request> request = run->next()) {
+		router_.submit(std::move(*request), [this, run, adding](const ActionResult &r) {
+			if (run != install_ && !adding)
+				return;   // the player left before saying yes
+			run->accept(r.reply);
+			if (adding && run->done())
+				installs_--;
+			pump_install(run);
+		});
+		return;
+	}
+	if (!run->done())
+		return;   // an answer is on its way, or the player is asked
+	router_.source().refresh();
+	if (run == install_) {
+		if (run->stopped())
+			return;   // the dialog shows why, and offers another try
+		install_.reset();
+	}
+	const bool good = run->succeeded();
+	toasts_.push(run->result(), good ? ToastKind::Success : run->partial() ? ToastKind::Warning : ToastKind::Error, good ? 6.0f : 8.0f);
 }
 
 void LibraryHub::pump_run(const std::shared_ptr<Run> &run) {

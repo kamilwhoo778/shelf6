@@ -86,6 +86,7 @@ struct InstallSpec {
 	std::string id;
 	std::string file_id;
 	std::string name;
+	std::string accept;   // the codes of the questions the player said yes to, "older,space"
 };
 
 // A setting left at -1 (or an empty folder) is not sent and stays as it is.
@@ -125,6 +126,7 @@ Request job_password(int id, const std::string &password);
 Request job_move(int id, const std::string &folder);
 Request download(const DownloadSpec &spec);
 Request install(const InstallSpec &spec);
+Request install_check(const InstallSpec &spec);   // POST install/check: what the package is, what to ask, why not. Installs nothing
 Request stream(const std::string &kind, const std::string &url);
 Request streams();
 Request stream_remove(const std::string &id, bool force);

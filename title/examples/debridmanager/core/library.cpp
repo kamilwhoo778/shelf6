@@ -1445,7 +1445,7 @@ Plan install_plan(const Entry &e, InstallSpec spec, const std::string &name, int
 	p.kind = Plan::Kind::Install;
 	p.title = name;
 	spec.name = name;
-	p.install = std::move(spec);
+	p.installs.push_back(std::move(spec));
 	p.files = 1;
 	p.size = size;
 	if (!is_pkg(name)) {
@@ -1496,6 +1496,47 @@ Plan plan_install_link(const Entry &e, const Inventory &inv, size_t index) {
 	s.kind = "rd";
 	s.url = inv.links[index];
 	return install_plan(e, std::move(s), e.name, e.size);
+}
+
+Plan plan_install_all(const Entry &e, const Inventory &inv) {
+	if (inv.loading || !inv.known || !inv.error.empty() || !inv.paired || inv.files.empty())
+		return refused(e, "The files of this item have not loaded yet.");
+	Plan all;
+	all.kind = Plan::Kind::Install;
+	for (size_t i = 0; i < inv.files.size(); i++) {
+		Plan one = plan_install_file(e, inv, i);
+		if (!one.ok)
+			return refused(e, one.why);
+		all.installs.push_back(std::move(one.installs[0]));
+	}
+	all.files = static_cast<int>(all.installs.size());
+	all.title = all.files == 1 ? all.installs[0].name : e.name;
+	all.size = sum_sizes(inv.files);
+	all.ok = true;
+	return all;
+}
+
+std::vector<ActSpec> library_actions(const Entry &e, const Inventory &inv) {
+	using What = ActSpec::What;
+	if (!inv.error.empty())
+		return {{What::Retry, "Try again", true, true}};
+	if (inv.loading || !inv.known)
+		return {{What::DownloadAll, "Download all", true, false}};
+	std::vector<ActSpec> acts;
+	const Capabilities cap = capabilities(e);
+	if (cap.multiple) {
+		const bool install = plan_install_all(e, inv).ok;
+		if (install)
+			acts.push_back({What::InstallAll, inv.files.size() == 1 ? "Install" : "Install all", true, true});
+		acts.push_back({What::DownloadAll, "Download all", !install, true});
+		if (cap.zip)
+			acts.push_back({What::Zip, "As one ZIP", false, true});
+		return acts;
+	}
+	if (cap.single_pkg)
+		acts.push_back({What::Install, "Install", true, true});
+	acts.push_back({What::Download, "Download", !cap.single_pkg, true});
+	return acts;
 }
 
 // ---------- queuing ----------
@@ -1591,6 +1632,122 @@ std::string QueueRun::message() const {
 		return m;
 	}
 	return last_.empty() ? "Nothing was queued." : "Not queued: " + last_;
+}
+
+// ---------- installing ----------
+
+InstallRun::InstallRun(std::vector<InstallSpec> specs) {
+	for (InstallSpec &s : specs)
+		items_.push_back({std::move(s), {}, {}, {}, {}, {}});
+	if (items_.empty())
+		phase_ = Phase::Done;
+}
+
+std::optional<Request> InstallRun::next() {
+	if (waiting_)
+		return std::nullopt;
+	if (phase_ == Phase::Check) {
+		waiting_ = true;
+		return api::install_check(items_[at_].spec);
+	}
+	if (phase_ == Phase::Add) {
+		waiting_ = true;
+		return api::install(items_[order_[at_]].spec);
+	}
+	return std::nullopt;
+}
+
+void InstallRun::accept(const Reply &reply) {
+	if (!waiting_)
+		return;
+	waiting_ = false;
+	if (reply.unreachable || reply.status == 503) {   // not about this package: none of the others would get through either
+		stop_ = reply.error;
+		no_helper_ = !reply.unreachable;
+		stopped_checking_ = phase_ == Phase::Check;
+		phase_ = Phase::Done;
+		return;
+	}
+	if (phase_ == Phase::Check) {
+		Item &item = items_[at_];
+		const json::Value &refuse = reply.json["refuse"];
+		item.kind = reply.json.str("kind");
+		item.title_id = reply.json.str("title_id");
+		item.questions.clear();
+		item.spec.accept.clear();
+		item.refused = reply.ok ? refuse.str("text") : reply.error;
+		item.refused_code = reply.ok ? refuse.str("code") : std::string();
+		const json::Value &questions = reply.json["questions"];
+		for (size_t i = 0; i < questions.size(); i++) {
+			item.questions.push_back(questions.at(i).str("text"));
+			item.spec.accept += (i ? "," : "") + questions.at(i).str("code");
+		}
+		if (++at_ == items_.size())
+			checked();
+		return;
+	}
+	if (reply.ok)
+		added_++;
+	else
+		last_ = reply.error;
+	if (++at_ == order_.size())
+		phase_ = Phase::Done;
+}
+
+void InstallRun::checked() {
+	for (Item &item : items_)
+		if (item.refused_code == "base_missing")
+			for (const Item &base : items_)
+				if (base.kind == "base" && base.refused.empty() && base.title_id == item.title_id) {
+					item.refused.clear();
+					item.refused_code.clear();
+					break;
+				}
+	order_.clear();
+	for (const bool bases : {true, false})
+		for (size_t i = 0; i < items_.size(); i++)
+			if (items_[i].refused.empty() && (items_[i].kind == "base") == bases)
+				order_.push_back(i);
+	phase_ = Phase::Ask;
+}
+
+void InstallRun::go() {
+	if (!ready())
+		return;
+	at_ = 0;
+	phase_ = Phase::Add;
+}
+
+void InstallRun::retry() {
+	if (!stopped())
+		return;
+	stop_.clear();
+	no_helper_ = false;
+	phase_ = stopped_checking_ ? Phase::Check : Phase::Add;
+}
+
+std::vector<std::string> InstallRun::notes() const {
+	std::vector<std::string> out;
+	for (const Item &item : items_) {
+		const std::string who = items_.size() > 1 ? base_of(item.spec.name) + ": " : std::string();
+		for (const std::string &q : item.questions)
+			if (item.refused.empty())
+				out.push_back(who + q);
+		if (!item.refused.empty())
+			out.push_back(who + item.refused);
+	}
+	return out;
+}
+
+std::string InstallRun::result() const {
+	if (!stop_.empty())
+		return stop_;
+	if (total() == 1)
+		return added_ ? "Installing " + items_[0].spec.name + " on the PS5. Progress shows in Downloads." : "Not started: " + (last_.empty() ? items_[0].refused : last_);
+	if (!added_)
+		return "Not started: " + last_;
+	const std::string added = std::to_string(added_) + (added_ == 1 ? " package added" : " packages added");
+	return added_ == total() ? added + ". Progress shows in Downloads." : added + ", " + std::to_string(total() - added_) + " left out";
 }
 
 } // namespace dm::lib

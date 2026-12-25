@@ -506,31 +506,103 @@ TEST(a_download_the_service_refuses_after_the_check_said_yes_is_asked_about_too)
 	CHECK(offer->body.find("not enough space on this drive") != std::string::npos);   // the service's own words, as the answer said it fits
 }
 
-TEST(install_is_one_call_and_says_so) {
+TEST(an_install_is_checked_then_waits_for_the_player) {
 	Rig rig;
+	rig.service->body("install/check", "{\"ok\":true,\"kind\":\"base\",\"title_id\":\"PPSA01234\",\"refuse\":null,\"questions\":[{\"code\":\"older\",\"text\":\"Version 02.000 is installed.\"}]}");
 	rig.hub.ensure(Provider::TorBox);
 	rig.settle();
 	const Entry *e = rig.hub.find("torbox:torrents:1002");
-	rig.hub.start(plan_install_file(*e, rig.hub.inventory(*e), 0));
+	CHECK(rig.hub.install() == nullptr);
+	rig.hub.begin_install(plan_install_file(*e, rig.hub.inventory(*e), 0));
+	CHECK(rig.hub.install() && rig.hub.install()->checking());
+	rig.settle();
+	CHECK_EQ(rig.count("install/check"), size_t(1));
+	CHECK(rig.hub.install() && rig.hub.install()->ready());
+	CHECK_EQ(rig.hub.install()->notes().size(), size_t(1));
+	CHECK_EQ(rig.count("install"), size_t(1));   // the check only: nothing is installed before the player says so
+	CHECK_EQ(rig.hub.working(), 0);
+	rig.hub.confirm_install();
 	CHECK_EQ(rig.hub.working(), 1);
 	rig.settle();
 	CHECK_EQ(rig.hub.working(), 0);
-	CHECK_EQ(rig.count("install"), size_t(1));
+	CHECK_EQ(rig.count("install"), size_t(2));
+	CHECK(rig.hub.install() == nullptr);   // the dialog has nothing left to show
 	CHECK(rig.has_toast("Installing PPSA01234_00-BLUEHARBORDEMO00.pkg on the PS5"));
 	// a refusal from the service becomes a plain message
 	Rig bad;
-	bad.service->fail("install", "Another install is running", 409);
+	bad.service->body("install/check", "{\"ok\":true,\"refuse\":null,\"questions\":[]}");
+	bad.service->fail("install", "This package is already in the list.", 409);
 	bad.hub.ensure(Provider::TorBox);
 	bad.settle();
 	const Entry *f = bad.hub.find("torbox:torrents:1002");
-	bad.hub.start(plan_install_file(*f, bad.hub.inventory(*f), 0));
+	bad.hub.begin_install(plan_install_file(*f, bad.hub.inventory(*f), 0));
 	bad.settle();
-	CHECK(bad.has_toast("Not started: Another install is running"));
+	bad.hub.confirm_install();
+	bad.settle();
+	CHECK(bad.has_toast("Not started: This package is already in the list."));
 	// a plan that is not ok only warns
 	Rig none;
 	none.hub.start(Plan());
-	CHECK(!none.toasts.empty());
+	none.hub.begin_install(Plan());
+	CHECK(!none.toasts.empty() && none.hub.install() == nullptr);
 	CHECK_EQ(none.service->requests.size(), size_t(0));
+}
+
+TEST(leaving_the_install_dialog) {
+	Rig rig;
+	rig.service->slow("install", 3.0);
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle();
+	const Entry *e = rig.hub.find("torbox:torrents:1002");
+	const Plan plan = plan_install_file(*e, rig.hub.inventory(*e), 0);
+	// before the yes: nothing is installed, and an answer that comes later does nothing
+	rig.hub.begin_install(plan);
+	rig.settle(1);
+	rig.hub.leave_install();
+	CHECK(rig.hub.install() == nullptr);
+	rig.settle();
+	CHECK_EQ(rig.count("install"), size_t(1));
+	CHECK(rig.hub.install() == nullptr);
+	Rig gone;   // not even when that answer is that the service is not there
+	gone.service->slow("install", 3.0);
+	gone.service->fail("install", "No service.", 503);
+	gone.hub.begin_install(plan);
+	gone.settle(1);
+	gone.hub.leave_install();
+	gone.settle();
+	CHECK(gone.toasts.empty());
+	// after it: the packages are still added, and a toast tells how it went
+	rig.hub.begin_install(plan);
+	rig.settle();
+	rig.hub.confirm_install();
+	rig.settle(1);
+	rig.hub.leave_install();
+	CHECK(rig.hub.install() == nullptr);
+	CHECK_EQ(rig.hub.working(), 1);
+	rig.settle();
+	CHECK_EQ(rig.hub.working(), 0);
+	CHECK(rig.has_toast("Installing PPSA01234_00-BLUEHARBORDEMO00.pkg on the PS5"));
+}
+
+TEST(an_installer_that_is_not_there_can_be_tried_again) {
+	Rig rig;
+	rig.service->body("install/check", "{\"ok\":true,\"refuse\":null,\"questions\":[]}");
+	rig.service->fail("install", "The payload loader (port 9021) is not running.", 503);
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle();
+	const Entry *e = rig.hub.find("torbox:torrents:1002");
+	rig.hub.begin_install(plan_install_file(*e, rig.hub.inventory(*e), 0));
+	rig.settle();
+	rig.hub.confirm_install();
+	rig.settle();
+	// it stays, for the dialog to show why
+	CHECK(rig.hub.install() && rig.hub.install()->stopped() && rig.hub.install()->no_helper());
+	CHECK_EQ(rig.hub.working(), 0);
+	rig.service->forget("install");
+	rig.hub.retry_install();
+	rig.settle();
+	CHECK(rig.hub.install() == nullptr);
+	CHECK(rig.has_toast("Installing PPSA01234_00-BLUEHARBORDEMO00.pkg on the PS5"));
 }
 
 TEST(the_date_order_comes_from_the_service_settings) {

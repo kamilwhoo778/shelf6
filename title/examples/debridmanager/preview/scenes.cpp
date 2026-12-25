@@ -172,6 +172,35 @@ SceneSetup library(const SceneEnv &env, SectionId section, bool signed_in, std::
 
 SceneSetup library_torbox(const SceneEnv &env) { return library(env, SectionId::TorBox, true); }
 
+// debrid-manager: direct install. A pack of three packages in front, and what the service says about each
+const char *const kPackageList =
+    "{\"success\":true,\"data\":[{\"id\":900,\"name\":\"Harbor Tales Complete PS5\",\"size\":61000000000,\"created_at\":\"2027-01-01T10:00:00Z\",\"download_present\":true,\"files\":["
+    "{\"id\":1,\"name\":\"Harbor Tales Complete PS5/PPSA01234-base.pkg\",\"short_name\":\"PPSA01234-base.pkg\",\"size\":52000000000},"
+    "{\"id\":2,\"name\":\"Harbor Tales Complete PS5/PPSA01234-update-1.08.pkg\",\"short_name\":\"PPSA01234-update-1.08.pkg\",\"size\":8000000000},"
+    "{\"id\":3,\"name\":\"Harbor Tales Complete PS5/PPSA01234-dlc.pkg\",\"short_name\":\"PPSA01234-dlc.pkg\",\"size\":1000000000}]}]}";
+SceneSetup install_pack(const SceneEnv &env, const char *check, bool helper = true) {
+	return library(env, SectionId::TorBox, true, [check, helper](FixtureService &service) {
+		service.body("list?kind=torrents", kPackageList);
+		if (check)
+			service.body("install/check", check);
+		else
+			service.hold("install/check");
+		if (!helper)
+			service.fail("install", "The payload loader (port 9021) is not running. Start it, or download the file instead.", 503);
+	});
+}
+SceneSetup install_checking(const SceneEnv &env) { return install_pack(env, nullptr); }
+SceneSetup install_plain(const SceneEnv &env) { return install_pack(env, "{\"ok\":true,\"kind\":\"base\",\"refuse\":null,\"questions\":[]}"); }
+SceneSetup install_questions(const SceneEnv &env) {
+	return install_pack(env, "{\"ok\":true,\"kind\":\"base\",\"refuse\":null,\"questions\":["
+	                         "{\"code\":\"older\",\"text\":\"Version 01.080 is installed. This package is the older version 01.000.\"},"
+	                         "{\"code\":\"space\",\"text\":\"About 60.0 GB is needed and 41.2 GB is free on the console. It can still fit if the PS5 installs to another drive.\"}]}");
+}
+SceneSetup install_refused(const SceneEnv &env) {
+	return install_pack(env, "{\"ok\":true,\"kind\":\"patch\",\"refuse\":{\"code\":\"base_missing\",\"text\":\"Install the base game first.\"},\"questions\":[]}");
+}
+SceneSetup install_no_helper(const SceneEnv &env) { return install_pack(env, "{\"ok\":true,\"kind\":\"base\",\"refuse\":null,\"questions\":[]}", false); }
+
 // debrid-manager: smart space. What the service says about room: the default folder cannot hold the selection (and 1 GB is still to
 // arrive there), the other drives that hold it, the roomiest listed last on purpose (the question sorts them), one that is too small
 const char *const kSpaceNow = R"({"ok":true,"free":192188399616,"free_now":442381631488,"pending":250193231872,"need":0,"fits":true,"root":"/data"})";
@@ -574,7 +603,15 @@ SceneSetup downloads_deleting(const SceneEnv &env) { return downloads_history(en
 	DM_SCENE("shell-space-drive", "The default folder is on an extended drive with a download still to arrive: the strip names the drive and says 'after queue' when 'after downloads' would not fit", "", shell_space_drive) \
 	DM_SCENE("library-space-none", "The same when no other drive holds it: how far off the roomiest is, then only Choose a folder and Cancel", "cross,down,down,right,cross,cross,cross,wait12", library_space_none) \
 	DM_SCENE("downloads-space", "A download stopped for space: its main action is Choose another drive, which offers the drives that hold it", "cross,down,down,down,down,down,down,down,down,down,cross,wait12", downloads_space) \
-	DM_SCENE("library-install", "Stream Install of a pkg file asks first, with what the install does", "cross,down,down,right,cross,down,triangle", library_torbox) \
+	DM_SCENE("library-install", "Install of a pkg file asks first, with what the install does", "cross,down,down,right,cross,down,cross,wait4", library_torbox) \
+	DM_SCENE("library-install-panel", "The details of a pack of packages: Install all is the main button, then Download all and As one ZIP", "cross,cross", install_plain) \
+	DM_SCENE("library-install-row", "A package in that list: X installs it, triangle downloads it", "cross,cross,down", install_plain) \
+	DM_SCENE("library-install-checking", "Install all has just been pressed: the packages are being checked and Install is off", "cross,cross,cross,wait4", install_checking) \
+	DM_SCENE("library-install-all", "Three packages, nothing to ask", "cross,cross,cross,wait12", install_plain) \
+	DM_SCENE("library-install-questions", "Two questions for each of three packages: the first ones and how many more", "cross,cross,cross,wait12", install_questions) \
+	DM_SCENE("library-install-question", "The questions of one package", "cross,cross,down,cross,wait12", install_questions) \
+	DM_SCENE("library-install-refused", "None of the packages can be installed: why, Install is off and Cancel is chosen", "cross,cross,cross,wait12", install_refused) \
+	DM_SCENE("library-install-no-helper", "The payload loader is not running: what to do, Try again and Download instead", "cross,cross,down,cross,wait8,cross,wait8", install_no_helper) \
 	DM_SCENE("library-sort", "The Sort menu (square): six orders, the current one marked", "cross,square,down", library_torbox) \
 	DM_SCENE("library-filters", "The quick filters PS5 and PKG on: the list narrows, the count reads N of M entries", "cross,up,right,cross,right,right,cross", library_torbox) \
 	DM_SCENE("settings-tabs-rail", "Settings selected on the left menu, R1 pressed twice: the Display page is shown, the tab strip followed, and the hint bar says L1/R1 Switch page", "r1,r1", settings_page) \

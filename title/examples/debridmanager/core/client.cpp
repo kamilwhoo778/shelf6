@@ -156,15 +156,23 @@ Request download(const DownloadSpec &spec) {
 	return post_request("download", std::move(form), 10000);
 }
 
-Request install(const InstallSpec &spec) {
+static FormFields package_form(const InstallSpec &spec) {
 	FormFields form;
 	add(form, "kind", spec.kind);
 	add(form, "url", spec.url);
 	add(form, "id", spec.id);
 	add(form, "file_id", spec.file_id);
 	add(form, "name", spec.name);
+	return form;
+}
+
+Request install(const InstallSpec &spec) {
+	FormFields form = package_form(spec);
+	add(form, "accept", spec.accept);
 	return post_request("install", std::move(form), kLongTotalMs);
 }
+
+Request install_check(const InstallSpec &spec) { return post_request("install/check", package_form(spec), kLongTotalMs); }
 
 Request stream(const std::string &kind, const std::string &url) { return post_request("stream", {{"kind", kind}, {"url", url}}, kLongTotalMs); }
 Request streams() { return get_request("streams"); }

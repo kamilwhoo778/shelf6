@@ -841,21 +841,272 @@ TEST(install_is_only_for_pkg_files) {
 	const Entry &e = *by_id(v, "1001");
 	Plan pkg = plan_install_file(e, inventory_of(e), 0);
 	CHECK(pkg.ok && pkg.kind == Plan::Kind::Install);
-	CHECK_EQ(pkg.install.kind, std::string("torrents"));
-	CHECK_EQ(pkg.install.id, std::string("1001"));
-	CHECK_EQ(pkg.install.file_id, std::string("1"));
+	CHECK_EQ(pkg.installs[0].kind, std::string("torrents"));
+	CHECK_EQ(pkg.installs[0].id, std::string("1001"));
+	CHECK_EQ(pkg.installs[0].file_id, std::string("1"));
 	CHECK(!plan_install_file(e, inventory_of(e), 2).ok); // readme.nfo
 	// Real-Debrid installs by link, Premiumize by file id
 	std::vector<Entry> rd = parse_rows(Source::RdTorrents, load("rd-torrents.json"));
 	Inventory info = inventory_from_rd_info(load("rd-info-RDT1ABC.json"));
 	Plan rdp = plan_install_file(rd[0], info, 0);
-	CHECK(rdp.ok && rdp.install.kind == "rd" && rdp.install.url == "https://real-debrid.com/d/AAAA1");
+	CHECK(rdp.ok && rdp.installs[0].kind == "rd" && rdp.installs[0].url == "https://real-debrid.com/d/AAAA1");
 	Plan link = plan_install_link(rd[1], Inventory{.links = {"https://real-debrid.com/d/BBBB1"}}, 0);
-	CHECK(link.ok && link.install.url == "https://real-debrid.com/d/BBBB1" && link.install.name == "Garden.Tales.v1.3.PS4.PKG");
+	CHECK(link.ok && link.installs[0].url == "https://real-debrid.com/d/BBBB1" && link.installs[0].name == "Garden.Tales.v1.3.PS4.PKG");
 	std::vector<Entry> pm = parse_rows(Source::PmCloud, load("pm-root.json"));
 	Plan pmp = plan_install_file(pm[3], inventory_of(pm[3]), 0);
-	CHECK(pmp.ok && pmp.install.kind == "pmfile" && pmp.install.url == "pmA");
+	CHECK(pmp.ok && pmp.installs[0].kind == "pmfile" && pmp.installs[0].url == "pmA");
 	CHECK(!plan_install_file(pm[4], inventory_of(pm[4]), 0).ok); // Setup.Guide.pdf
+}
+
+// "Install*|Download|As one ZIP": the buttons in order, * the main one, (...) one that cannot be pressed yet
+static std::string buttons(const Entry &e, const Inventory &inv) {
+	std::string s;
+	for (const ActSpec &a : library_actions(e, inv))
+		s += (s.empty() ? "" : "|") + (a.enabled ? a.label : "(" + a.label + ")") + (a.primary ? "*" : "");
+	return s;
+}
+
+TEST(install_is_the_main_button_for_packages) {
+	std::vector<Entry> v = parse_rows(Source::Torrents, load("torbox-torrents.json"));
+	const Entry &single = *by_id(v, "1002");
+	CHECK_EQ(buttons(single, inventory_of(single)), std::string("Install*|Download"));
+	std::vector<Entry> pm = parse_rows(Source::PmCloud, load("pm-root.json"));
+	CHECK_EQ(buttons(pm[3], inventory_of(pm[3])), std::string("Install*|Download"));
+	CHECK_EQ(buttons(pm[4], inventory_of(pm[4])), std::string("Download*"));   // Setup.Guide.pdf
+	// several files: Install all only when every one of them is a package
+	const Entry &mixed = *by_id(v, "1001");
+	CHECK_EQ(buttons(mixed, inventory_of(mixed)), std::string("Download all*|As one ZIP"));
+	Entry all = mixed;
+	all.files[2].path = all.files[2].label = all.files[2].job_name = "DLC.pkg";
+	CHECK_EQ(buttons(all, inventory_of(all)), std::string("Install all*|Download all|As one ZIP"));
+	// Real-Debrid has no ZIP; a torrent whose links have no file names cannot be told
+	std::vector<Entry> rd = parse_rows(Source::RdTorrents, load("rd-torrents.json"));
+	Inventory info = inventory_from_rd_info(load("rd-info-RDT1ABC.json"));
+	for (FileEntry &f : info.files)
+		f.path = f.job_name = "a.pkg";
+	CHECK_EQ(buttons(rd[0], info), std::string("Install all*|Download all"));
+	Inventory packed;
+	packed.known = true;
+	packed.paired = false;
+	packed.links = {"l1", "l2"};
+	CHECK_EQ(buttons(rd[0], packed), std::string("Download all*"));
+	// a group that holds one package is one install
+	info.files.resize(1);
+	CHECK_EQ(buttons(rd[0], info), std::string("Install*|Download all"));
+	// nothing to install or download before the files are known; a failed list can be asked again
+	Inventory loading;
+	loading.loading = true;
+	CHECK_EQ(buttons(rd[0], loading), std::string("(Download all)*"));
+	CHECK_EQ(buttons(rd[0], Inventory{}), std::string("(Download all)*"));
+	Inventory failed_inv;
+	failed_inv.error = "no answer";
+	CHECK_EQ(buttons(rd[0], failed_inv), std::string("Try again*"));
+}
+
+TEST(install_all_takes_every_package) {
+	std::vector<Entry> v = parse_rows(Source::Torrents, load("torbox-torrents.json"));
+	Entry e = *by_id(v, "1001");
+	CHECK(!plan_install_all(e, inventory_of(e)).ok);   // readme.nfo is among them
+	e.files[2].path = e.files[2].job_name = "DLC.pkg";
+	Plan p = plan_install_all(e, inventory_of(e));
+	CHECK(p.ok && p.kind == Plan::Kind::Install);
+	CHECK_EQ(p.installs.size(), size_t(3));
+	CHECK_EQ(p.files, 3);
+	CHECK_EQ(p.title, e.name);
+	CHECK_EQ(p.size, 21 * GB + (1 * GB + 300 * MB) + 2048);
+	CHECK(p.installs[2].file_id == "3" && p.installs[2].name == "DLC.pkg" && p.installs[2].accept.empty());
+	CHECK(!plan_install_all(e, Inventory{}).ok);
+}
+
+// ---------- installing: every package is checked, the player is asked once, then they go ----------
+
+static Reply reply_of(int status, const std::string &body) {
+	HttpResponse r;
+	r.connected = true;
+	r.status = status;
+	r.body = body;
+	return interpret(r);
+}
+static std::string checked(const std::string &kind, const std::string &title, const std::string &questions = "", const std::string &refuse = "null") {
+	return "{\"ok\":true,\"title\":\"\",\"title_id\":\"" + title + "\",\"kind\":\"" + kind + "\",\"size\":1,\"refuse\":" + refuse + ",\"questions\":[" + questions + "]}";
+}
+static const std::string kOlder = "{\"code\":\"older\",\"text\":\"Version 02.000 is installed.\"}";
+static const std::string kNoBase = "{\"code\":\"base_missing\",\"text\":\"Install the base game first.\"}";
+static const std::string kBroken = "{\"code\":\"not_a_package\",\"text\":\"This file is not a whole package.\"}";
+static const std::string kAdded = "{\"ok\":true,\"token\":\"0\",\"state\":\"waiting\"}";
+
+static std::vector<InstallSpec> three() {
+	std::vector<InstallSpec> v(3);
+	for (int i = 0; i < 3; i++)
+		v[static_cast<size_t>(i)] = {"rd", "u" + std::to_string(i), "", "", std::string(1, static_cast<char>('a' + i)) + ".pkg", ""};
+	return v;
+}
+// "install/check u0" or "install u0 older": what the run sends now; "" when it waits or is finished
+static std::string sent(InstallRun &run) {
+	std::optional<Request> r = run.next();
+	if (!r)
+		return "";
+	std::string s = r->path;
+	for (const auto &[name, value] : r->form)
+		if (name == "url" || name == "accept")
+			s += " " + value;
+	return s;
+}
+
+TEST(an_install_run_checks_all_asks_once_and_then_installs) {
+	InstallRun run(three());
+	CHECK(run.checking() && !run.ready());
+	CHECK_EQ(sent(run), std::string("install/check u0"));
+	CHECK_EQ(sent(run), std::string(""));   // one request at a time
+	run.accept(reply_of(200, checked("base", "PPSA00001")));
+	CHECK_EQ(sent(run), std::string("install/check u1"));
+	run.accept(reply_of(200, checked("base", "PPSA00002", kOlder)));
+	CHECK(run.checking());
+	CHECK_EQ(sent(run), std::string("install/check u2"));
+	run.accept(reply_of(200, checked("base", "PPSA00003")));
+	// it stops for the player
+	CHECK(!run.checking() && run.ready() && !run.done());
+	CHECK_EQ(sent(run), std::string(""));
+	CHECK_EQ(run.notes().size(), size_t(1));
+	CHECK_EQ(run.notes()[0], std::string("b.pkg: Version 02.000 is installed."));
+	run.go();
+	CHECK_EQ(sent(run), std::string("install u0"));
+	run.accept(reply_of(200, kAdded));
+	CHECK_EQ(sent(run), std::string("install u1 older"));
+	run.accept(reply_of(200, kAdded));
+	CHECK_EQ(sent(run), std::string("install u2"));
+	run.accept(reply_of(200, kAdded));
+	CHECK_EQ(sent(run), std::string(""));
+	CHECK(run.done() && run.succeeded());
+	CHECK_EQ(run.result(), std::string("3 packages added. Progress shows in Downloads."));
+}
+
+TEST(an_install_run_names_nothing_when_there_is_one_file) {
+	InstallRun run({three()[0]});
+	sent(run);
+	run.accept(reply_of(200, checked("base", "PPSA00001", kOlder + ",{\"code\":\"space\",\"text\":\"About 5 GB is needed.\"}")));
+	CHECK_EQ(run.notes().size(), size_t(2));
+	CHECK_EQ(run.notes()[0], std::string("Version 02.000 is installed."));
+	run.go();
+	CHECK_EQ(sent(run), std::string("install u0 older,space"));
+	run.accept(reply_of(200, kAdded));
+	sent(run);
+	CHECK_EQ(run.result(), std::string("Installing a.pkg on the PS5. Progress shows in Downloads."));
+}
+
+TEST(an_install_run_leaves_out_what_is_refused) {
+	InstallRun run(three());
+	sent(run);
+	run.accept(reply_of(200, checked("base", "PPSA00001")));
+	sent(run);
+	run.accept(reply_of(200, checked("", "", "", kBroken)));
+	sent(run);
+	run.accept(reply_of(200, checked("base", "PPSA00003")));
+	CHECK(run.ready());
+	CHECK_EQ(run.notes()[0], std::string("b.pkg: This file is not a whole package."));
+	run.go();
+	CHECK_EQ(sent(run), std::string("install u0"));
+	run.accept(reply_of(200, kAdded));
+	CHECK_EQ(sent(run), std::string("install u2"));
+	run.accept(reply_of(200, kAdded));
+	sent(run);
+	CHECK(run.done() && !run.succeeded() && run.partial());
+	CHECK_EQ(run.result(), std::string("2 packages added, 1 left out"));
+}
+
+TEST(an_install_run_with_nothing_to_install_sends_nothing) {
+	InstallRun run(three());
+	for (int i = 0; i < 3; i++) {
+		sent(run);
+		// a link that does not work is an answer about that file, not the end
+		run.accept(i == 1 ? reply_of(400, "{\"ok\":false,\"error\":\"The link is dead.\"}") : reply_of(200, checked("", "", "", kBroken)));
+	}
+	CHECK(!run.checking() && !run.ready());
+	CHECK_EQ(run.notes().size(), size_t(3));
+	CHECK_EQ(run.notes()[1], std::string("b.pkg: The link is dead."));
+	run.go();
+	CHECK_EQ(sent(run), std::string(""));
+}
+
+TEST(an_install_run_sends_the_base_game_first) {
+	// the update and the DLC come before their game in the list; without it each would be refused
+	InstallRun run(three());
+	sent(run);
+	run.accept(reply_of(200, checked("patch", "PPSA00001", "", kNoBase)));
+	sent(run);
+	run.accept(reply_of(200, checked("dlc", "PPSA00009", "", kNoBase)));   // of another game: stays refused
+	sent(run);
+	run.accept(reply_of(200, checked("base", "PPSA00001")));
+	CHECK(run.ready());
+	CHECK_EQ(run.notes().size(), size_t(1));
+	CHECK_EQ(run.notes()[0], std::string("b.pkg: Install the base game first."));
+	run.go();
+	CHECK_EQ(sent(run), std::string("install u2"));
+	run.accept(reply_of(200, kAdded));
+	CHECK_EQ(sent(run), std::string("install u0"));
+	run.accept(reply_of(200, kAdded));
+	sent(run);
+	CHECK_EQ(run.result(), std::string("2 packages added, 1 left out"));
+	// a base that is refused itself takes nothing along
+	std::vector<InstallSpec> two = three();
+	two.resize(2);
+	InstallRun lone(two);
+	sent(lone);
+	lone.accept(reply_of(200, checked("patch", "PPSA00001", "", kNoBase)));
+	sent(lone);
+	lone.accept(reply_of(200, checked("base", "PPSA00001", "", kBroken)));
+	CHECK(!lone.ready());
+	CHECK_EQ(lone.notes().size(), size_t(2));
+}
+
+TEST(an_install_run_stops_when_the_installer_is_not_there) {
+	const std::string why = "The payload loader (port 9021) is not running. Start it, or download the file instead.";
+	InstallRun run(three());
+	for (int i = 0; i < 3; i++) {
+		sent(run);
+		run.accept(reply_of(200, checked("base", "PPSA0000" + std::to_string(i))));
+	}
+	run.go();
+	sent(run);
+	run.accept(reply_of(200, kAdded));
+	sent(run);
+	run.accept(reply_of(503, "{\"ok\":false,\"code\":\"no_helper\",\"error\":\"" + why + "\"}"));
+	CHECK_EQ(sent(run), std::string(""));
+	CHECK(run.done() && run.stopped() && run.no_helper() && !run.succeeded());
+	CHECK_EQ(run.result(), why);
+	// Try again goes on with what is left
+	run.retry();
+	CHECK(!run.done());
+	CHECK_EQ(sent(run), std::string("install u1"));
+	run.accept(reply_of(200, kAdded));
+	CHECK_EQ(sent(run), std::string("install u2"));
+	run.accept(reply_of(200, kAdded));
+	sent(run);
+	CHECK(run.succeeded());
+	// no service at all: the same, while checking too, but a download would not help then
+	InstallRun gone(three());
+	sent(gone);
+	Reply none;
+	none.unreachable = true;
+	none.error = "Debrid Manager's service does not answer.";
+	gone.accept(none);
+	CHECK(gone.done() && gone.stopped() && !gone.no_helper() && !gone.checking());
+	CHECK_EQ(gone.result(), none.error);
+	gone.retry();
+	CHECK(gone.checking());
+	CHECK_EQ(sent(gone), std::string("install/check u0"));
+}
+
+TEST(an_install_the_service_refuses_after_all_is_left_out) {
+	InstallRun run({three()[0]});
+	sent(run);
+	run.accept(reply_of(200, checked("base", "PPSA00001")));
+	run.go();
+	sent(run);
+	run.accept(reply_of(409, "{\"ok\":false,\"code\":\"in_list\",\"needs_confirmation\":false,\"error\":\"This package is already in the list.\"}"));
+	sent(run);
+	CHECK(run.done() && !run.stopped() && !run.succeeded() && !run.partial());
+	CHECK_EQ(run.result(), std::string("Not started: This package is already in the list."));
 }
 
 TEST(real_debrid_downloads_pair_files_with_links_and_folders) {
