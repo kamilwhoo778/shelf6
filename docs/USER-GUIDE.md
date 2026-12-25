@@ -39,7 +39,7 @@ For a `.pkg`, **Install** is the first button and **Download** the second. In a 
 - **One at a time.** Packages wait on the **Install** screen and install in turn, games before their updates. You can close the app or start a game: it goes on.
 - **What the Install screen says.** The install that is running is at the top, with its speed, the time left and a graph of the last 60 seconds. The others are cards below it, together with your finished downloads: *Waiting*, *Starting*, *Finishing*, and *Installed* once the console's own records show it. *Needs your answer*: something changed while it waited, such as another version being installed; **□** asks you, and the others go on meanwhile. *On hold*: its base game did not install; it goes by itself once the game is there. *Not confirmed*: the PS5 took the whole package, but did not say it was done or does not list it, so look on the home screen. *Install failed* says why.
 - **Stop** (✕ on the running install) asks first, then ends it. **OPTIONS** has **Clear installed from list**, which takes what is installed off the screen; the games stay.
-- **It uses your whole connection.** The app asks each service with as many connections at once as were measured to be fastest without being refused, and with fewer when a server does not take them.
+- **It goes as fast as the service allows.** The app uses the number of connections that was fastest for that service without being refused, never more, and fewer when a server asks for that. Your own connection and the server decide the rest.
 - It needs the payload loader on port 9021, the one that starts Debrid Manager's service. If it is not running, the app says so and offers the download.
 
 ## Install games and packages

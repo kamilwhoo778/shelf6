@@ -200,6 +200,11 @@ refused:
 | TorBox | 100 to 110 MB/s; 31 to 75 for files its servers had to fetch first | 50 MB/s (3 connections) |
 | Premiumize | 60 to 75 MB/s; 105 for a part it had sent shortly before | 29 to 55 MB/s (6 connections, 32 MiB) |
 
+One whole install on the same console and line: a game of 43,963,366,359 bytes from TorBox, installed 7 minutes and 24 seconds
+after it was added. That is 99 MB/s from start to finish, with 117 MB/s in the fastest 10 seconds. The app was closed for most
+of it, and no request was refused. That run could still try 24 connections: it did so twice, neither was faster, and it went
+back to 16, which is now the most it uses.
+
 **Routes.** `POST install/check` (what it is, what it would do), `POST install` (kind `rd`, `pm`, `pmfile`, `url`, or a TorBox
 kind with `id=` and `file_id=`; `accept=` lists the codes of the questions that were said yes to; `409` with a `code`
 otherwise), `POST install/answer` (`id=`, `go=1` installs it, `go=0` takes it off the list), `GET streams`, `POST stream/remove`

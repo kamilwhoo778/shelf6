@@ -1,8 +1,11 @@
-Debrid Manager 2.0.4
+Debrid Manager 2.1.0
 
-- Clean up what you downloaded. In Install, press OPTIONS on an item, or open it, to choose Remove from list or Delete downloaded files. In Downloads, Square offers the same for a finished, failed or paused download.
-- Remove from list only takes the entry away; the files stay on the console.
-- Delete downloaded files first says exactly what would go, how much space that frees and whether the game stays installed. Keep is always selected first, so a stray press never deletes.
-- Deleting runs in the background, and a note says how much space was freed.
-- When in doubt, nothing is deleted: for example when the console runs the game straight from those files, or when ShadowMountPlus isn't running to confirm that it doesn't. The app never uninstalls a game.
-- If the console turns off or the app restarts during a deletion, what is left is marked as incomplete and cannot be installed. Delete it again to finish.
+- Install a package straight from TorBox, Real-Debrid or Premiumize. The PS5 installs it while it downloads: no .pkg file is saved, so you wait once and only the game itself takes space. For packages, Install is now the main button; Download is still there when you want to keep the file.
+- These installs are fast. Measured on a PS5 with a wired 1 Gbit/s connection: a 44 GB game from TorBox was installed in 7 and a half minutes, at 99 MB/s on average and 117 MB/s at its peak. Your speed depends on your connection and on what your service gives you.
+- An install goes on when you close Debrid Manager or play a game. Packages install one after another, a game before its updates.
+- Everything you install is on the Install screen, with the speed, the time left and a graph. Downloads is for the files you save.
+- Before it starts, the app says what a package would do, for example that a newer version is installed, or that its base game is missing.
+- "Installed" now appears only when the PS5's own records confirm it.
+- Installing no longer needs the shell server (shsrv).
+- Signing in shows the QR code at once.
+- Music plays on the PS5's home screen while Debrid Manager is selected. After an update, the PS5 may play it only once the app is added to the home screen again.
