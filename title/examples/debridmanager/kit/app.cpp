@@ -178,7 +178,7 @@ const hui::app::ConceptInfo &App::info() const {
 
 void App::enter() {
 	sections_[static_cast<size_t>(current_)]->enter();
-	source_->set_downloads_open(current() == SectionId::Downloads);
+	source_->set_downloads_open(current() == SectionId::Downloads || current() == SectionId::Install);
 }
 
 // debrid-manager: Task 10b. Installs are asked for only while something shows them: the Install section, a finished download's Install
@@ -246,7 +246,7 @@ void App::switch_section(int index, bool keep_zone, hui::ui::Feedback &fb) {
 	}
 	current_ = index;
 	sections_[static_cast<size_t>(current_)]->enter();
-	source_->set_downloads_open(current() == SectionId::Downloads);
+	source_->set_downloads_open(current() == SectionId::Downloads || current() == SectionId::Install);
 	if (!keep_zone || !sections_[static_cast<size_t>(current_)]->focusable())
 		zone_ = Zone::Rail;
 	tab_pulse_ = 1.0f;
@@ -274,18 +274,21 @@ App::LightAim App::light_aim() const {
 void App::update_effects(float dt) {
 	const float omega = graphite_amber().omega;
 	pill_.target(rail_item_rect(current_));
-	const Progress progress = aggregate_progress(*snapshot_);
-	ring_.target = progress.known ? static_cast<float>(progress.fraction) : 0.0f;
+	const Progress downloads = downloads_progress(*snapshot_), installs = installs_progress(*snapshot_, install_activity_);
+	ring_.target = downloads.known ? static_cast<float>(downloads.fraction) : 0.0f;
+	install_ring_.target = installs.known ? static_cast<float>(installs.fraction) : 0.0f;
 	// debrid-manager: Task 7. The ring's shimmer travels at a speed tied to the combined transfer rate: 27 px of radius
 	if (!reduced_ && started_)
 		ring_phase_ = std::fmod(ring_phase_ + dl::shimmer_speed(snapshot_->summary.speed) / 27.0f * dt, 1.7f * 1000.0f);  // wraps by whole pulse spacings: no jump
 	if (!started_ || reduced_) {
 		pill_.snap(rail_item_rect(current_));
 		ring_.snap(ring_.target);
+		install_ring_.snap(install_ring_.target);
 		rail_focus_ = zone_ == Zone::Rail ? 1.0f : 0.0f;
 	} else {
 		pill_.update(dt, omega);
 		ring_.update(dt, 10.0f);
+		install_ring_.update(dt, 10.0f);
 		rail_focus_ = tween::lerp(rail_focus_, zone_ == Zone::Rail ? 1.0f : 0.0f, 1.0f - std::exp(-dt / 0.10f));
 	}
 	// debrid-manager: the focus light. It rides the spring of a card's lift, so the light and the card arrive together (no more than about
@@ -943,7 +946,7 @@ void App::draw_rail(DrawList &list, float) const {
 			list.bordered_rect(pill, 20.0f, Color{0, 0, 0, 0}, 2.0f, k.accent.with_alpha(0.55f * (1.0f - on_rail)));
 	}
 
-	const Progress progress = aggregate_progress(*snapshot_);
+	const Progress downloads = downloads_progress(*snapshot_), installs = installs_progress(*snapshot_, install_activity_);
 	for (int i = 0; i < kSectionCount; i++) {
 		const SectionId id = static_cast<SectionId>(i);
 		const Rect r = rail_item_rect(i);
@@ -957,13 +960,14 @@ void App::draw_rail(DrawList &list, float) const {
 		// the status column: signed-in dots and the active count sit on one vertical line at the row's right end
 		const float column_x = r.x + r.w - 26.0f;
 		draw_section_icon(list, fonts, id, icon_x, icon_y, 44.0f, ink);
-		if (id == SectionId::Downloads && progress.active > 0) {
+		const Progress progress = id == SectionId::Downloads ? downloads : id == SectionId::Install ? installs : Progress();
+		if (progress.active > 0) {
 			// the aggregate progress ring around the icon, and how many are active
 			// debrid-manager: Task 7. The ring is the amber filament bent into a circle (kit/filament.cpp)
 			const Color fill = mix(k.accent, k.accent_text, under * on_rail);
 			FilamentSpec ring;
 			ring.look = dl::Look::Active;
-			ring.fraction = ring_.value;
+			ring.fraction = id == SectionId::Install ? install_ring_.value : ring_.value;
 			ring.phase = ring_phase_;
 			ring.rate = dl::rate_class(snapshot_->summary.speed);
 			ring.reduced = reduced_;

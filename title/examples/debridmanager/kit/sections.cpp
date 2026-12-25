@@ -29,7 +29,7 @@ struct Words {
 Words empty_words(SectionId id, bool signed_in, const Snapshot &snapshot) {
 	if (id == SectionId::Downloads) {
 		// Until the real list arrives (Task 7), say what the service says: how many, how fast, how far
-		const Progress progress = aggregate_progress(snapshot);
+		const Progress progress = downloads_progress(snapshot);
 		if (progress.active > 0) {
 			Words w;
 			w.headline = std::to_string(progress.active) + (progress.active == 1 ? " download is running" : " downloads are running");

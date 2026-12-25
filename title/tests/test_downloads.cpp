@@ -754,7 +754,7 @@ TEST(the_monitor_does_its_work_only_for_a_new_answer) {
 
 // ---------- the totals the rail and the strip show ----------
 
-TEST(a_stream_install_counts_in_the_summary_and_the_ring) {
+TEST(a_stream_install_counts_in_the_summary_and_has_its_own_ring) {
 	Snapshot s = snapshot("jobs-active.json", "streams-mixed.json", 1000);
 	const JobsSummary sum = summarize_jobs(s.jobs.value, s.streams.value);
 	CHECK_EQ(sum.total, 4);
@@ -762,12 +762,70 @@ TEST(a_stream_install_counts_in_the_summary_and_the_ring) {
 	CHECK_EQ(sum.queued, 1);          // the queued one is counted apart
 	CHECK_EQ(sum.speed, (int64_t)(35 * kMB + 12 * kMB + (int64_t)(6.5 * kMB) + 41 * kMB));
 	s.summary = sum;
-	const Progress p = aggregate_progress(s);
-	CHECK_EQ(p.active, 4);
+	// Downloads' ring is about the downloads alone
+	const Progress p = downloads_progress(s);
+	CHECK_EQ(p.active, 3);
 	CHECK(p.known && p.fraction > 0.0 && p.fraction < 1.0);
-	// the same snapshot without the streams has one fewer active and a different total
 	Snapshot t = snapshot("jobs-active.json", "", 1000);
-	CHECK_EQ(aggregate_progress(t).active, 3);
+	CHECK_EQ(downloads_progress(t).active, 3);
+	CHECK(std::fabs(downloads_progress(t).fraction - p.fraction) < 1e-9);
+	// Install's is about the installs: this one, and what the console's installer is doing with the downloaded packages
+	const Progress i = installs_progress(s, InstallActivity{});
+	CHECK_EQ(i.active, 1);
+	const json::Value &stream = s.streams.value["streams"].items()[0];
+	CHECK(i.known && std::fabs(i.fraction - stream.number("served") / stream.number("size")) < 1e-9);
+	CHECK_EQ(installs_progress(s, InstallActivity{2, 3}).active, 1 + 2);   // waiting ones are not active
+	const Progress none = installs_progress(t, InstallActivity{});
+	CHECK(none.active == 0 && !none.known);
+	const Progress smp = installs_progress(t, InstallActivity{1, 0});
+	CHECK(smp.active == 1 && !smp.known);
+}
+
+// A downloaded package that the console installs without ShadowMountPlus goes through the same queue in the service, which lists it
+// in GET streams too. It is in GET installs already: it must not show or count twice.
+TEST(a_downloaded_package_being_installed_is_not_a_stream_install) {
+	Snapshot s = snapshot("jobs-active.json", "", 1000);
+	s.streams.value = parse("{\"streams\":["
+	                        "{\"id\":\"loc1\",\"kind\":\"file\",\"install\":\"installing\",\"size\":100,\"served\":50,\"speed\":900000000,\"speed_ok\":true,\"name\":\"Here.pkg\"},"
+	                        "{\"id\":\"loc2\",\"kind\":\"file\",\"install\":\"waiting\",\"size\":100,\"served\":0,\"name\":\"Next.pkg\"},"
+	                        "{\"id\":\"web1\",\"kind\":\"rd\",\"install\":\"waiting\",\"size\":100,\"served\":0,\"name\":\"Web.pkg\"}]}");
+	s.streams.at_ms = 1000;
+	const JobsSummary with = summarize_jobs(s.jobs.value, s.streams.value), without = summarize_jobs(s.jobs.value, json::Value());
+	CHECK_EQ(with.active, without.active);
+	CHECK_EQ(with.speed, without.speed);
+	CHECK_EQ(with.queued, without.queued + 1);   // the one from the web
+	CHECK_EQ(installs_progress(s, InstallActivity{1, 1}).active, 1);
+	const std::vector<dl::Item> all = dl::items_of(s), shown = dl::installs_of(all);
+	CHECK_EQ(shown.size(), (size_t)1);
+	CHECK_EQ(shown[0].sid, std::string("web1"));
+	// it is still followed, so that a toast says how it went
+	CHECK(std::any_of(all.begin(), all.end(), [](const dl::Item &it) { return it.sid == "loc1" && it.local; }));
+}
+
+// The Downloads screen has what is saved as a file, the Install screen what is installed while it downloads
+TEST(downloads_and_stream_installs_each_have_their_own_screen) {
+	const std::vector<dl::Item> all = dl::items_of(snapshot("jobs-mixed.json", "streams-queue.json", 1000));
+	const std::vector<dl::Item> jobs = dl::downloads_of(all), installs = dl::installs_of(all);
+	CHECK_EQ(jobs.size() + installs.size(), all.size());
+	CHECK(!jobs.empty() && std::none_of(jobs.begin(), jobs.end(), [](const dl::Item &it) { return it.install; }));
+	// what runs, then what waits for the player, then what comes next, then what went wrong, and what is installed at the end
+	std::vector<std::string> states;
+	for (const dl::Item &it : installs)
+		states.push_back(it.raw);
+	const std::vector<std::string> want = {"installing", "finishing", "starting", "needs_answer", "waiting", "held", "unconfirmed", "failed", "stopped", "installed"};
+	CHECK(states == want);
+}
+
+TEST(an_install_is_called_by_its_game_when_the_package_names_it) {
+	const dl::Item named = dl::install_item(parse("{\"id\":\"a\",\"kind\":\"rd\",\"install\":\"waiting\",\"size\":4000000000,\"name\":\"lk.v104.pkg\",\"title\":\"Lantern Keeper\",\"package_kind\":\"patch\"}"));
+	CHECK_EQ(named.title, std::string("Lantern Keeper"));
+	CHECK_EQ(named.name, std::string("lk.v104.pkg"));
+	CHECK_EQ(named.what, std::string("Patch  \xC2\xB7  3.7 GB"));
+	const dl::Item bare = dl::install_item(parse("{\"id\":\"b\",\"kind\":\"rd\",\"install\":\"waiting\",\"name\":\"lk.v104.pkg\"}"));
+	CHECK_EQ(bare.title, std::string("lk.v104"));
+	CHECK_EQ(bare.what, std::string("Package"));
+	CHECK_EQ(dl::install_item(parse("{\"id\":\"c\",\"install\":\"waiting\",\"package_kind\":\"base\",\"name\":\"n\"}")).what, std::string("Base game"));
+	CHECK_EQ(dl::install_item(parse("{\"id\":\"d\",\"install\":\"waiting\",\"package_kind\":\"dlc\",\"name\":\"n\"}")).what, std::string("DLC"));
 }
 
 // One count of "active" for the strip, the rail badge and the list header
@@ -780,7 +838,7 @@ TEST(active_means_transferring_everywhere) {
 		CHECK_EQ(c.running, s.summary.active);
 		CHECK_EQ(c.queued, s.summary.queued);
 		CHECK_EQ(c.speed, s.summary.speed);
-		CHECK_EQ(aggregate_progress(s).active, s.summary.active);
+		CHECK_EQ(downloads_progress(s).active + installs_progress(s, InstallActivity{}).active, s.summary.active);
 		for (const dl::Item &it : dl::items_of(s))
 			if (it.raw == "queued" || it.raw == "paused" || it.raw == "failed" || it.raw == "done")
 				CHECK(!it.active);
@@ -790,7 +848,7 @@ TEST(active_means_transferring_everywhere) {
 	m.summary = summarize_jobs(m.jobs.value, m.streams.value);
 	CHECK_EQ(m.summary.active, 0);
 	CHECK_EQ(m.summary.queued, 1);
-	CHECK_EQ(aggregate_progress(m).active, 0);
+	CHECK_EQ(downloads_progress(m).active, 0);
 	CHECK_EQ(strip_text(m).transfers, std::string("1 queued"));
 	CHECK(!strip_text(m).transfers_active);
 	Snapshot a = snapshot("jobs-active.json", "", 1000);

@@ -473,6 +473,25 @@ Counts counts_of(const std::vector<Item> &items) {
 	return c;
 }
 
+Counts with_streams(Counts c, const std::vector<dl::Item> &streams) {
+	for (const dl::Item &it : streams) {
+		c.total++;
+		if (it.active)
+			c.running++;
+		else if (it.raw == "waiting")
+			c.waiting++;
+		else if (it.raw == "needs_answer")
+			c.answers++;
+		else if (it.raw == "held")
+			c.needs_base++;
+		else if (it.failed)
+			c.failed++;
+		else if (it.raw == "installed")
+			c.installed++;
+	}
+	return c;
+}
+
 std::string status_line(const Counts &c) {
 	std::string out;
 	const auto add = [&](const std::string &part) {
@@ -486,6 +505,8 @@ std::string status_line(const Counts &c) {
 		add(std::to_string(c.running) + " installing");
 	if (c.waiting > 0)
 		add(std::to_string(c.waiting) + " waiting");
+	if (c.answers > 0)
+		add(std::to_string(c.answers) + (c.answers == 1 ? " needs your answer" : " need your answer"));
 	if (c.needs_base > 0)
 		add(std::to_string(c.needs_base) + (c.needs_base == 1 ? " needs its base game" : " need their base game"));
 	if (c.failed > 0)
@@ -828,10 +849,12 @@ void InstallFlow::add(const Item &item, const std::string &destination) {
 
 void InstallFlow::answer(bool yes) {
 	const Ask kind = pending_;
-	prompt_ = Prompt();
-	pending_ = Ask::None;
-	if (!yes)
+	close();
+	if (!yes) {
+		if (kind == Ask::Stream && stream_action_ == dl::ActionKind::Answer)
+			send_stream(stream_, stream_action_, "0");   // no is an answer too
 		return;
+	}
 	switch (kind) {
 	case Ask::Confirm:
 		confirmed_ = true;
@@ -871,20 +894,23 @@ void InstallFlow::answer(bool yes) {
 		delete_path_.clear();
 		break;
 	}
+	case Ask::Stream: send_stream(stream_, stream_action_, "1"); break;
 	case Ask::ClearInstalled: {
 		// one dismissal for each; the answers are counted and one toast says how it went (each one deletes nothing)
 		struct Tally {
 			size_t left = 0;
 			int taken = 0;
+			bool files = false;
 			std::string refused;
 		};
 		auto tally = std::make_shared<Tally>();
-		tally->left = clear_paths_.size();
+		tally->left = clear_paths_.size() + (clear_streams_ > 0);
+		tally->files = !clear_paths_.empty();
 		ToastQueue &toasts = toasts_;
-		for (const std::string &path : clear_paths_)
-			router_.submit(api::installs_dismiss(path), [this, &toasts, tally](const ActionResult &r) {
+		const auto taken = [this, &toasts, tally](int count) {
+			return [this, &toasts, tally, count](const ActionResult &r) {
 				if (r.reply.ok)
-					tally->taken++;
+					tally->taken += count;
 				else if (tally->refused.empty())
 					tally->refused = failure_text(r.reply);
 				if (--tally->left > 0)
@@ -894,11 +920,17 @@ void InstallFlow::answer(bool yes) {
 				if (!tally->refused.empty())
 					toasts.push(tally->refused, ToastKind::Error, 6.0f);
 				else
-					toasts.push(tally->taken == 1 ? "One installed item left the list. The files are still on the console."
-					                              : std::to_string(tally->taken) + " installed items left the list. The files are still on the console.",
+					toasts.push((tally->taken == 1 ? std::string("One installed item left the list. ") : std::to_string(tally->taken) + " installed items left the list. ") +
+					                (tally->files ? "The files are still on the console." : tally->taken == 1 ? "The game is still installed." : "The games are still installed."),
 					            ToastKind::Info, 4.0f);
-			});
+			};
+		};
+		for (const std::string &path : clear_paths_)
+			router_.submit(api::installs_dismiss(path), taken(1));
+		if (clear_streams_ > 0)
+			router_.submit(api::streams_clear(), taken(clear_streams_));
 		clear_paths_.clear();
+		clear_streams_ = 0;
 		break;
 	}
 	case Ask::None: break;
@@ -960,19 +992,55 @@ std::vector<int64_t> InstallFlow::take_deletes() {
 	return out;
 }
 
-bool InstallFlow::ask_clear_installed(const std::vector<std::string> &paths) {
+void InstallFlow::send_stream(const dl::Item &item, dl::ActionKind kind, const std::string &text) {
+	ToastQueue &toasts = toasts_;
+	router_.submit(dl::request_for(item, kind, text), [this, &toasts](const ActionResult &r) {
+		if (r.reply.ok)
+			accepted_ = true;
+		else
+			toasts.push(failure_text(r.reply), ToastKind::Error, 6.0f);
+	});
+}
+
+bool InstallFlow::run_stream(const dl::Item &item, const dl::Action &action) {
 	if (!may_ask())
 		return false;
-	if (paths.empty()) {
+	if (!action.confirm) {
+		send_stream(item, action.kind);
+		return false;
+	}
+	stream_ = item;
+	stream_action_ = action.kind;
+	prompt_ = Prompt();
+	prompt_.open = true;
+	prompt_.heading = action.heading;
+	prompt_.body = action.body;
+	prompt_.yes = action.yes;
+	prompt_.no = action.no;
+	prompt_.no_first = true;
+	prompt_.about_all = true;
+	prompt_.danger = action.danger;
+	prompt_.subject = item.title;
+	pending_ = Ask::Stream;
+	focus_.opened(prompt_.no_first);
+	return true;
+}
+
+bool InstallFlow::ask_clear_installed(const std::vector<std::string> &paths, int streams) {
+	if (!may_ask())
+		return false;
+	const int count = static_cast<int>(paths.size()) + streams;
+	if (count == 0) {
 		toasts_.push("Nothing on the list is installed.", ToastKind::Info, 4.0f);
 		return false;
 	}
 	clear_paths_ = paths;
+	clear_streams_ = streams;
 	prompt_ = Prompt();
 	prompt_.open = true;
 	prompt_.heading = "Clear installed from the list?";
-	prompt_.body = (paths.size() == 1 ? std::string("One installed item leaves this list.") : std::to_string(paths.size()) + " installed items leave this list.") +
-	               " Nothing is deleted: the downloaded files stay on the console.";
+	prompt_.body = (count == 1 ? std::string("One installed item leaves this list.") : std::to_string(count) + " installed items leave this list.") +
+	               (!paths.empty() ? " Nothing is deleted: the downloaded files stay on the console." : count == 1 ? " The game stays installed." : " The games stay installed.");
 	prompt_.yes = "Clear";
 	prompt_.no = "Keep them";
 	prompt_.no_first = true;

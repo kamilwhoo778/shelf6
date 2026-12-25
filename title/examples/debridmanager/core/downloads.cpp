@@ -167,6 +167,10 @@ Item install_item(const json::Value &j) {
 	it.sid = j.str("id");
 	it.key = "install:" + it.sid;
 	it.name = j.str("name");
+	it.local = stream_is_local(j);
+	it.title = j.str("title");
+	if (it.title.empty())
+		it.title = it.name.size() > 4 && it.name.compare(it.name.size() - 4, 4, ".pkg") == 0 ? it.name.substr(0, it.name.size() - 4) : it.name;
 	it.raw = j.str("install");
 	it.source = "Stream Install";
 	const std::string &s = it.raw;
@@ -176,6 +180,10 @@ Item install_item(const json::Value &j) {
 	it.failed = s == "failed";
 	it.total = static_cast<int64_t>(j.number("size"));
 	it.done = static_cast<int64_t>(j.number("served"));
+	const std::string kind = j.str("package_kind");
+	it.what = kind == "base" ? "Base game" : kind == "patch" ? "Patch" : kind == "dlc" ? "DLC" : "Package";
+	if (it.total > 0)
+		it.what += "  \xC2\xB7  " + format_bytes(it.total);
 	it.speed = j.flag("speed_ok") ? static_cast<int64_t>(j.number("speed")) : 0;
 	it.percent = it.total > 0 ? std::min(100.0, static_cast<double>(it.done) / static_cast<double>(it.total) * 100.0) : 0.0;
 	for (const json::Value &q : j["questions"].items())
@@ -231,6 +239,23 @@ std::vector<Item> items_of(const Snapshot &snapshot) {
 		if (!stream.str("install").empty())  // the web page lists only entries that have an install state
 			items.push_back(install_item(stream));
 	return items;
+}
+
+std::vector<Item> downloads_of(const std::vector<Item> &items) {
+	std::vector<Item> out;
+	std::copy_if(items.begin(), items.end(), std::back_inserter(out), [](const Item &it) { return !it.install; });
+	return out;
+}
+
+std::vector<Item> installs_of(const std::vector<Item> &items) {
+	static const char *const order[] = {"installing", "finishing", "starting", "needs_answer", "waiting", "held", "unconfirmed", "failed", "stopped"};
+	const auto rank = [](const Item &it) {
+		return it.raw == "installed" ? std::size(order) + 1 : static_cast<size_t>(std::find(std::begin(order), std::end(order), it.raw) - std::begin(order));
+	};
+	std::vector<Item> out;
+	std::copy_if(items.begin(), items.end(), std::back_inserter(out), [](const Item &it) { return it.install && !it.local; });
+	std::stable_sort(out.begin(), out.end(), [&](const Item &a, const Item &b) { return rank(a) < rank(b); });
+	return out;
 }
 
 namespace {

@@ -1,0 +1,21 @@
+{
+ "ok": true,
+ "revision": 12,
+ "smp": {
+  "available": true,
+  "version": "1.7",
+  "pkg_install": true,
+  "install_game_source": true,
+  "error": "",
+  "message": ""
+ },
+ "settings": {
+  "auto_install": false,
+  "delete_after_install": true,
+  "install_destination": "/mnt/usb0/homebrew"
+ },
+ "items": [],
+ "installing": 0,
+ "queue": null,
+ "current": null
+}

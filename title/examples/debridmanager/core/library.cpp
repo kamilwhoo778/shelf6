@@ -1747,11 +1747,11 @@ std::string InstallRun::result() const {
 	if (!stop_.empty())
 		return stop_;
 	if (total() == 1)
-		return added_ ? "Installing " + items_[0].spec.name + " on the PS5. Progress shows in Downloads." : "Not started: " + (last_.empty() ? items_[0].refused : last_);
+		return added_ ? "Installing " + items_[0].spec.name + " on the PS5. Progress shows in Install." : "Not started: " + (last_.empty() ? items_[0].refused : last_);
 	if (!added_)
 		return "Not started: " + last_;
 	const std::string added = std::to_string(added_) + (added_ == 1 ? " package added" : " packages added");
-	return added_ == total() ? added + ". Progress shows in Downloads." : added + ", " + std::to_string(total() - added_) + " left out";
+	return added_ == total() ? added + ". Progress shows in Install." : added + ", " + std::to_string(total() - added_) + " left out";
 }
 
 } // namespace dm::lib

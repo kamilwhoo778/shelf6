@@ -369,22 +369,22 @@ TEST(tabs_the_hint_says_switch_page_in_settings_and_nowhere_else) {
 
 TEST(downloads_progress_adds_up_active_jobs) {
 	Snapshot s = connected_snapshot();
-	CHECK(!aggregate_progress(s).known);
+	CHECK(!downloads_progress(s).known);
 	s.jobs.value = parse_or_die(
 	    "{\"jobs\":[{\"state\":\"downloading\",\"total\":1000,\"done\":250},"
 	    "{\"state\":\"queued\",\"total\":3000,\"done\":0},"
 	    "{\"state\":\"done\",\"total\":9999,\"done\":9999},"
 	    "{\"state\":\"failed\",\"total\":500,\"done\":100},"
 	    "{\"state\":\"unpacking\",\"total\":0,\"done\":0}]}");
-	Progress p = aggregate_progress(s);
+	Progress p = downloads_progress(s);
 	CHECK_EQ(p.active, 2); // downloading and unpacking; the queued one is not active
 	CHECK(p.known);
 	CHECK(std::fabs(p.fraction - 0.25) < 1e-9); // 250 of 1000
 	// a download that overshoots its total never pushes the ring past full
 	s.jobs.value = parse_or_die("{\"jobs\":[{\"state\":\"downloading\",\"total\":100,\"done\":900}]}");
-	CHECK(aggregate_progress(s).fraction == 1.0);
+	CHECK(downloads_progress(s).fraction == 1.0);
 	s.jobs.value = parse_or_die("{\"jobs\":[{\"state\":\"paused\",\"total\":100,\"done\":50}]}");
-	CHECK_EQ(aggregate_progress(s).active, 0);
+	CHECK_EQ(downloads_progress(s).active, 0);
 }
 
 TEST(provider_sign_in_reads_the_status) {

@@ -62,7 +62,7 @@ constexpr float kScreenW = hui::gfx::kVirtualWidth, kScreenH = hui::gfx::kVirtua
 // debrid-manager: Task 8. Move (Choose another folder) opens the folder picker (folder_picker.hpp), as the web page's moveJob does.
 constexpr bool kFolderPicker = true;
 
-// debrid-manager: the web page asks (confirm()) before Cancel and before stopping a running Stream Install, and
+// debrid-manager: the web page asks (confirm()) before Cancel, and
 // nowhere else: Remove from list and Clear finished only take entries off the list, saved files stay. Set these to
 // true to ask there too.
 constexpr bool kConfirmRemove = false;
@@ -158,14 +158,11 @@ bool has_suffix(const std::string &s, const char *suffix) {
 }
 
 // debrid-manager: Polish P3. The one glass_panel lives in ui_util.hpp (kit/ui_util.hpp)
-// What kind of thing a row is, drawn small: a package, an archive, a Stream Install (a package with a play mark), a file
+// What kind of thing a row is, drawn small: a package, an archive, a file
 void draw_kind_glyph(DrawList &l, const dl::Item &it, float cx, float cy, Color c) {
 	const bool archive = has_suffix(it.name, ".rar") || has_suffix(it.name, ".zip") || has_suffix(it.name, ".7z") ||
 	                     it.name.find(".part") != std::string::npos;
-	if (it.install) {
-		l.bordered_rect({cx - 21.0f, cy - 18.0f, 42.0f, 36.0f}, 7.0f, c.with_alpha(0.16f), 2.5f, c);
-		l.triangle({cx - 7.0f, cy - 8.0f, 16.0f, 16.0f}, c, 0.0f, 1.5708f);
-	} else if (archive) {
+	if (archive) {
 		for (int i = 0; i < 3; i++)
 			l.rounded_rect({cx - 20.0f + static_cast<float>(i) * 3.0f, cy - 18.0f + static_cast<float>(i) * 12.0f, 40.0f - static_cast<float>(i) * 6.0f, 9.0f}, 4.0f,
 			               c.with_alpha(i == 0 ? 0.95f : 0.65f));
@@ -317,7 +314,7 @@ private:
 		return nullptr;
 	}
 	// something in this finished job can be installed on the console now (the Install action then shows)
-	bool installable(const dl::Item &item) const { return !item.install && item.phase == dl::Phase::Done && context_.installs.job_installable(item.id); }
+	bool installable(const dl::Item &item) const { return item.phase == dl::Phase::Done && context_.installs.job_installable(item.id); }
 	const dl::Item *focused_item() const { return cell_ >= 0 && static_cast<size_t>(cell_) < rows_.size() ? &rows_[static_cast<size_t>(cell_)] : nullptr; }
 
 	void run(const dl::Action &action, const dl::Item &item, hui::ui::Feedback &fb);
@@ -450,10 +447,10 @@ void DownloadsSection::apply_filter() {
 }
 
 void DownloadsSection::rebuild() {
-	all_ = context_.downloads.items();
+	all_ = dl::downloads_of(context_.downloads.items());   // what is installed while it downloads is on the Install screen
 	// the jobs whose downloaded files the service is deleting now (its list of deletions, polled with the Install list)
 	for (dl::Item &it : all_)
-		if (!it.install && context_.installs.job_deleting(it.id)) {
+		if (context_.installs.job_deleting(it.id)) {
 			it.deleting = true;
 			it.label = "Deleting...";
 			it.tone = Tone::Busy;
@@ -609,8 +606,6 @@ void DownloadsSection::run(const dl::Action &action, const dl::Item &item, hui::
 			choose_folder(item);
 		return;
 	case dl::ActionKind::Cancel:
-	case dl::ActionKind::Stop:
-	case dl::ActionKind::Answer:
 		confirm_open_ = true;
 		confirm_key_ = item.key;
 		confirm_action_ = action;
@@ -953,8 +948,6 @@ void DownloadsSection::build_hints() {
 			case dl::ActionKind::Resume: label = it->failed ? "Retry" : "Resume"; break;
 			case dl::ActionKind::Pause: label = "Pause"; break;
 			case dl::ActionKind::Remove: label = "Remove from list"; break;
-			case dl::ActionKind::Stop: label = "Stop"; break;
-			case dl::ActionKind::Answer: label = "Answer"; break;
 			case dl::ActionKind::Move: label = "Choose another drive"; break;   // only a job stopped for space has Move as its main action
 			default: break;
 			}
@@ -1118,12 +1111,10 @@ void DownloadsSection::input_confirm(const SectionFrame &f) {
 				if (confirm_action_.kind == dl::ActionKind::DeleteFiles)
 					send_delete(*it);
 				else
-					send(dl::request_for(*it, confirm_action_.kind, confirm_action_.kind == dl::ActionKind::Answer ? "1" : ""));
+					send(dl::request_for(*it, confirm_action_.kind));
 			}
 			f.feedback.play(Cue::select);
 		} else {
-			if (const dl::Item *it = confirm_action_.kind == dl::ActionKind::Answer ? find(confirm_key_) : nullptr)
-				send(dl::request_for(*it, confirm_action_.kind, "0"));   // no is an answer too; circle leaves the question open
 			f.feedback.play(Cue::back);
 		}
 		confirm_open_ = false;
@@ -1552,13 +1543,6 @@ void DownloadsSection::draw_confirm(const SectionDraw &d) const {
 	// the destructive choice is outlined in danger and fills when chosen; the safe one is an ordinary button
 	const Rect yes{x, by, yw, 64.0f};
 	const bool yes_on = confirm_focus_.on_yes();
-	if (confirm_action_.kind == dl::ActionKind::Answer) {
-		lit_button(list, paint, yes, confirm_action_.yes, ButtonKind::primary, Look{yes_on ? 1.0f : 0.0f, 0.0f, false});
-		lit_button(list, paint, {x + yw + 20.0f, by, nw, 64.0f}, confirm_action_.no, ButtonKind::secondary, Look{yes_on ? 0.0f : 1.0f, 0.0f, false});
-		list.pop_transform();
-		list.pop_opacity();
-		return;
-	}
 	list.bordered_rect(yes, context_.glass_theme.radius, yes_on ? k.danger : k.danger.with_alpha(0.10f), 1.5f, k.danger.with_alpha(yes_on ? 1.0f : 0.6f));
 	hui::ui::text(list, context_.fonts.semibold, confirm_action_.yes, yes.cx(), baseline(yes.cy(), 26.0f), 26.0f, yes_on ? k.accent_text : k.danger, Align::center);
 	paint.focus_ring(yes, context_.glass_theme.radius, yes_on ? 1.0f : 0.0f);

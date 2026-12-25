@@ -3,7 +3,8 @@
 // Layout (the content area is 1368 x 790 at 456,142):
 //   header      the status line ("2 ready to install, 1 installing") and the ShadowMountPlus version
 //   banner      ShadowMountPlus missing or limited (only when it says something)
-//   queue       the install that is running, with the amber filament, and Cancel (only while something installs)
+//   live        the Stream Install that is running: how far, how fast, the last 60 seconds, and Stop (core/downloads.hpp has the model)
+//   queue       the install of a downloaded package that is running, with the amber filament, and Cancel (only while something installs)
 //   grid        648 x 164 cards, two to a row, scrolled by a Scroller; the focused card lifts (focus depth)
 //   details     over the whole screen: the game's art, dimmed, and a 640 px glass panel on the right
 //   drives      a centred glass dialog listing the drives with their free space (game folders and images)
@@ -51,6 +52,7 @@ constexpr float kHeaderH = 64.0f;
 constexpr float kCardW = 648.0f, kCardH = 164.0f, kGapX = 24.0f, kGapY = 20.0f;
 constexpr float kFadeH = 44.0f;
 constexpr float kStripH = 124.0f, kStripGap = 16.0f;
+constexpr float kLiveH = 212.0f, kPlotW = 440.0f;   // the running Stream Install, and its graph
 constexpr float kPanelW = 640.0f;
 // Polish P3 and fix round 1 (S3): the Install details panel floats over the game's art and lets it show through. With the art in, the art
 // behind is veiled by kArtVeil (what the whole screen sees); the panel's glass has a thin graphite surface (kClearGlassSurface, theme.hpp) and,
@@ -151,6 +153,31 @@ Rect cover_uv(float picture_aspect, float target_aspect) {
 	return {0.0f, (1.0f - h) / 2.0f, 1.0f, h};
 }
 
+Color stream_color(const dl::Item &it) {
+	const Tokens &k = tokens();
+	return it.tone == Tone::Good ? k.success : it.tone == Tone::Bad ? k.danger : it.look == dl::Look::Active ? k.accent : k.muted;
+}
+
+const char *stream_hint(dl::ActionKind kind) {
+	return kind == dl::ActionKind::Stop ? "Stop" : kind == dl::ActionKind::Answer ? "Answer" : "Remove from list";
+}
+
+// A package that comes from the internet: the box of draw_source_glyph with an arrow into it
+void draw_stream_glyph(DrawList &l, float cx, float cy, float size, Color c) {
+	const float s = size / 64.0f;
+	l.bordered_rect({cx - 30.0f * s, cy - 26.0f * s, 60.0f * s, 52.0f * s}, 9.0f * s, c.with_alpha(0.18f), 3.5f * s, c);
+	l.line(cx, cy - 15.0f * s, cx, cy + 13.0f * s, 4.0f * s, c);
+	l.line(cx - 11.0f * s, cy + 3.0f * s, cx, cy + 14.0f * s, 4.0f * s, c);
+	l.line(cx + 11.0f * s, cy + 3.0f * s, cx, cy + 14.0f * s, 4.0f * s, c);
+}
+
+// One card of the grid: a Stream Install, or something in a finished download (they point into the section's lists)
+struct Cell {
+	const dl::Item *stream = nullptr;
+	const inst::Item *item = nullptr;
+	const std::string &key() const { return stream ? stream->key : item->path; }
+};
+
 struct CardFx {
 	float shown = 0.0f;   // the fraction as drawn
 	float phase = 0.0f;   // pixels the shimmer has travelled
@@ -170,14 +197,14 @@ public:
 		close_layers();
 		cell_ = 0;
 		focus_key_.clear();
-		in_strip_ = false;
+		zone_ = Zone::Grid;
 		scroll_.position.snap(0.0f);
 		rebuild();
 		fetch_destinations();
 	}
 	void leave() override { close_layers(); }
 
-	bool focusable() const override { return connected_ && !rows_.empty(); }
+	bool focusable() const override { return connected_ && (!cells_.empty() || live_); }
 	bool dialog_open() const override {
 		return details_open_ || pick_open_ || flow_.prompt().open || details_amount_ > 0.02f || pick_amount_ > 0.02f || prompt_amount_ > 0.02f;
 	}
@@ -188,7 +215,7 @@ public:
 
 	bool back() override {
 		if (flow_.prompt().open) {
-			flow_.answer(false);
+			flow_.close();
 			return true;
 		}
 		if (pick_open_) {
@@ -225,14 +252,28 @@ public:
 	// always there while the list has items (so the menu keeps its shape while the list changes under it); each says why when it
 	// cannot be done now. Only "Delete downloaded files" deletes anything, and it asks first; the game is never uninstalled.
 	std::vector<std::string> menu_actions() const override {
-		if (!connected_ || rows_.empty())
+		if (!connected_ || (cells_.empty() && !live_))
 			return {};
 		return {"Remove from list", "Delete downloaded files", "Clear installed from list"};
 	}
 	void run_menu_action(int index, hui::ui::Feedback &fb) override {
 		bool asked = false;
 		if (index == 2) {
-			asked = flow_.ask_clear_installed(inst::clearable_installed(rows_));
+			asked = flow_.ask_clear_installed(inst::clearable_installed(rows_), static_cast<int>(std::count_if(streams_.begin(), streams_.end(), [](const dl::Item &it) {
+				return it.raw == "installed";
+			})));
+		} else if (const dl::Item *stream = focused_stream()) {
+			if (index == 1)
+				context_.toasts.push("It is installed while it downloads: there is no downloaded file to delete.", ToastKind::Info, 5.0f);
+			else if (stream->busy)
+				context_.toasts.push("This is being installed. Stop it first.", ToastKind::Info, 5.0f);
+			else {
+				dl::Action remove;
+				remove.kind = dl::ActionKind::Remove;
+				flow_.run_stream(*stream, remove);
+				fb.play(Cue::select);
+				return;
+			}
 		} else if (const inst::Item *it = focused_item()) {
 			asked = index == 0 ? flow_.ask_dismiss(*it) : flow_.ask_delete_files(*it);
 		} else {
@@ -248,8 +289,9 @@ public:
 
 private:
 	// ---- geometry ----
-	float grid_top() const { return kArea.y + kHeaderH + banner_h_ + strip_h_; }
-	Rect strip_rect() const { return {kArea.x, kArea.y + kHeaderH + banner_h_, kArea.w, kStripH}; }
+	float grid_top() const { return kArea.y + kHeaderH + banner_h_ + live_h_ + strip_h_; }
+	Rect live_rect() const { return {kArea.x, kArea.y + kHeaderH + banner_h_, kArea.w, kLiveH}; }
+	Rect strip_rect() const { return {kArea.x, kArea.y + kHeaderH + banner_h_ + live_h_, kArea.w, kStripH}; }
 	Rect banner_rect() const { return {kArea.x, kArea.y + kHeaderH, kArea.w, banner_h_ - 14.0f}; }
 	Rect cell_rect(int i) const {
 		const int col = i % 2, row = i / 2;
@@ -269,8 +311,7 @@ private:
 	void close_layers() {
 		details_open_ = pick_open_ = false;
 		details_amount_ = pick_amount_ = prompt_amount_ = 0.0f;
-		if (flow_.prompt().open)
-			flow_.answer(false);
+		flow_.close();
 	}
 	const inst::Item *find(const std::string &path) const {
 		for (const inst::Item &it : rows_)
@@ -278,14 +319,23 @@ private:
 				return &it;
 		return nullptr;
 	}
-	const inst::Item *focused_item() const { return !in_strip_ && cell_ >= 0 && static_cast<size_t>(cell_) < rows_.size() ? &rows_[static_cast<size_t>(cell_)] : nullptr; }
+	const dl::Item *find_stream(const std::string &key) const {
+		for (const dl::Item &it : streams_)
+			if (it.key == key)
+				return &it;
+		return nullptr;
+	}
+	Cell focused_cell() const { return zone_ == Zone::Grid && cell_ >= 0 && static_cast<size_t>(cell_) < cells_.size() ? cells_[static_cast<size_t>(cell_)] : Cell(); }
+	const inst::Item *focused_item() const { return focused_cell().item; }
+	const dl::Item *focused_stream() const { return zone_ == Zone::Live ? live_ : focused_cell().stream; }
 	int busy_count() const { return counts_.busy; }
 	bool strip_shown() const { return counts_.busy > 0; }
 
 	void run_action(const inst::Item &item, hui::ui::Feedback &fb);
-	void open_details(const inst::Item &item) {
+	void run_stream(const dl::Item &item, hui::ui::Feedback &fb);
+	void open_details(const std::string &key) {
 		details_open_ = true;
-		details_key_ = item.path;
+		details_key_ = key;
 		art_shown_ = 0.0f;
 		art_time_ = 0.0f;
 	}
@@ -305,11 +355,14 @@ private:
 	Rect draw_picture(DrawList &list, const inst::Item &item, const Rect &box, float radius, float dim, float alpha) const;
 	void draw_header(const SectionDraw &d) const;
 	void draw_banner(const SectionDraw &d) const;
+	void draw_live(const SectionDraw &d) const;
 	void draw_strip(const SectionDraw &d) const;
 	void draw_card(const SectionDraw &d, size_t index, const Rect &c) const;
 	void draw_grid(const SectionDraw &d) const;
 	void draw_empty(const SectionDraw &d) const;
+	float draw_details_panel(const SectionDraw &d, const inst::Item *item) const;
 	void draw_details(const SectionDraw &d) const;
+	void draw_stream_details(const SectionDraw &d) const;
 	void draw_picker(const SectionDraw &d) const;
 	void draw_prompt(const SectionDraw &d) const;
 
@@ -318,13 +371,16 @@ private:
 	bool connected_ = false;
 	bool want_rail_ = false;
 	float time_ = 0.0f;
-	uint64_t revision_ = ~0ull;
+	uint64_t revision_ = ~0ull, streams_revision_ = ~0ull;
 
 	// the data, rebuilt when an answer arrives
 	std::vector<inst::Item> rows_;
-	inst::Counts counts_;
+	std::vector<dl::Item> streams_;   // the Stream Installs
+	const dl::Item *live_ = nullptr;  // the one that is running: above the grid, not in it
+	std::vector<Cell> cells_;         // the grid: the other Stream Installs, what is in the downloads, then the installed Stream Installs
+	inst::Counts counts_;             // of rows_
 	inst::Banner banner_;
-	float banner_h_ = 0.0f, strip_h_ = 0.0f;
+	float banner_h_ = 0.0f, live_h_ = 0.0f, strip_h_ = 0.0f;
 	std::string strip_title_;     // "Installing Lantern Keeper"
 	std::string strip_more_;      // "2 more waiting: ..."
 	double strip_fraction_ = -1.0;
@@ -332,14 +388,18 @@ private:
 	// focus
 	int cell_ = 0;
 	std::string focus_key_, last_focus_;
-	bool in_strip_ = false;
-	FocusDepth depth_, strip_depth_{1};
+	enum class Zone { Live, Strip, Grid };
+	Zone zone_ = Zone::Grid;
+	std::string live_key_;
+	FocusDepth depth_, live_depth_{1}, strip_depth_{1};
 	hui::ui::Scroller scroll_;
 	float focus_age_ = 0.0f;
 	Rect focus_rect_;
 	std::vector<Hint> hints_;
 	std::map<std::string, CardFx> fx_;
-	CardFx strip_fx_;
+	CardFx live_fx_, strip_fx_;
+	double ceiling_ = 1048576.0;      // the top of the graph
+	float since_poll_ = 0.0f;         // seconds since the newest answer: the graph slides by it
 
 	// the details panel
 	bool details_open_ = false;
@@ -372,6 +432,20 @@ void InstallSection::rebuild() {
 	rows_ = inst::ordered(in.items);
 	counts_ = inst::counts_of(in.items);
 	revision_ = context_.installs.revision();
+	streams_ = dl::installs_of(context_.downloads.items());
+	if (streams_revision_ != context_.downloads.revision())
+		since_poll_ = 0.0f;
+	streams_revision_ = context_.downloads.revision();
+	live_ = !streams_.empty() && streams_[0].active ? &streams_[0] : nullptr;
+	cells_.clear();
+	for (const dl::Item &it : streams_)
+		if (&it != live_ && it.raw != "installed")
+			cells_.push_back({&it, nullptr});
+	for (const inst::Item &it : rows_)
+		cells_.push_back({nullptr, &it});
+	for (const dl::Item &it : streams_)
+		if (it.raw == "installed")
+			cells_.push_back({&it, nullptr});
 	const bool settled = context_.installs.answers() >= 2 || in.smp.available;
 	banner_ = inst::banner_of(in.smp, settled);
 
@@ -477,6 +551,13 @@ void InstallSection::run_action(const inst::Item &item, hui::ui::Feedback &fb) {
 	fb.play(Cue::select);
 }
 
+// Stop, Answer or Remove from list
+void InstallSection::run_stream(const dl::Item &item, hui::ui::Feedback &fb) {
+	const std::vector<dl::Action> actions = dl::actions_for(item, false);
+	if (const dl::Action *primary = dl::primary_action(actions))
+		fb.play(flow_.run_stream(item, *primary) ? Cue::modal_open : Cue::select);
+}
+
 // ---------- update ----------
 
 void InstallSection::update(const SectionFrame &f) {
@@ -486,7 +567,8 @@ void InstallSection::update(const SectionFrame &f) {
 	connected_ = f.snapshot.connected();
 	want_rail_ = false;
 
-	if (context_.installs.revision() != revision_)
+	since_poll_ += dt;
+	if (context_.installs.revision() != revision_ || context_.downloads.revision() != streams_revision_)
 		rebuild();
 
 	// layout that follows the data: the banner's height and the queue strip's
@@ -497,37 +579,46 @@ void InstallSection::update(const SectionFrame &f) {
 			h = 22.0f + 34.0f + 32.0f * static_cast<float>(std::min<size_t>(body.size(), 2)) + 18.0f + 14.0f;
 		}
 		banner_h_ = h;
+		live_h_ = live_ ? kLiveH + kStripGap : 0.0f;
 		strip_h_ = strip_shown() ? kStripH + kStripGap : 0.0f;
+	}
+	if (live_) {
+		live_key_ = live_->key;
+	} else if (zone_ == Zone::Live) {
+		zone_ = Zone::Grid;   // it ended: its card in the grid says how
+		focus_key_ = live_key_;
 	}
 
 	// the focused card keeps its place when the list changes under it
-	const int n = static_cast<int>(rows_.size());
+	const int n = static_cast<int>(cells_.size());
 	if (n > 0) {
 		if (!focus_key_.empty())
 			for (int i = 0; i < n; i++)
-				if (rows_[static_cast<size_t>(i)].path == focus_key_) {
+				if (cells_[static_cast<size_t>(i)].key() == focus_key_) {
 					cell_ = i;
 					break;
 				}
 		cell_ = std::clamp(cell_, 0, n - 1);
-		focus_key_ = rows_[static_cast<size_t>(cell_)].path;
+		focus_key_ = cells_[static_cast<size_t>(cell_)].key();
 	} else {
 		cell_ = 0;
 		focus_key_.clear();
 	}
-	if (!strip_shown())
-		in_strip_ = false;
+	if (!strip_shown() && zone_ == Zone::Strip)
+		zone_ = Zone::Grid;
+	if (n == 0 && live_)
+		zone_ = Zone::Live;
 
 	// "Install" on a finished download: open on its first item once the service lists it (it may need a moment)
 	if (pending_job_ != 0) {
 		pending_age_ += dt;
 		bool done = false;
 		for (int i = 0; i < n && !done; i++)
-			if (rows_[static_cast<size_t>(i)].job_id == pending_job_) {
+			if (const inst::Item *it = cells_[static_cast<size_t>(i)].item; it && it->job_id == pending_job_) {
 				cell_ = i;
-				focus_key_ = rows_[static_cast<size_t>(i)].path;
-				in_strip_ = false;
-				open_details(rows_[static_cast<size_t>(i)]);
+				focus_key_ = it->path;
+				zone_ = Zone::Grid;
+				open_details(it->path);
 				done = true;
 			}
 		if (done || pending_age_ > 6.0f)
@@ -544,7 +635,7 @@ void InstallSection::update(const SectionFrame &f) {
 		context_.source.refresh();
 		fetch_destinations();   // a folder or image just went to a drive: that is the last one now
 	}
-	if (details_open_ && !find(details_key_))
+	if (details_open_ && !find(details_key_) && !find_stream(details_key_))
 		details_open_ = false;
 	if (pick_open_ && !find(pick_key_))
 		pick_open_ = false;
@@ -559,11 +650,11 @@ void InstallSection::update(const SectionFrame &f) {
 		else
 			input_grid(f);
 	}
-	if (rows_.empty())
+	if (n == 0)
 		cell_ = 0;
 	else {
-		cell_ = std::clamp(cell_, 0, static_cast<int>(rows_.size()) - 1);
-		focus_key_ = rows_[static_cast<size_t>(cell_)].path;
+		cell_ = std::clamp(cell_, 0, n - 1);
+		focus_key_ = cells_[static_cast<size_t>(cell_)].key();
 	}
 
 	// ---- motion ----
@@ -590,9 +681,11 @@ void InstallSection::update(const SectionFrame &f) {
 
 	if (depth_.count() != n)
 		depth_.resize(n);
-	depth_.focus(f.focused && !in_strip_ && !dialog_open() ? cell_ : -1);
+	depth_.focus(f.focused && zone_ == Zone::Grid && !dialog_open() ? cell_ : -1);
 	depth_.update(dt, reduced);
-	strip_depth_.focus(f.focused && in_strip_ && !dialog_open() ? 0 : -1);
+	live_depth_.focus(f.focused && zone_ == Zone::Live && !dialog_open() ? 0 : -1);
+	live_depth_.update(dt, reduced);
+	strip_depth_.focus(f.focused && zone_ == Zone::Strip && !dialog_open() ? 0 : -1);
 	strip_depth_.update(dt, reduced);
 
 	const float view = kArea.y + kArea.h - grid_top();
@@ -633,6 +726,16 @@ void InstallSection::update(const SectionFrame &f) {
 		if (!reduced && it.state == inst::State::Installing)
 			fx.phase = std::fmod(fx.phase + dl::shimmer_speed(25 * 1024 * 1024) * dt, 240.0f * 1000.0f);
 	}
+	if (live_) {
+		const float target = static_cast<float>(live_->fraction());
+		live_fx_.shown = reduced || target < live_fx_.shown - 0.02f ? target : ease_toward(live_fx_.shown, target, dt, 0.30f);
+		if (!reduced)
+			live_fx_.phase = std::fmod(live_fx_.phase + dl::shimmer_speed(live_->speed) * dt, 240.0f * 1000.0f);
+		const double top = dl::chart_ceiling(context_.downloads.history().peak(live_->key) * 1.08);
+		ceiling_ = reduced ? top : ceiling_ + (top - ceiling_) * (1.0 - std::exp(-static_cast<double>(dt) / 0.4));
+	} else {
+		live_fx_ = CardFx();
+	}
 	for (auto it = fx_.begin(); it != fx_.end();) {
 		if (live.count(it->first))
 			++it;
@@ -649,7 +752,9 @@ void InstallSection::update(const SectionFrame &f) {
 	// where the amber light goes
 	focus_rect_ = {};
 	if (f.focused) {
-		if (in_strip_) {
+		if (zone_ == Zone::Live) {
+			focus_rect_ = live_rect();
+		} else if (zone_ == Zone::Strip) {
 			focus_rect_ = strip_rect();
 		} else if (n > 0) {
 			const Rect c = cell_rect(cell_);
@@ -681,10 +786,18 @@ void InstallSection::build_hints() {
 			for (const inst::Tidy &t : inst::tidy_for(*it))
 				if (t.enabled)
 					hints_.push_back(t.kind == inst::TidyKind::RemoveFromList ? Hint{Button::triangle, "Remove from list"} : Hint{Button::square, "Delete downloaded files"});
+		} else if (const dl::Item *stream = find_stream(details_key_)) {
+			for (const dl::Action &a : dl::actions_for(*stream, false))
+				hints_.push_back({a.primary ? Button::cross : Button::triangle, stream_hint(a.kind)});
 		}
 		return;
 	}
-	if (in_strip_) {
+	if (zone_ == Zone::Live) {
+		hints_.push_back({Button::cross, "Stop"});
+		hints_.push_back({Button::triangle, "Look again"});
+		return;
+	}
+	if (zone_ == Zone::Strip) {
 		hints_.push_back({Button::cross, counts_.busy > 1 ? "Cancel all" : "Cancel install"});
 		return;
 	}
@@ -693,6 +806,11 @@ void InstallSection::build_hints() {
 		const inst::Action a = inst::action_for(*it);
 		if (a.kind != inst::ActionKind::None && a.enabled)
 			hints_.push_back({Button::square, hint_label(a.kind)});
+	} else if (const dl::Item *stream = focused_stream()) {
+		hints_.push_back({Button::cross, "Details"});
+		const std::vector<dl::Action> actions = dl::actions_for(*stream, false);
+		if (const dl::Action *primary = dl::primary_action(actions))
+			hints_.push_back({Button::square, stream_hint(primary->kind)});
 	}
 	hints_.push_back({Button::triangle, "Look again"});
 }
@@ -703,15 +821,26 @@ void InstallSection::input_grid(const SectionFrame &f) {
 	const hui::InputFrame &pad = f.pad;
 	using hui::Action;
 	using hui::Direction;
-	const int n = static_cast<int>(rows_.size());
+	const int n = static_cast<int>(cells_.size());
+	const auto go = [&](Zone zone) {
+		zone_ = zone;
+		f.feedback.play(Cue::focus);
+	};
 
-	if (in_strip_) {
+	if (zone_ == Zone::Live) {
 		if (pad.nav == Direction::left)
 			want_rail_ = true;
-		else if (pad.nav == Direction::down && n > 0) {
-			in_strip_ = false;
-			f.feedback.play(Cue::focus);
-		}
+		else if (pad.nav == Direction::down && (strip_shown() || n > 0))
+			go(strip_shown() ? Zone::Strip : Zone::Grid);
+		else if (pad.is_pressed(Action::confirm) && live_)
+			run_stream(*live_, f.feedback);
+	} else if (zone_ == Zone::Strip) {
+		if (pad.nav == Direction::left)
+			want_rail_ = true;
+		else if (pad.nav == Direction::down && n > 0)
+			go(Zone::Grid);
+		else if (pad.nav == Direction::up && live_)
+			go(Zone::Live);
 		if (pad.is_pressed(Action::confirm)) {
 			if (counts_.busy > 1) {
 				flow_.ask_cancel_all(counts_.busy);   // several installs end with one press: ask first (as Downloads does)
@@ -743,10 +872,8 @@ void InstallSection::input_grid(const SectionFrame &f) {
 		case Direction::up:
 			if (cell_ >= 2)
 				next = cell_ - 2;
-			else if (strip_shown()) {
-				in_strip_ = true;
-				f.feedback.play(Cue::focus);
-			}
+			else if (strip_shown() || live_)
+				go(strip_shown() ? Zone::Strip : Zone::Live);
 			break;
 		default: break;
 		}
@@ -754,13 +881,14 @@ void InstallSection::input_grid(const SectionFrame &f) {
 			cell_ = next;
 			f.feedback.play(Cue::focus);
 		}
-		if (const inst::Item *it = focused_item()) {
-			if (pad.is_pressed(Action::confirm)) {
-				open_details(*it);
-				f.feedback.play(Cue::modal_open);
-			} else if (pad.is_pressed(Action::west)) {
-				run_action(*it, f.feedback);
-			}
+		const Cell cell = focused_cell();
+		if ((cell.item || cell.stream) && pad.is_pressed(Action::confirm)) {
+			open_details(cell.key());
+			f.feedback.play(Cue::modal_open);
+		} else if (cell.item && pad.is_pressed(Action::west)) {
+			run_action(*cell.item, f.feedback);
+		} else if (cell.stream && pad.is_pressed(Action::west)) {
+			run_stream(*cell.stream, f.feedback);
 		}
 	}
 	if (pad.is_pressed(Action::north))
@@ -777,6 +905,12 @@ void InstallSection::look_again(hui::ui::Feedback &fb) {
 
 void InstallSection::input_details(const SectionFrame &f) {
 	using hui::Action;
+	if (const dl::Item *stream = find_stream(details_key_)) {
+		for (const dl::Action &a : dl::actions_for(*stream, false))
+			if (f.pad.is_pressed(a.primary ? Action::confirm : Action::north))
+				f.feedback.play(flow_.run_stream(*stream, a) ? Cue::modal_open : Cue::select);
+		return;
+	}
 	const inst::Item *it = find(details_key_);
 	if (!it)
 		return;
@@ -865,15 +999,16 @@ Rect InstallSection::draw_picture(DrawList &list, const inst::Item &item, const 
 void InstallSection::draw_header(const SectionDraw &d) const {
 	const Tokens &k = tokens();
 	const inst::Installs &in = context_.installs.value();
+	const inst::Counts counts = inst::with_streams(counts_, streams_);
 	std::string status;
 	Color color = k.muted;
 	if (!connected_)
 		status = "The service is not connected";
-	else if (!in.known)
+	else if (!in.known && streams_.empty())
 		status = d.snapshot.installs.error.empty() ? "Looking for things to install..." : "Could not load what can be installed";
 	else {
-		status = inst::status_line(counts_);
-		if (counts_.failed > 0 && counts_.ready == 0 && counts_.busy == 0)
+		status = inst::status_line(counts);
+		if (counts.failed > 0 && counts.ready + counts.running + counts.waiting + counts.answers == 0)
 			color = k.danger;
 	}
 	hui::ui::text(d.list, context_.fonts.regular, fitted(context_.fonts.regular, status, 28.0f, kArea.w - 360.0f), kArea.x, kArea.y + 36.0f, 28.0f, color);
@@ -898,6 +1033,71 @@ void InstallSection::draw_banner(const SectionDraw &d) const {
 	const std::vector<std::string> body = lines_of(context_.fonts.regular, banner_.body, 24.0f, r.w - 104.0f, 2);
 	for (size_t i = 0; i < body.size(); i++)
 		hui::ui::text(d.list, context_.fonts.regular, body[i], r.x + 84.0f, r.y + 22.0f + 34.0f + 28.0f + static_cast<float>(i) * 32.0f, 24.0f, k.muted);
+}
+
+// The Stream Install that is running
+void InstallSection::draw_live(const SectionDraw &d) const {
+	if (!live_)
+		return;
+	const Tokens &k = tokens();
+	const dl::Item &it = *live_;
+	const Rect c = live_rect();
+	const float focus = live_depth_.focused() == 0 ? std::clamp((live_depth_.scale(0) - kNeighbourScale) / (kFocusScale - kNeighbourScale), 0.0f, 1.0f) : 0.0f;
+	DepthScope scope(d.list, c, live_depth_, 0);
+	Painter paint(d.list, context_.fonts, context_.theme);
+	paint.panel(c);
+	light_surface(d.list, d.light, c, context_.theme.radius_card);
+	paint.focus_ring(c, context_.theme.radius_card, focus);
+	const hui::ui::FontRef &semibold = context_.fonts.semibold;
+	const hui::ui::FontRef &regular = context_.fonts.regular;
+	const float x = c.x + 28.0f, w = c.w - 56.0f - kPlotW - 44.0f;
+
+	// what, and how far
+	const std::string right = it.total > 0 ? std::to_string(static_cast<int>(it.percent)) + "%" : std::string();
+	const float right_w = right.empty() ? 0.0f : context_.fonts.display.measure(right, 40.0f) + 12.0f;
+	hui::ui::text(d.list, semibold, fitted(semibold, it.label + " " + it.title, 30.0f, w - right_w - 20.0f), x, c.y + 50.0f, 30.0f, scope.tint(k.text));
+	if (!right.empty())
+		hui::ui::text(d.list, context_.fonts.display, right, x + w, c.y + 52.0f, 40.0f, scope.tint(k.accent), Align::right);
+	FilamentSpec spec;
+	spec.look = it.look;
+	spec.fraction = live_fx_.shown;
+	spec.phase = live_fx_.phase;
+	spec.rate = it.look == dl::Look::Active ? dl::rate_class(it.speed) : 0.0f;
+	spec.time = d.time;
+	spec.reduced = context_.reduced_motion;
+	spec.dim = scope.dim();
+	draw_filament_bar(d.list, x, c.y + 82.0f, w, spec);
+	const float pace_w = semibold.measure(it.pace, 26.0f);
+	hui::ui::text(d.list, regular, fitted(regular, it.metrics, 26.0f, w - pace_w - 20.0f), x, c.y + 130.0f, 26.0f, scope.tint(k.muted));
+	hui::ui::text(d.list, semibold, it.pace, x + w, c.y + 130.0f, 26.0f, scope.tint(k.accent), Align::right);
+
+	// what comes next, or that it goes on by itself
+	std::string next;
+	int waiting = 0;
+	for (const dl::Item &other : streams_)
+		if (other.raw == "waiting" && waiting++ == 0)
+			next = "Next: " + other.title + (other.what.compare(0, 5, "Patch") == 0 ? " (Patch)" : other.what.compare(0, 3, "DLC") == 0 ? " (DLC)" : "");
+	if (waiting > 1)
+		next += " and " + std::to_string(waiting - 1) + " more";
+	if (next.empty())
+		next = "It goes on when you close this app or play a game.";
+	hui::ui::text(d.list, regular, fitted(regular, next, 24.0f, w - 120.0f), x, c.y + 178.0f, 24.0f, scope.tint(k.muted));
+	hui::ui::text(d.list, semibold, "Stop", x + w, c.y + 178.0f, 24.0f, scope.tint(focus > 0.5f ? k.accent : k.muted), Align::right);
+
+	// the last 60 seconds
+	const float gx = c.x + c.w - 28.0f - kPlotW;
+	const SpeedHistory &history = context_.downloads.history();
+	const double peak = history.peak(it.key);
+	hui::ui::text(d.list, regular, "Last 60 seconds", gx, c.y + 42.0f, 24.0f, scope.tint(k.muted));
+	if (peak > 0.0)
+		hui::ui::text(d.list, semibold, "Peak " + format_speed(static_cast<int64_t>(peak)), gx + kPlotW, c.y + 42.0f, 24.0f, scope.tint(k.text), Align::right);
+	SparkSpec spark;
+	spark.area = {gx, c.y + 58.0f, kPlotW, kLiveH - 58.0f - 24.0f};
+	spark.ceiling = ceiling_;
+	spark.scroll_s = context_.reduced_motion ? 0.0f : std::min(since_poll_, 1.0f);
+	draw_sparkline(d.list, peak > 0.0 ? history.series(it.key) : std::vector<SparkPoint>(), spark);
+	if (peak <= 0.0)
+		hui::ui::text(d.list, regular, "Measuring the speed...", gx + kPlotW / 2.0f, c.y + 58.0f + spark.area.h * 0.62f, 24.0f, scope.tint(k.muted), Align::center);
 }
 
 void InstallSection::draw_strip(const SectionDraw &d) const {
@@ -934,7 +1134,7 @@ void InstallSection::draw_strip(const SectionDraw &d) const {
 
 void InstallSection::draw_card(const SectionDraw &d, size_t index, const Rect &c) const {
 	const Tokens &k = tokens();
-	const inst::Item &it = rows_[index];
+	const Cell &cell = cells_[index];
 	const int i = static_cast<int>(index);
 	const float focus = depth_.focused() == i ? std::clamp((depth_.scale(i) - kNeighbourScale) / (kFocusScale - kNeighbourScale), 0.0f, 1.0f) : 0.0f;
 	DepthScope scope(d.list, c, depth_, i);
@@ -945,16 +1145,18 @@ void InstallSection::draw_card(const SectionDraw &d, size_t index, const Rect &c
 	light_surface(d.list, d.light, c, context_.theme.radius_card);
 	paint.focus_ring(c, context_.theme.radius_card, focus);
 
-	const inst::Installs &in = context_.installs.value();
-	const double fraction = inst::fraction_of(in, it);
-	const inst::Words words = inst::words_of(it, fraction);
-	const bool finished = it.removed() || it.state == inst::State::Installed;
-	draw_picture(d.list, it, {c.x + 16.0f, c.y + (c.h - kIcon) / 2.0f, kIcon, kIcon}, 22.0f, scope.dim(), finished ? 0.62f : 1.0f);
+	const Rect box{c.x + 16.0f, c.y + (c.h - kIcon) / 2.0f, kIcon, kIcon};
+	if (cell.stream) {
+		d.list.rounded_rect(box, 22.0f, mix(k.raised, k.page, scope.dim()));
+		draw_stream_glyph(d.list, box.cx(), box.cy(), box.w * 0.46f, scope.tint(k.muted));
+	} else {
+		draw_picture(d.list, *cell.item, box, 22.0f, scope.dim(), cell.item->removed() || cell.item->state == inst::State::Installed ? 0.62f : 1.0f);
+	}
 
 	const hui::ui::FontRef &semibold = context_.fonts.semibold;
 	const hui::ui::FontRef &regular = context_.fonts.regular;
 	const float tx = c.x + 16.0f + kIcon + 22.0f, tw = c.x + c.w - 24.0f - tx;
-	const std::string title = inst::title_of(it);
+	const std::string title = cell.stream ? cell.stream->title : inst::title_of(*cell.item);
 	const float ty = c.y + 48.0f;
 	const float full = semibold.measure(title, 28.0f);
 	if (full > tw && focus > 0.9f && !context_.reduced_motion && focus_age_ > 0.8f) {
@@ -968,11 +1170,33 @@ void InstallSection::draw_card(const SectionDraw &d, size_t index, const Rect &c
 	} else {
 		hui::ui::text(d.list, semibold, fitted(semibold, title, 28.0f, tw), tx, ty, 28.0f, scope.tint(k.text));
 	}
-	hui::ui::text(d.list, regular, fitted(regular, inst::meta_line(it), 24.0f, tw), tx, c.y + 88.0f, 24.0f, scope.tint(k.muted));
+	hui::ui::text(d.list, regular, fitted(regular, cell.stream ? cell.stream->what : inst::meta_line(*cell.item), 24.0f, tw), tx, c.y + 88.0f, 24.0f, scope.tint(k.muted));
 
 	// row three: the state. A running install shows its filament; an installed one says so in words; the rest a chip and
 	// the service's sentence beside it
 	const float cy = c.y + 130.0f;
+	if (cell.stream) {
+		const dl::Item &stream = *cell.stream;
+		if (stream.raw == "installed") {
+			hui::ui::text(d.list, regular, fitted(regular, "Installed", 24.0f, tw), tx, baseline(cy, 24.0f), 24.0f, scope.tint(k.success));
+			return;
+		}
+		const float chip_w = draw_chip(d.list, tx, cy, stream.label, scope.tint(stream_color(stream)));
+		if (stream.active) {
+			FilamentSpec spec;
+			spec.look = stream.look;
+			spec.fraction = static_cast<float>(stream.fraction());
+			spec.time = d.time;
+			spec.reduced = context_.reduced_motion;
+			spec.dim = scope.dim();
+			draw_filament_bar(d.list, tx + chip_w + 18.0f, cy, tw - chip_w - 18.0f, spec);
+		}
+		return;
+	}
+	const inst::Item &it = *cell.item;
+	const double fraction = inst::fraction_of(context_.installs.value(), it);
+	const inst::Words words = inst::words_of(it, fraction);
+	const bool finished = it.removed() || it.state == inst::State::Installed;
 	const Color tone = tone_color(words.tone);
 	if (it.busy()) {
 		const float chip_w = draw_chip(d.list, tx, cy, words.chip, scope.tint(tone));
@@ -1012,7 +1236,7 @@ void InstallSection::draw_grid(const SectionDraw &d) const {
 	const float scroll = scroll_.offset();
 	const float x0 = kArea.x - 24.0f, w = kArea.w + 48.0f;
 	const int focused = depth_.focused();
-	const int n = static_cast<int>(rows_.size());
+	const int n = static_cast<int>(cells_.size());
 
 	auto cards = [&](float y0, float y1) {
 		d.list.push_clip({x0, y0, w, y1 - y0});
@@ -1051,7 +1275,7 @@ void InstallSection::draw_empty(const SectionDraw &d) const {
 		body = d.snapshot.installs.error.empty() ? "One moment." : d.snapshot.installs.error;
 	} else {
 		head = "Nothing to install yet";
-		body = "Finished downloads that can be installed on this console are listed here. Press \xE2\x96\xB3 to look again.";
+		body = "What you install shows here, and so does every finished download that can be installed. Press \xE2\x96\xB3 to look again.";
 	}
 	const Rect card{kArea.x + (kArea.w - 820.0f) / 2.0f, grid_top() + 70.0f, 820.0f, 300.0f};
 	Painter paint(d.list, context_.fonts, context_.theme);
@@ -1063,10 +1287,9 @@ void InstallSection::draw_empty(const SectionDraw &d) const {
 	hui::ui::paragraph(d.list, context_.fonts.regular, body, card.cx(), card.y + 236.0f, 26.0f, card.w - 120.0f, 36.0f, k.muted, 2, Align::center);
 }
 
-void InstallSection::draw_details(const SectionDraw &d) const {
-	const inst::Item *item = find(details_key_);
-	if (!item)
-		return;
+// The panel and what lies behind it, up to where its text goes (the caller pops the transform and the opacity). item: whose art shows
+// behind it, if any. How much of the art is in.
+float InstallSection::draw_details_panel(const SectionDraw &d, const inst::Item *item) const {
 	const Tokens &k = tokens();
 	const float a = util::shown(details_amount_);
 	DrawList &list = d.overlay;
@@ -1080,7 +1303,7 @@ void InstallSection::draw_details(const SectionDraw &d) const {
 	if (context_.backdrop_texture != 0)
 		bg.image(context_.backdrop_texture, screen, cover_uv(context_.backdrop_aspect, kScreenW / kScreenH), Color{1.0f, 1.0f, 1.0f, a});
 	float art_mix = 0.0f;   // 0: the landscape alone, 1: the game's art is in
-	if (item->source == inst::Source::Folder) {
+	if (item && item->source == inst::Source::Folder) {
 		const Picture art = context_.images.art(item->path);
 		if (art.texture != 0) {
 			art_mix = smooth01(art_shown_);
@@ -1106,7 +1329,77 @@ void InstallSection::draw_details(const SectionDraw &d) const {
 		list.bordered_rect(P, glass.radius_card, Color{1.0f, 1.0f, 1.0f, 0.0f}, 1.5f, Color{1.0f, 1.0f, 1.0f, 0.13f * art_mix});   // the edge of the glass
 	}
 	util::panel_content(list, a);   // the backing leads, the content follows
+	return art_mix;
+}
 
+// The details of a Stream Install
+void InstallSection::draw_stream_details(const SectionDraw &d) const {
+	const dl::Item *item = find_stream(details_key_);
+	if (!item)
+		return;
+	const Tokens &k = tokens();
+	DrawList &list = d.overlay;
+	draw_details_panel(d, nullptr);
+	const Rect P = panel_rect();
+	const hui::ui::FontRef &semibold = context_.fonts.semibold;
+	const hui::ui::FontRef &regular = context_.fonts.regular;
+	const float x = P.x + 32.0f, w = P.w - 64.0f;
+	const Rect box{x, P.y + 32.0f, 148.0f, 148.0f};
+	list.rounded_rect(box, 26.0f, k.raised);
+	draw_stream_glyph(list, box.cx(), box.cy(), box.w * 0.46f, k.muted);
+	const float tx = x + 148.0f + 24.0f, tw = w - 148.0f - 24.0f;
+	float y = P.y + 32.0f + 34.0f;
+	for (const std::string &line : lines_of(semibold, item->title, 32.0f, tw, 3)) {
+		hui::ui::text(list, semibold, line, tx, y, 32.0f, k.text);
+		y += 40.0f;
+	}
+	hui::ui::text(list, regular, fitted(regular, item->what, 24.0f, tw), tx, std::max(y - 4.0f, P.y + 172.0f), 24.0f, k.muted);
+
+	// where it stands, why, and what to do about it
+	const dl::Explanation about = dl::explain(*item);
+	const Color tone = stream_color(*item);
+	y = P.y + 32.0f + 148.0f + 54.0f;
+	draw_chip(list, x, y - 8.0f, item->label, tone);
+	y += 46.0f;
+	const auto lines = [&](const hui::ui::FontRef &font, const std::string &text, float size, Color color) {
+		for (const std::string &line : lines_of(font, text, size, w, 5)) {
+			hui::ui::text(list, font, line, x, y, size, color);
+			y += size + 9.0f;
+		}
+		if (!text.empty())
+			y += 10.0f;
+	};
+	lines(semibold, about.summary, 26.0f, k.text);
+	if (item->questions.empty())
+		lines(regular, about.detail, 26.0f, item->failed ? k.danger : k.text);
+	for (const std::string &question : item->questions)
+		lines(regular, question, 26.0f, k.text);
+	lines(regular, about.hint, 24.0f, k.muted);
+	y += 14.0f;
+	hui::ui::text(list, regular, "File", x, y, 24.0f, k.muted);
+	hui::ui::text(list, semibold, fitted(semibold, item->name, 24.0f, w - 100.0f), x + 100.0f, y, 24.0f, k.text);
+	y += 50.0f;
+	lines(regular, "It is installed while it downloads: no file is saved.", 24.0f, k.muted);
+
+	const std::vector<dl::Action> actions = dl::actions_for(*item, false);
+	if (const dl::Action *primary = dl::primary_action(actions)) {
+		Painter paint(list, context_.fonts, graphite_amber_glass_clear(), d.glass_texture);
+		lit_button(list, paint, action_button(), primary->label, primary->kind == dl::ActionKind::Answer ? ButtonKind::primary : ButtonKind::secondary,
+		           Look{d.focused ? 1.0f : 0.0f, 0.0f, false});
+	}
+	list.pop_transform();
+	list.pop_opacity();
+}
+
+void InstallSection::draw_details(const SectionDraw &d) const {
+	const inst::Item *item = find(details_key_);
+	if (!item)
+		return draw_stream_details(d);
+	const Tokens &k = tokens();
+	DrawList &list = d.overlay;
+	draw_details_panel(d, item);
+	const Rect P = panel_rect();
+	Painter paint(list, context_.fonts, graphite_amber_glass_clear(), d.glass_texture);
 	const hui::ui::FontRef &semibold = context_.fonts.semibold;
 	const hui::ui::FontRef &regular = context_.fonts.regular;
 	const float x = P.x + 32.0f, w = P.w - 64.0f;
@@ -1281,6 +1574,7 @@ void InstallSection::draw_prompt(const SectionDraw &d) const {
 	util::veil(list, a);
 	const float w = 900.0f, inner = w - 80.0f;
 	const inst::Item *item = p.about_all ? nullptr : find(details_key_.empty() ? focus_key_ : details_key_);
+	const std::string subject = item ? inst::title_of(*item) : p.subject;
 	const std::vector<std::string> head_lines = lines_of(context_.fonts.display, p.heading, 36.0f, inner, 2);
 	const std::vector<std::string> body_lines = context_.fonts.regular.font->wrap(p.body, 26.0f, inner);
 	const float h = 70.0f + 44.0f * static_cast<float>(head_lines.size()) + 12.0f + 36.0f * static_cast<float>(body_lines.size()) + 26.0f + 64.0f + 40.0f;
@@ -1296,8 +1590,8 @@ void InstallSection::draw_prompt(const SectionDraw &d) const {
 		y += 44.0f;
 	}
 	y += 2.0f;
-	if (item) {
-		hui::ui::text(list, context_.fonts.semibold, fitted(context_.fonts.semibold, inst::title_of(*item), 28.0f, inner), x, y, 28.0f, k.text);
+	if (!subject.empty()) {
+		hui::ui::text(list, context_.fonts.semibold, fitted(context_.fonts.semibold, subject, 28.0f, inner), x, y, 28.0f, k.text);
 		y += 10.0f;
 	}
 	for (const std::string &line : body_lines) {
@@ -1328,10 +1622,11 @@ void InstallSection::draw(const SectionDraw &d) const {
 	d.list.push_opacity(1.0f - util::kUnderFade * smooth01(under));
 	draw_header(d);
 	draw_banner(d);
+	draw_live(d);
 	draw_strip(d);
-	if (!rows_.empty())
+	if (!cells_.empty())
 		draw_grid(d);
-	else
+	else if (!live_)
 		draw_empty(d);
 	d.list.pop_opacity();
 	if (details_amount_ > 0.005f)

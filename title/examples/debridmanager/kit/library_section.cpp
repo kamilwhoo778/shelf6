@@ -1764,7 +1764,7 @@ void LibrarySection::draw_confirm(const SectionDraw &d) const {
 		heading = plan_.files == 1 ? "Download this file?" : "Download " + std::to_string(plan_.files) + " files?";
 	const std::vector<std::string> name_lines = wrap_name(context_.fonts.semibold, plan_.title, 28.0f, inner, 2);
 	static const char *const kInstallCopy =
-	    "The PS5 installs it while it downloads: no .pkg file is saved, only the installed game takes space. Progress shows in Downloads and on the PS5.";
+	    "The PS5 installs it while it downloads: no .pkg file is saved, only the installed game takes space. Progress shows in Install and on the PS5.";
 	const std::vector<std::string> copy_lines = install ? context_.fonts.regular.font->wrap(kInstallCopy, 26.0f, inner) : std::vector<std::string>();
 	// what the check found, above the copy: as many notes as fit, then how many more there are
 	std::vector<std::string> note_lines;

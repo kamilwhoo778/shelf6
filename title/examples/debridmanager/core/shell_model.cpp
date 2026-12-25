@@ -264,35 +264,40 @@ StartupScreen::Event StartupScreen::update(const DaemonStatus &status, bool cros
 
 // ---------- downloads ----------
 
-Progress aggregate_progress(const Snapshot &snapshot) {
+namespace {
+void add_progress(Progress &p, double &done, double &total, double of, double size) {
+	p.active++;
+	if (size > 0.0) {
+		total += size;
+		done += std::clamp(of, 0.0, size);
+	}
+}
+void finish_progress(Progress &p, double done, double total) {
+	if (total <= 0.0)
+		return;
+	p.known = true;
+	p.fraction = std::clamp(done / total, 0.0, 1.0);
+}
+} // namespace
+
+Progress downloads_progress(const Snapshot &snapshot) {
 	Progress p;
 	double done = 0.0, total = 0.0;
-	for (const json::Value &job : snapshot.jobs.value["jobs"].items()) {
-		if (!job_is_active(job.str("state")))  // debrid-manager: Task 7, queued is not active
-			continue;
-		p.active++;
-		const double t = job.number("total");
-		if (t > 0.0) {
-			total += t;
-			done += std::clamp(job.number("done"), 0.0, t);
-		}
-	}
-	// debrid-manager: Task 7. A Stream Install that is starting or installing counts too (served of size), as the web
-	// page's badge does
-	for (const json::Value &stream : snapshot.streams.value["streams"].items()) {
-		if (!install_is_active(stream.str("install")))
-			continue;
-		p.active++;
-		const double t = stream.number("size");
-		if (t > 0.0) {
-			total += t;
-			done += std::clamp(stream.number("served"), 0.0, t);
-		}
-	}
-	if (total > 0.0) {
-		p.known = true;
-		p.fraction = std::clamp(done / total, 0.0, 1.0);
-	}
+	for (const json::Value &job : snapshot.jobs.value["jobs"].items())
+		if (job_is_active(job.str("state")))  // debrid-manager: Task 7, queued is not active
+			add_progress(p, done, total, job.number("done"), job.number("total"));
+	finish_progress(p, done, total);
+	return p;
+}
+
+Progress installs_progress(const Snapshot &snapshot, const InstallActivity &installs) {
+	Progress p;
+	double done = 0.0, total = 0.0;
+	for (const json::Value &stream : snapshot.streams.value["streams"].items())
+		if (!stream_is_local(stream) && install_is_active(stream.str("install")))
+			add_progress(p, done, total, stream.number("served"), stream.number("size"));
+	p.active += installs.running;
+	finish_progress(p, done, total);
 	return p;
 }
 

@@ -63,6 +63,8 @@ TEST(api_posts) {
 	CHECK_EQ(form_text(api::stream_remove("s1", false)), std::string("id=s1"));
 	CHECK_EQ(form_text(api::stream_remove("s1", true)), std::string("id=s1&force=1"));
 	CHECK_EQ(api::stream_remove("s1", true).path, std::string("stream/remove"));
+	CHECK(api::streams_clear().post);
+	CHECK_EQ(api::streams_clear().path, std::string("stream/clear"));
 	for (const char *p : {"torbox", "rd", "pm"}) {
 		CHECK(api::signin_start(p).post);
 		CHECK_EQ(api::signin_start(p).path, std::string("signin"));

@@ -186,6 +186,8 @@ Request stream_remove(const std::string &id, bool force) {
 	return post_request("stream/remove", std::move(form));
 }
 
+Request streams_clear() { return post_request("stream/clear", {}); }
+
 // Signing in: what the card waits for must not wait behind a list that a provider is slow to give
 static Request in_own_lane(Request r) {
 	r.own_lane = true;

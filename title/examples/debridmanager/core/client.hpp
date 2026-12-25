@@ -132,6 +132,7 @@ Request install_answer(const std::string &id, bool go);   // to the questions of
 Request stream(const std::string &kind, const std::string &url);
 Request streams();
 Request stream_remove(const std::string &id, bool force);
+Request streams_clear();   // POST stream/clear: the installed ones leave the list
 Request signin_status(const std::string &provider);
 Request signin_start(const std::string &provider);
 Request signin_cancel(const std::string &provider);

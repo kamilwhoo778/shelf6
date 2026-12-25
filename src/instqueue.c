@@ -863,12 +863,12 @@ int iq_remove(const char *id, int force) {
     return 0;
 }
 
-void iq_clear_installed(void) {
+void iq_clear_installed(int local) {
     for (;;) {
         char token[33] = "";
         pthread_mutex_lock(&g_lock);
         for (int i = 0; i < g_n && !token[0]; i++)
-            if (g_q[i]->state == S_INSTALLED && !g_q[i]->removing && (!g_q[i]->local || g_q[i]->told)) snprintf(token, sizeof token, "%s", g_q[i]->token);
+            if (g_q[i]->state == S_INSTALLED && !g_q[i]->removing && g_q[i]->local == local && (!local || g_q[i]->told)) snprintf(token, sizeof token, "%s", g_q[i]->token);
         pthread_mutex_unlock(&g_lock);
         if (!token[0] || iq_remove(token, 1)) return;
     }

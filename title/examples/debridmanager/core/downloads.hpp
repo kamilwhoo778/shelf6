@@ -33,6 +33,9 @@ struct Item {
 	int id = 0;             // jobs: the id the job routes take
 	std::string sid;        // stream installs: the id stream/remove takes
 	std::string name;
+	std::string title;      // stream installs: the game's name, else the file's without its extension
+	std::string what;       // stream installs: "Patch  Â·  3.7 GB"
+	bool local = false;     // stream installs: a downloaded package, which the Install screen has from GET installs already
 	std::string raw;        // the service's own state word
 	Phase phase = Phase::Queued;
 	Look look = Look::Waiting;
@@ -69,6 +72,10 @@ struct Item {
 // The items of a snapshot: its jobs, then its Stream Installs (an entry of GET streams that has an install state),
 // in the service's order
 std::vector<Item> items_of(const Snapshot &snapshot);
+// ... those of the Downloads screen: what is saved as a file
+std::vector<Item> downloads_of(const std::vector<Item> &items);
+// ... those of the Install screen, in its order: what runs, what waits for the player, what comes next, what went wrong, what is installed
+std::vector<Item> installs_of(const std::vector<Item> &items);
 Item job_item(const json::Value &job);
 Item install_item(const json::Value &stream);
 
@@ -91,7 +98,7 @@ bool matches(const Item &item, Filter filter);
 
 // What the header says, from every item (a filter does not change it)
 struct Counts {
-	int running = 0;     // the active ones (see job_is_active); the strip and the badge count the same
+	int running = 0;     // the active ones (see job_is_active); the header's strip and the badges count the same
 	int queued = 0;
 	int attention = 0;   // failed jobs, and installs that failed or need the player
 	int finished = 0;    // done and complete, or installed: what Clear finished removes

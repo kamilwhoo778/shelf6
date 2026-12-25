@@ -978,7 +978,7 @@ TEST(an_install_run_checks_all_asks_once_and_then_installs) {
 	run.accept(reply_of(200, kAdded));
 	CHECK_EQ(sent(run), std::string(""));
 	CHECK(run.done() && run.succeeded());
-	CHECK_EQ(run.result(), std::string("3 packages added. Progress shows in Downloads."));
+	CHECK_EQ(run.result(), std::string("3 packages added. Progress shows in Install."));
 }
 
 TEST(an_install_run_names_nothing_when_there_is_one_file) {
@@ -991,7 +991,7 @@ TEST(an_install_run_names_nothing_when_there_is_one_file) {
 	CHECK_EQ(sent(run), std::string("install u0 older,space"));
 	run.accept(reply_of(200, kAdded));
 	sent(run);
-	CHECK_EQ(run.result(), std::string("Installing a.pkg on the PS5. Progress shows in Downloads."));
+	CHECK_EQ(run.result(), std::string("Installing a.pkg on the PS5. Progress shows in Install."));
 }
 
 // The dialog starts on Install, and moves to the safe button when yes means more than "install it"

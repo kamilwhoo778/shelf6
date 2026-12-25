@@ -434,12 +434,13 @@ json::Value changed(const json::Value &object, const std::vector<std::pair<std::
 	return json::Value::make_object(std::move(keys), std::move(values));
 }
 
-// The jobs document as it stood `behind` seconds before the fixture's moment: the downloading jobs slower or faster by
+// The jobs (or the streams) document as it stood `behind` seconds before the fixture's moment: what is running slower or faster by
 // a gentle curve (a slow start, ripples, a dip) and with that much less done. behind 0 is the fixture exactly.
-json::Value jobs_behind(const json::Value &doc, int behind, int steps) {
+json::Value jobs_behind(const json::Value &doc, int behind, int steps, const char *list = "jobs", const char *state = "state", const char *running = "downloading",
+                        const char *so_far = "done") {
 	std::vector<json::Value> jobs;
-	for (const json::Value &job : doc["jobs"].items()) {
-		if (behind == 0 || job.str("state") != "downloading") {
+	for (const json::Value &job : doc[list].items()) {
+		if (behind == 0 || job.str(state) != running) {
 			jobs.push_back(job);
 			continue;
 		}
@@ -448,15 +449,15 @@ json::Value jobs_behind(const json::Value &doc, int behind, int steps) {
 		const double ramp = std::pow(std::clamp(k / 7.0, 0.0, 1.0), 0.7);
 		const double f = std::max(0.05, ramp * (0.80 + 0.17 * std::sin(0.33 * k + id) + 0.07 * std::sin(1.9 * k + id * 2.0)));
 		const double speed = job.number("speed") * f;
-		const double done = std::max(0.0, job.number("done") - job.number("speed") * 0.82 * behind);
+		const double done = std::max(0.0, job.number(so_far) - job.number("speed") * 0.82 * behind);
 		jobs.push_back(changed(job, {{"speed", json::Value::make_integer(static_cast<int64_t>(speed))},
-		                              {"done", json::Value::make_integer(static_cast<int64_t>(done))}}));
+		                              {so_far, json::Value::make_integer(static_cast<int64_t>(done))}}));
 	}
 	std::vector<std::string> keys;
 	std::vector<json::Value> values;
 	for (size_t i = 0; i < doc.size(); i++) {
 		keys.push_back(doc.key_at(i));
-		values.push_back(keys.back() == "jobs" ? json::Value::make_array(jobs) : doc.value_at(i));
+		values.push_back(keys.back() == list ? json::Value::make_array(jobs) : doc.value_at(i));
 	}
 	return json::Value::make_object(std::move(keys), std::move(values));
 }
@@ -478,8 +479,10 @@ SceneSetup downloads_history(const SceneEnv &env, const char *jobs_file, const c
 		Snapshot s = last;
 		s.seq = static_cast<uint64_t>(k) + 1;
 		s.jobs.at_ms = 10000 + k * 1000;
-		if (streams_file)
+		if (streams_file) {
 			s.streams.at_ms = s.jobs.at_ms;
+			s.streams.value = jobs_behind(last.streams.value, steps - 1 - k, steps, "streams", "install", "installing", "served");
+		}
 		s.jobs.value = jobs_behind(last.jobs.value, steps - 1 - k, steps);
 		return s;
 	};
@@ -504,7 +507,22 @@ SceneSetup downloads_mixed(const SceneEnv &env) { return downloads_history(env, 
 // the service answers what a deletion of a job's files would take (core/fixture_service.hpp), so the question can be asked
 SceneSetup downloads_mixed_delete(const SceneEnv &env) { return downloads_history(env, "jobs-mixed.json", nullptr, false, 70, nullptr, nullptr, true); }
 SceneSetup downloads_mixed_installs(const SceneEnv &env) { return downloads_history(env, "jobs-mixed.json", nullptr, false, 70, nullptr, "installs-ready.json", true); }
-SceneSetup downloads_installs(const SceneEnv &env) { return downloads_history(env, "jobs-active.json", "streams-queue.json"); }
+// Stream Installs on the Install screen: with what is in the downloads, and one alone
+SceneSetup install_streaming(const SceneEnv &env) {
+	SceneSetup setup = downloads_history(env, "jobs-active.json", "streams-live.json", false, 70, nullptr, "installs-ready.json", true);
+	setup.section = SectionId::Install;
+	return setup;
+}
+SceneSetup install_streaming_one(const SceneEnv &env) {
+	SceneSetup setup = downloads_history(env, "jobs-mixed.json", "streams-one.json", false, 70, nullptr, "installs-none.json", true);
+	setup.section = SectionId::Install;
+	return setup;
+}
+SceneSetup install_streaming_strip(const SceneEnv &env) {
+	SceneSetup setup = downloads_history(env, "jobs-mixed.json", "streams-live.json", false, 70, nullptr, "installs-progress.json", true);
+	setup.section = SectionId::Install;
+	return setup;
+}
 SceneSetup downloads_full(const SceneEnv &env) { return downloads_history(env, "jobs-full.json", "streams-mixed.json"); }
 SceneSetup downloads_reduced(const SceneEnv &env) { return downloads_history(env, "jobs-active.json", nullptr, true); }
 // debrid-manager: smart space. A download that stopped for room, with the other drives the service says would hold it
@@ -640,10 +658,6 @@ SceneSetup downloads_deleting(const SceneEnv &env) { return downloads_history(en
 	DM_SCENE("library-confirm-folder", "A folder chosen in the picker: the confirmation names it as the destination", "cross,down,down,right,cross,cross,square,down,cross,triangle", library_torbox) \
 	DM_SCENE("downloads-active", "Downloads with three running transfers: amber filaments, speed, ETA and the 60 s sparkline of the focused one", "cross", downloads_active) \
 	DM_SCENE("downloads-mixed", "Downloads: waiting, failed with its error (focused), password needed, done and paused", "cross,down", downloads_mixed) \
-	DM_SCENE("downloads-installs", "Direct installs in the list: installing, starting and finishing first, then waiting, and one that needs an answer", "cross", downloads_installs) \
-	DM_SCENE("downloads-installs-more", "Further down: needs an answer, on hold, not confirmed, installed (the only green one), failed and stopped", "cross,down,down,down,down,down,down,down,down,down", downloads_installs) \
-	DM_SCENE("downloads-installs-end", "The end of that list", "cross,down,down,down,down,down,down,down,down,down,down,down,down,down", downloads_installs) \
-	DM_SCENE("downloads-answer", "Answer on that one: its questions, Install and Don't install", "cross,down,down,down,down,down,down,down,down,cross", downloads_installs) \
 	DM_SCENE("downloads-full", "Downloads with every state and the Stream Installs: sweep, unpacking, storage, waiting for parts", "cross,down,down,down", downloads_full) \
 	DM_SCENE("downloads-confirm", "Cancel asks first: the actions menu, then the web page's question with the safe choice focused", "cross,square,down,cross", downloads_active) \
 	DM_SCENE("downloads-delete-files", "A failed download's menu offers Delete downloaded files beside Remove from list; it asks first with the size, Keep focused", "cross,down,square,down,down,down,cross,wait8", downloads_mixed_delete) \
@@ -659,6 +673,14 @@ SceneSetup downloads_deleting(const SceneEnv &env) { return downloads_history(en
 	DM_SCENE("install-details-glass", "Install details with the art settled (zoom done): the panel is frosted art, blurred where it lies behind the glass", "cross,cross,wait14", install_ready) \
 	DM_SCENE("install-destination", "Add to library: the drive picker with free space, the last drive preselected", "cross,cross,cross,wait6", install_ready) \
 	DM_SCENE("install-progress", "Install running: the queue strip with its filament and Cancel, and the cards' own progress", "cross", install_progress) \
+	DM_SCENE("install-streaming", "Stream Installs: the running one with speed and graph on top, those that wait or need an answer first in the grid", "cross", install_streaming) \
+	DM_SCENE("install-streaming-stop", "Stop asks first, Keep going focused", "cross,up,cross", install_streaming) \
+	DM_SCENE("install-streaming-answer", "The details of one that needs an answer: its questions, Answer, Remove from list", "cross,cross", install_streaming) \
+	DM_SCENE("install-streaming-question", "Answer: Install or Don't install", "cross,square", install_streaming) \
+	DM_SCENE("install-streaming-failed", "The details of one that failed: the PS5's code and what to do", "cross,down,right,cross", install_streaming) \
+	DM_SCENE("install-streaming-end", "The end of the grid: the installed ones", "cross,down,down,down,down,down,down,down,down", install_streaming) \
+	DM_SCENE("install-streaming-one", "One Stream Install and nothing else", "cross", install_streaming_one) \
+	DM_SCENE("install-streaming-strip", "A Stream Install and an install of a downloaded package at once: both, each with its own Stop or Cancel", "cross", install_streaming_strip) \
 	DM_SCENE("install-no-smp", "ShadowMountPlus is missing: the banner, and packages left to the console's installer", "cross", install_no_smp) \
 	DM_SCENE("install-cancel-all", "Cancel all in the queue strip asks first: the safe choice (Keep installing) is focused", "cross,up,cross", install_progress) \
 	DM_SCENE("install-dismiss", "Remove from list (triangle in the details) asks first and says the files stay", "cross,cross,triangle", install_ready) \

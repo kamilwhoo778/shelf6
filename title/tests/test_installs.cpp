@@ -307,6 +307,24 @@ TEST(the_status_line_in_each_case) {
 	CHECK(status_line(c).find("2 need their base game") != std::string::npos);
 }
 
+TEST(the_status_line_counts_stream_installs_too) {
+	const auto stream = [](const char *state) {
+		return dl::install_item(parse(std::string("{\"id\":\"x\",\"kind\":\"rd\",\"name\":\"n\",\"install\":\"") + state + "\"}"));
+	};
+	Counts c;
+	c.ready = 2;
+	c.busy = c.running = 1;
+	const Counts sum = with_streams(c, {stream("installing"), stream("finishing"), stream("starting"), stream("waiting"), stream("needs_answer"), stream("held"),
+	                                    stream("failed"), stream("installed"), stream("unconfirmed"), stream("stopped")});
+	CHECK_EQ(status_line(sum), "2 ready to install  \xC2\xB7  4 installing  \xC2\xB7  1 waiting  \xC2\xB7  1 needs your answer  \xC2\xB7  1 needs its base game  \xC2\xB7  1 failed");
+	CHECK_EQ(sum.installed, 1);
+	// the strip and its Cancel are about the downloaded ones: their number stays apart
+	CHECK_EQ(c.busy, 1);
+	CHECK_EQ(status_line(with_streams(Counts(), {stream("needs_answer"), stream("needs_answer")})), "2 need your answer");
+	CHECK_EQ(status_line(with_streams(Counts(), {stream("installed")})), "Everything is installed");
+	CHECK_EQ(status_line(with_streams(Counts(), {})), "Nothing to install");
+}
+
 TEST(the_status_strip_and_the_sections_header_count_installs_the_same_way) {
 	const Installs in = parse_installs(parse(fixture("installs-progress.json")));
 	const Counts c = counts_of(in.items);
@@ -1342,6 +1360,28 @@ TEST(clear_installed_takes_every_installed_item_off_the_list_and_deletes_nothing
 	CHECK_EQ(one.toasts.items()[0].text, std::string("One installed item left the list. The files are still on the console."));
 }
 
+TEST(clear_installed_takes_the_stream_installs_too) {
+	Rig rig;
+	rig.service->body("stream/clear", "{\"ok\":true}");
+	CHECK(rig.flow->ask_clear_installed({kEmberPkg}, 2));
+	CHECK_EQ(rig.flow->prompt().body, "3 installed items leave this list. Nothing is deleted: the downloaded files stay on the console.");
+	rig.flow->answer(true);
+	rig.settle();
+	CHECK_EQ(rig.count("installs/dismiss"), 1u);
+	CHECK_EQ(rig.count("stream/clear"), 1u);
+	CHECK_EQ(rig.toasts.items().size(), (size_t)1);
+	CHECK_EQ(rig.toasts.items()[0].text, "3 installed items left the list. The files are still on the console.");
+	// they have no files: the words are about the games
+	Rig only;
+	only.service->body("stream/clear", "{\"ok\":true}");
+	CHECK(only.flow->ask_clear_installed({}, 1));
+	CHECK_EQ(only.flow->prompt().body, "One installed item leaves this list. The game stays installed.");
+	only.flow->answer(true);
+	only.settle();
+	CHECK_EQ(only.count("stream/clear"), 1u);
+	CHECK_EQ(only.toasts.items()[0].text, "One installed item left the list. The game is still installed.");
+}
+
 TEST(clear_installed_with_nothing_installed_says_so_and_asks_nothing) {
 	Rig rig;
 	const Installs run = parse_installs(parse(fixture("installs-progress.json")));
@@ -1458,6 +1498,60 @@ TEST(any_other_refusal_is_a_toast_in_the_services_sentence) {
 	rig.flow->add(*find(in, "Nightfall.Loop.pkg"), "");
 	rig.settle();
 	CHECK_EQ(rig.toasts.items().back().text, "This was installed and its files were removed.");
+}
+
+// Stop and the questions of a stream install, asked by the same dialog as everything else on the Install screen
+TEST(stopping_a_stream_install_asks_first) {
+	const dl::Item it = dl::install_item(parse("{\"id\":\"51000000\",\"kind\":\"rd\",\"name\":\"Paper.pkg\",\"install\":\"installing\"}"));
+	const std::vector<dl::Action> actions = dl::actions_for(it, false);
+	Rig rig;
+	CHECK(rig.flow->run_stream(it, actions[0]));
+	const Prompt &p = rig.flow->prompt();
+	CHECK(p.open && p.no_first && p.danger && p.subject == "Paper");
+	CHECK_EQ(p.heading, "Stop this install?");
+	CHECK_EQ(rig.flow->focus(), 1);
+	rig.flow->answer(false);
+	rig.settle();
+	CHECK(rig.source->submitted.empty());
+	CHECK(rig.flow->run_stream(it, actions[0]));
+	rig.flow->answer(true);
+	rig.settle();
+	CHECK_EQ(rig.form_of("stream/remove", 0), "id=51000000&force=1");
+	CHECK(rig.flow->take_accepted());
+}
+
+TEST(both_buttons_answer_a_stream_installs_question_and_circle_leaves_it_open) {
+	const dl::Item it = dl::install_item(parse("{\"id\":\"51000002\",\"kind\":\"rd\",\"name\":\"Paper.pkg\",\"install\":\"needs_answer\",\"questions\":[{\"code\":\"older\",\"text\":\"It is older.\"}]}"));
+	const dl::Action ask = dl::actions_for(it, false)[0];
+	Rig rig;
+	CHECK(rig.flow->run_stream(it, ask));
+	CHECK(rig.flow->prompt().open && !rig.flow->prompt().danger);
+	CHECK_EQ(rig.flow->prompt().body, "It is older.");
+	rig.flow->close();
+	CHECK(!rig.flow->prompt().open);
+	rig.settle();
+	CHECK(rig.source->submitted.empty());
+	CHECK(rig.flow->run_stream(it, ask));
+	rig.flow->answer(true);
+	CHECK(rig.flow->run_stream(it, ask));
+	rig.flow->answer(false);
+	rig.settle();
+	CHECK_EQ(rig.form_of("install/answer", 0), "id=51000002&go=1");
+	CHECK_EQ(rig.form_of("install/answer", 1), "id=51000002&go=0");
+}
+
+TEST(taking_a_stream_install_off_the_list_needs_no_question) {
+	const dl::Item it = dl::install_item(parse("{\"id\":\"51000007\",\"kind\":\"rd\",\"name\":\"Paper.pkg\",\"install\":\"failed\"}"));
+	Rig rig;
+	CHECK(!rig.flow->run_stream(it, dl::actions_for(it, false)[0]));   // no question opened
+	CHECK(!rig.flow->prompt().open);
+	rig.settle();
+	CHECK_EQ(rig.form_of("stream/remove", 0), "id=51000007");
+	// what the service refuses is a toast in its own words
+	rig.service->body("stream/remove", "{\"ok\":false,\"error\":\"it is still running: use Stop\"}", 409);
+	rig.flow->run_stream(it, dl::actions_for(it, false)[0]);
+	rig.settle();
+	CHECK_EQ(rig.toasts.items().back().text, "it is still running: use Stop");
 }
 
 TEST(cancel_and_rescan_requests) {

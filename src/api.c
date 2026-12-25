@@ -573,7 +573,7 @@ static void route_job_action(http_req *r, const char *action) {
     else if (!strcmp(action, "pause")) rc = dl_pause(jid);
     else if (!strcmp(action, "resume")) rc = dl_retry(jid);
     else if (!strcmp(action, "remove")) rc = dl_remove(jid);
-    else if (!strcmp(action, "clear")) dl_clear_finished(), iq_clear_installed();
+    else if (!strcmp(action, "clear")) dl_clear_finished(), iq_clear_installed(1);
     else if (!strcmp(action, "password")) {
         char password[256] = "";
         form_get(r->body, "password", password, sizeof password);
@@ -899,6 +899,7 @@ void api_handle(http_req *r) {
     else if (post && !strcmp(p, "install/answer")) route_install_answer(r);
     else if (post && !strcmp(p, "installer/attach")) inst_attach(r);
     else if (post && !strcmp(p, "stream/remove")) route_stream_remove(r);
+    else if (post && !strcmp(p, "stream/clear")) iq_clear_installed(0), json_ok(r->fd);
     else if (get && !strcmp(p, "streams")) route_streams(r);
     else if (post && !strncmp(p, "jobs/", 5)) route_job_action(r, p + 5);
     else if (get && !strcmp(p, "installs")) {

@@ -36,7 +36,7 @@ and every call it makes is in this table, with the tests, ShadowMountPlus's use 
 | `GET status` | which services are signed in and who the user is, the default folder |
 | `GET list`, `GET rd/*`, `GET pm/*` | the libraries (TorBox, Real-Debrid, Premiumize) |
 | `GET/POST signin`, `POST signin/cancel`, `POST logout` | device-code sign-in |
-| `POST download`, `POST install`, `POST install/check`, `POST install/answer`, `POST stream`, `GET streams`, `POST stream/remove` | downloads and direct installs |
+| `POST download`, `POST install`, `POST install/check`, `POST install/answer`, `POST stream`, `GET streams`, `POST stream/remove`, `POST stream/clear` | downloads and direct installs |
 | `POST installer/attach` | the installer helper only, with its one-time key (see *Direct install*) |
 | `GET jobs`, `POST jobs/<action>` | the queue: pause, resume, cancel, remove, retry, password, move |
 | `GET/POST settings`, `GET space`, `GET dirs`, `POST mkdir` | settings, the room on a drive (see *Disk space*) and the folder picker |
@@ -203,7 +203,8 @@ refused:
 **Routes.** `POST install/check` (what it is, what it would do), `POST install` (kind `rd`, `pm`, `pmfile`, `url`, or a TorBox
 kind with `id=` and `file_id=`; `accept=` lists the codes of the questions that were said yes to; `409` with a `code`
 otherwise), `POST install/answer` (`id=`, `go=1` installs it, `go=0` takes it off the list), `GET streams`, `POST stream/remove`
-(`force=1` stops one that runs), and `POST jobs/clear` also takes what is installed off the list.
+(`force=1` stops one that runs), and `POST stream/clear`, which takes what is installed off the list. A downloaded package
+that is installed without ShadowMountPlus is in `GET streams` too, with `kind` `file`: the app shows it once, from `GET installs`.
 
 ## Disk space
 

@@ -7,6 +7,7 @@
 #pragma once
 
 #include "client.hpp"
+#include "downloads.hpp"
 #include "question.hpp"
 #include "results.hpp"
 #include "shell_model.hpp"
@@ -183,11 +184,15 @@ struct Counts {
 	int running = 0;           // installing or starting
 	int waiting = 0;           // in the install queue
 	int busy = 0;              // running + waiting
+	int answers = 0;           // stream installs that need the player's answer
 	int failed = 0;
 	int installed = 0;
 	int total = 0;
 };
 Counts counts_of(const std::vector<Item> &items);
+// The same with the Stream Installs, for the header's line. `busy` stays what it was: the queue strip and its Cancel are about the
+// downloaded ones.
+Counts with_streams(Counts counts, const std::vector<dl::Item> &streams);
 // "2 ready to install  ·  1 installing", "Nothing to install"
 std::string status_line(const Counts &counts);
 // The same running and waiting numbers for the status strip (shell_model.hpp), so the strip and the header never disagree
@@ -367,6 +372,7 @@ struct Prompt {
 	bool no_first = false;     // the focus starts on `no`: the safe choice
 	bool about_all = false;    // the screen names no item under the heading: the question is about every install, or its body names the item
 	bool danger = false;       // `yes` cannot be undone (it deletes files): the screen draws it as the destructive choice
+	std::string subject;       // what it is about, under the heading, when that is not an item of the list (a Stream Install)
 };
 
 // Sends an install and walks the service's guards: a refusal that wants a confirmation becomes a Prompt (answer(true) sends
@@ -393,13 +399,21 @@ public:
 	bool ask_delete_files(const Item &item);   // false: it could not be asked (the reason is a toast)
 	// The keys (delete_key) of the deletions the service accepted since the last call (the title follows them: InstallsMonitor::expect_delete)
 	std::vector<int64_t> take_deletes();
-	// "Clear installed from list": every installed item leaves the list, nothing is deleted. Asks first; `paths` are the items.
-	bool ask_clear_installed(const std::vector<std::string> &paths);   // false: nothing to clear (a toast says so)
+	// "Clear installed from list": every installed item leaves the list, nothing is deleted. Asks first; `paths` are the items,
+	// `streams` is how many Stream Installs go with them.
+	bool ask_clear_installed(const std::vector<std::string> &paths, int streams = 0);   // false: nothing to clear (a toast says so)
+	// What a Stream Install offers (dl::actions_for): Stop and Answer ask first, Remove from list is sent at once. True when it asked.
+	bool run_stream(const dl::Item &item, const dl::Action &action);
 	void rescan();
 
 	const Prompt &prompt() const { return prompt_; }
 	// The user's answer to the prompt: yes sends the request again with the guard's flag, no drops it
 	void answer(bool yes);
+	// Circle: the question closes without an answer. (For most that is a no, but "Don't install" takes a Stream Install off the list.)
+	void close() {
+		prompt_ = Prompt();
+		pending_ = Ask::None;
+	}
 	// Which button of the open question has the pad (0 yes, 1 no). Whenever a question opens, or another takes its place, it is the safe
 	// one, so a press meant for the question that was there cannot answer the one that came.
 	int focus() const { return focus_.index(); }
@@ -416,6 +430,7 @@ public:
 
 private:
 	void send(const std::string &path, const std::string &destination, bool confirm, bool base_first);
+	void send_stream(const dl::Item &item, dl::ActionKind kind, const std::string &text = std::string());
 	bool may_ask();   // false: the service is still working out what a deletion would take (a toast says so)
 	ResultRouter &router_;
 	ToastQueue &toasts_;
@@ -427,9 +442,12 @@ private:
 	QuestionFocus focus_;
 	std::vector<int64_t> deletes_;
 	bool confirmed_ = false;
-	enum class Ask { None, Confirm, BaseFirst, CancelAll, Dismiss, DeleteFiles, ClearInstalled };
+	enum class Ask { None, Confirm, BaseFirst, CancelAll, Dismiss, DeleteFiles, ClearInstalled, Stream };
 	Ask pending_ = Ask::None;
 	std::vector<std::string> clear_paths_;
+	int clear_streams_ = 0;
+	dl::Item stream_;                          // the Stream Install the open question is about, and what yes does
+	dl::ActionKind stream_action_ = dl::ActionKind::Remove;
 	int asking_ = 0;
 	bool accepted_ = false;
 };

@@ -200,7 +200,7 @@ private:
 
 	hui::ui::SpringRect pill_;
 	FocusDepth rail_depth_{kSectionCount}; // the rail items' focus depth (core/focus_depth.hpp)
-	hui::tween::Spring ring_;      // the Downloads ring's value
+	hui::tween::Spring ring_, install_ring_;   // the value of the ring at Downloads and at Install
 	float ring_phase_ = 0.0f;      // how far the ring's shimmer has travelled, in radians (Task 7)
 	float rail_focus_ = 1.0f;      // 1: the rail has the pad, 0: the content has it
 	FocusLight light_;             // where the amber light is, on the spring of a card's lift (core/light.hpp)

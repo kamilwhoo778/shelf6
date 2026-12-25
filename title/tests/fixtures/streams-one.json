@@ -1,0 +1,32 @@
+{
+ "ok": true,
+ "streams": [
+  {
+   "id": "61000000",
+   "kind": "torrents",
+   "size": 44000000000,
+   "served": 18500000000,
+   "requests": 0,
+   "active": 1,
+   "idle_s": 0,
+   "install": "installing",
+   "ins_done": 18500000000,
+   "ins_total": 44000000000,
+   "ins_age_s": -1,
+   "report_age_s": -1,
+   "ins_time_s": -1,
+   "speed": 114294784,
+   "net_speed": 0,
+   "ahead": 0,
+   "speed_ok": true,
+   "name": "Paper.Comet.PS5.pkg",
+   "status": "",
+   "error": "",
+   "content_id": "",
+   "title": "Paper Comet",
+   "title_id": "",
+   "package_kind": "base",
+   "questions": []
+  }
+ ]
+}

@@ -290,6 +290,8 @@ void Worker::run_actions(int64_t now) {
 	}
 }
 
+bool stream_is_local(const json::Value &stream) { return stream.str("kind") == "file"; }
+
 JobsSummary summarize_jobs(const json::Value &jobs, const json::Value &streams) {
 	JobsSummary s;
 	for (const json::Value &job : jobs["jobs"].items()) {
@@ -302,9 +304,11 @@ JobsSummary summarize_jobs(const json::Value &jobs, const json::Value &streams) 
 		if (state == "downloading")
 			s.speed += static_cast<int64_t>(job.number("speed"));
 	}
-	// debrid-manager: Task 7. A Stream Install that is starting or installing is an active transfer too (the web
-	// page's badge counts it), and its measured speed adds to the total
+	// debrid-manager: Task 7. A Stream Install that is starting or installing is an active transfer too, and
+	// its measured speed adds to the total
 	for (const json::Value &stream : streams["streams"].items()) {
+		if (stream_is_local(stream))
+			continue;
 		if (install_is_active(stream.str("install"))) {
 			s.active++;
 			if (stream.flag("speed_ok"))

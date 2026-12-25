@@ -33,11 +33,13 @@ struct JobsSummary {
 	int64_t speed = 0;    // bytes per second over the downloading jobs (and the Stream Installs that report one)
 };
 
-// debrid-manager: Task 7. The one definition of "active", used by the strip, the rail badge and the Downloads header:
+// debrid-manager: Task 7. The one definition of "active", used by the strip, the rail's badges and the headers:
 // a job that is starting, downloading, unpacking or moving, or a Stream Install that is starting or installing.
 // Queued, paused, failed and done are never active.
 bool job_is_active(const std::string &state);
 bool install_is_active(const std::string &install);
+// A downloaded package that the console installs (no ShadowMountPlus): the service has it in GET streams, but it belongs to GET installs
+bool stream_is_local(const json::Value &stream);
 
 // What the lists add up to (the Worker keeps it in the Snapshot; the preview's scenes build theirs with it)
 JobsSummary summarize_jobs(const json::Value &jobs, const json::Value &streams);
@@ -74,7 +76,7 @@ struct ActionResult {
 struct WorkerIntervals {
 	int probe_idle_ms = 250;      // supervisor ticks while the service is not connected
 	int health_ms = 2000;         // health while connected
-	int jobs_active_ms = 1000;    // jobs while some are active or the Downloads screen is open
+	int jobs_active_ms = 1000;    // jobs while some are active or the Downloads or Install screen is open
 	int jobs_idle_ms = 5000;
 	int status_ms = 10000;
 	int space_ms = 15000;
@@ -102,7 +104,7 @@ public:
 	std::shared_ptr<const Snapshot> snapshot() const;
 	uint64_t submit(Request request);        // queued; the result arrives through take_results()
 	std::vector<ActionResult> take_results();
-	void set_downloads_open(bool open);      // polls jobs every second while the Downloads screen is open
+	void set_downloads_open(bool open);      // polls jobs and Stream Installs every second while the Downloads or Install screen is open
 	void set_space_folder(const std::string &folder); // the folder whose free space is shown (default: the service's)
 	// debrid-manager: Task 10b. Polls GET installs while true (every 3 s, every second while an install runs), and asks the service
 	// to list the downloads again (POST installs/rescan) when it turns true. Off: no install requests at all.

@@ -141,11 +141,14 @@ private:
 // ---------- downloads ----------
 
 struct Progress {
-	int active = 0;          // jobs that are queued, starting, downloading, unpacking or moving
-	double fraction = 0.0;   // done / total over the active jobs with a known size, 0..1
-	bool known = false;      // some active job has a size
+	int active = 0;          // what is going on now: queued and waiting ones are not
+	double fraction = 0.0;   // done / total over the active ones with a known size, 0..1
+	bool known = false;      // some active one has a size
 };
-Progress aggregate_progress(const Snapshot &snapshot);
+// The ring and the number at Downloads: the jobs
+Progress downloads_progress(const Snapshot &snapshot);
+// ... and at Install: the Stream Installs, and the downloaded packages the console is installing (`installs`; how far those are is not in it)
+Progress installs_progress(const Snapshot &snapshot, const InstallActivity &installs);
 
 // ---------- providers ----------
 
