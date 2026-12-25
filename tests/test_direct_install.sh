@@ -548,7 +548,8 @@ check "servers: ... no other server is asked for it" saw_is sy-any.pkg 'sorted({
 fi
 
 if [[ $DM_PART == tune ]]; then
-# The connections that are fastest here: more of them as long as that is faster, fewer when the server does not take them.
+# Never more connections than were measured without a refusal; fewer when the server does not take them, and then more again
+# as long as that is faster.
 tu() { size=$(($3 * M)); mkpkg tu-$1.pkg PPSA$2 base 01.000 $size; } # NAME TITLE MiB: well over the 1 GiB that is read ahead, to have time to tell
 tu far 71120 1600
 said() { grep -cE "$1" "$work/app.log" || true; } # how often the log says so
@@ -560,23 +561,21 @@ print(max(sum(1 for x in rows if x[5] <= r[5] < (x[6] or 9e99)) for r in rows[-4
 }
 ctl tb_file=tu-far.pkg; ctl local_rate=5000000
 check "tune: a package installs over slow connections, every byte right" one_of tu-far.pkg -d kind=torrents -d id=101 -d file_id=0
-check "tune: ... with more of them, because that is faster" saw_is tu-far.pkg "most > 16" True
-check "tune: ... and the log says what it brought" test "$(said 'connections 16 -> 24: .* MB/s, faster')" = 1
-tu cap 71121 200; ctl tb_file=tu-cap.pkg; ctl local_rate=0; ctl local_total=90000000
-check "tune: the next package starts with what was best" one_of tu-cap.pkg -d kind=torrents -d id=101 -d file_id=0
-check "tune: ... (24 connections)" test "$(said 'read-ahead started, 24 connections to TorBox')" = 1
-tu one 71123 1600; ctl pm_file=tu-one.pkg
-check "tune: a package installs from a service that gives no more than so much" one_of tu-one.pkg -d kind=pmfile -d url=f2
-check "tune: ... it is asked with more connections once, not again and again" test "$(said 'connections 8 -> 12: .* MB/s, no faster')" = 1
-check "tune: ... and with as many as before after that" test "$(last tu-one.pkg)" -le 8
-tu few 71122 900; ctl local_total=0; ctl local_rate=20000000; ctl local_most=5; ctl pm_file=tu-few.pkg
+check "tune: ... never with more of them than were measured to be safe, also where more would be faster" saw_is tu-far.pkg most 16
+tu few 71122 900; ctl local_rate=20000000; ctl local_most=5; ctl pm_file=tu-few.pkg
 check "tune: a server that takes 5 connections still gets the package across" one_of tu-few.pkg -d kind=pmfile -d url=f2
 check "tune: ... with fewer than it starts with" test "$(last tu-few.pkg)" -le 5
 refused=$(curl -s "http://127.0.0.1:$mport/control/refused")
 check "tune: ... and it is not asked for more over and over (refused: $refused)" test "$refused" -le 12
-tu less 71124 200; ctl pm_file=tu-less.pkg
-check "tune: the next package from there is asked with that few at once" one_of tu-less.pkg -d kind=pmfile -d url=f2
-check "tune: ... (4 connections)" test "$(said 'read-ahead started, 4 connections to Premiumize')" = 1
+tu one 71123 1600; ctl local_most=0; ctl local_rate=0; ctl local_total=90000000; ctl pm_file=tu-one.pkg
+check "tune: the next package from there installs too" one_of tu-one.pkg -d kind=pmfile -d url=f2
+check "tune: ... asked with that few at once (4 connections)" test "$(said 'read-ahead started, 4 connections to Premiumize')" = 1
+check "tune: ... with more once, not again and again when that is no faster" test "$(said 'connections 4 -> 6: .* MB/s, no faster')" = 1
+check "tune: ... and with as many as before after that" test "$(last tu-one.pkg)" -le 4
+tu back 71124 1800; ctl local_total=0; ctl local_rate=15000000; ctl pm_file=tu-back.pkg
+check "tune: a package installs from there when more is faster again" one_of tu-back.pkg -d kind=pmfile -d url=f2
+check "tune: ... with more of them, step by step" test "$(said 'connections (4 -> 6|6 -> 8): .* MB/s, faster')" = 2
+check "tune: ... and never more than were measured to be safe" saw_is tu-back.pkg most 8
 fi
 
 if [[ $DM_PART == speed ]]; then

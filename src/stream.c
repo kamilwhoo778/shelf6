@@ -187,19 +187,19 @@ static int resolve(const char *kind, const char *link, char *direct, size_t dlen
 // How each service's servers are asked. Measured on a PS5 with the engine below (2026-12-26, wired, 1 Gbit/s, from the
 // Netherlands): TorBox 16 connections, about 110 MB/s (3: 50); Real-Debrid 8, 110 (4: 104), and it closes the connection after
 // each request; Premiumize 8 with requests as long as possible, 65 (6 with 32 MiB: 33), because it starts one request after
-// another, and with 12 it leaves some without an answer. Elsewhere another number is the best one, so these are only what it
-// starts with: see tuner.
+// another, and with 12 it leaves some without an answer. None of these refused a single request, and more were never faster
+// (TorBox 24: 116 and 116), so there are never more than these. With fewer when a server does not take them: see tuner.
 #define RA_CHUNK (4ll * 1024 * 1024)
-#define MAX_CONNS 24
+#define MAX_CONNS 16
 #define NO_ANSWER_S 8L // a server that says nothing for this long does not answer
 
 typedef struct {
     const char *name; // "" = any other server
-    int conns, most;  // connections: to start with (what the last install found best), and never more than
+    int most, conns;  // connections: never more than were measured without a refusal; to start with (what the last install found best)
     int run_min, run; // chunks a request asks for, at least and at most
 } service;
-static service k_torbox = {"TorBox", 16, 24, 8, 16}, k_premiumize = {"Premiumize", 8, 16, 32, 32}, k_rd = {"Real-Debrid", 8, 16, 8, 16},
-               k_any = {"", 6, 16, 1, 8};
+static service k_torbox = {"TorBox", 16, 16, 8, 16}, k_premiumize = {"Premiumize", 8, 8, 32, 32}, k_rd = {"Real-Debrid", 8, 8, 8, 16},
+               k_any = {"", 6, 6, 1, 8};
 
 static service *service_of(const char *kind, const char *direct) {
     if (is_tb_kind(kind)) return &k_torbox;
@@ -895,9 +895,9 @@ static void ra_cost(const ra_tally *from, const ra_tally *to, const raconn *conn
              title_running() ? "open" : "closed");
 }
 
-// Finds the number of connections that is fastest here. How much one connection gives depends on the way to the server, and
-// how many a server likes on the service, so nobody can know it beforehand: ask with more, and keep them only if that is
-// clearly faster. A server that leaves some of them without an answer gets fewer.
+// Finds the number of connections that is fastest here, up to the most that service was measured to take. A server that leaves
+// some of them without an answer gets fewer. After that it is asked with more now and then, which stay only if that is clearly
+// faster.
 #define TUNE_MS 10000 // a round: this long to measure, half of it before that for the new connections to get going
 #define TUNE_BEHIND 64 // chunks ready in a row: so far ahead, the installer is what everything waits for
 typedef struct {

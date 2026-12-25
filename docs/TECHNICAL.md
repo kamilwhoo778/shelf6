@@ -165,29 +165,31 @@ is gone, a new one follows the same install by its content id.
 `needs_answer` (with `questions`), `unconfirmed`, and `held` (an update or DLC whose game did not install; it goes on when that
 game is added again, goes on after all, or is installed some other way, which is looked at every 30 seconds).
 
-**Reading from the service you pay for.** How many connections are fastest depends on the way to the server and on what
-the service takes, so the service finds that out itself during each install (`tuner` in `src/stream.c`). It starts with
-these:
+**Reading from the service you pay for.** Every install starts with the number of connections that was fastest for that service in
+the measurements below without one refused request. It never uses more than that, however slow the way to the server is: a
+service that is asked too much stops answering, or limits the account.
 
-| Service | Connections at first | At most | One request asks for |
-|---|---|---|---|
-| TorBox | 16 | 24 | 32 to 64 MiB |
-| Premiumize | 8 | 16 | 128 MiB |
-| Real-Debrid | 8 | 16 | 32 to 64 MiB |
-| any other server | 6 | 16 | 4 to 32 MiB |
+| Service | Connections at most | One request asks for |
+|---|---|---|
+| TorBox | 16 | 32 to 64 MiB |
+| Premiumize | 8 | 128 MiB |
+| Real-Debrid | 8 | 32 to 64 MiB |
+| any other server | 6 | 4 to 32 MiB |
 
-- **More:** after 10 seconds of measuring it asks with half as many again, and keeps them only when that is at least 15%
-  faster. If not, it goes back and tries again after 2 minutes, then 4, 8, up to 32.
+With fewer it finds out by itself what is best (`tuner` in `src/stream.c`):
+
 - **Fewer:** when the server answers HTTP 429 or 503, or leaves some connections without an answer while the others get
-  theirs, it goes back at once, and asks for no more for at least 8 minutes.
+  theirs, it goes down at once, and asks for no more for at least 8 minutes.
+- **More again, up to that number:** after 10 seconds of measuring it asks with half as many again, and keeps them only when
+  that is at least 15% faster. If not, it goes back and tries again after 2 minutes, then 4, 8, up to 32.
 - It does not measure while the installer is what everything waits for, or while nothing comes in at all.
 - The next install from that service starts with the number that was best, until the service restarts.
 
 The service reads up to 1 GiB ahead, in pieces of 4 MiB, and all requests together ask for no more than that: with more
 connections each one asks for less. The three services stop answering after too many requests, so at most 32 go at once and
 then one every half second; four of those are kept for what the installer waits for. When a TorBox server does not answer,
-another one is tried (`src/tbservers.c`). The log says how it goes: `fetching N MB/s`, `connections 8 -> 12: 75.8 -> 68.3
-MB/s, no faster`.
+another one is tried (`src/tbservers.c`). The log says how it goes: `fetching N MB/s`, `connections 4 -> 6: 60.1 -> 88.7
+MB/s, faster`.
 
 Measured on the console (firmware 13.60, wired, 1 Gbit/s, the Netherlands, 2026-12-26), 2 GB each time, without one request
 refused:
