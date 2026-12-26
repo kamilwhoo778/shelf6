@@ -234,7 +234,11 @@ With fewer it finds out by itself what is best (`tuner` in `src/stream.c`):
 The service reads up to 1 GiB ahead, in pieces of 4 MiB, and all requests together ask for no more than that: with more
 connections each one asks for less. The three services stop answering after too many requests, so at most 32 go at once and
 then one every half second; four of those are kept for what the installer waits for. When a TorBox server does not answer,
-another one is tried (`src/tbservers.c`). The log says how it goes: `fetching N MB/s`, `connections 4 -> 6: 60.1 -> 88.7
+another one is tried (`src/tbservers.c`). A server that
+answers 404 to a link less than a minute old does not have the file, and is left as well; a stream asks for a new link every 5
+seconds at most. A connection that holds what the installer needs next, and over 3 seconds brings less than a quarter of what
+connections usually bring, is closed and its part asked for again, once 128 MiB are ready behind it or nothing is left to ask
+for. The log says how it goes: `fetching N MB/s`, `connections 4 -> 6: 60.1 -> 88.7
 MB/s, faster`.
 
 Measured on the console (firmware 13.60, wired, 1 Gbit/s, the Netherlands, 2026-12-26), 2 GB each time, without one request

@@ -3,7 +3,7 @@
 # and the result. tests/fake_loader.py plays the loader and the console, tests/mock_torbox.py serves the packages. It uses
 # its own ports and folders, so it can run beside tests/test_host.sh.
 #
-#   tests/test_direct_install.sh [PART...]    PART: start, queue, result, reads, away, speed, servers, tune, outage, held (all of them without one)
+#   tests/test_direct_install.sh [PART...]    PART: start, queue, result, reads, away, speed, servers, stall, tune, outage, held (all of them without one)
 #
 # The parts do not depend on each other: they run at the same time, each with its own service, console and ports.
 set -euo pipefail
@@ -11,7 +11,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 bin=$here/build/host/debrid-manager
 [[ -x $bin && -x $here/build/host/pkg-installer ]] || "$here/build.sh" host
 if [[ ${DM_PART:-} == '' ]]; then
-    (($#)) || set -- start queue result reads away speed servers tune outage held
+    (($#)) || set -- start queue result reads away speed servers stall tune outage held
     out=$(mktemp -d "${TMPDIR:-/tmp}/direct-install.XXXXXX")
     jobs=() failed=0
     for p; do DM_PART=$p bash "${BASH_SOURCE[0]}" > "$out/$p.log" 2>&1 & jobs+=($!); done
@@ -23,7 +23,7 @@ if [[ ${DM_PART:-} == '' ]]; then
     echo "all direct-install checks passed"
     exit 0
 fi
-case $DM_PART in start) n=0;; queue) n=1;; result) n=2;; reads) n=3;; away) n=4;; speed) n=5;; servers) n=6;; outage) n=7;; held) n=8;; tune) n=9;; *) echo "no part $DM_PART" >&2; exit 1;; esac
+case $DM_PART in start) n=0;; queue) n=1;; result) n=2;; reads) n=3;; away) n=4;; speed) n=5;; servers) n=6;; outage) n=7;; held) n=8;; tune) n=9;; stall) n=10;; *) echo "no part $DM_PART" >&2; exit 1;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/direct-install.XXXXXX")
 [[ $DM_PART != tune ]] || tune_ms=1000
 n=$((n + ${DM_PORT_SHIFT:-0})) # a second checkout that runs its tests at the same time takes other ports
@@ -449,7 +449,7 @@ check "queue: its file has no leftover temporary one" test ! -e "$app/install-qu
 
 fi
 
-if [[ $DM_PART == reads || $DM_PART == away || $DM_PART == speed || $DM_PART == servers || $DM_PART == tune ]]; then
+if [[ $DM_PART == reads || $DM_PART == away || $DM_PART == speed || $DM_PART == servers || $DM_PART == stall || $DM_PART == tune ]]; then
 # ---------- one install after another through every provider ----------
 ins_state() { get streams | jq_ "[x['install']+' '+x['status']+' '+x['content_id']+' '+x['error'] for x in d['streams'] if x['id']=='${1:0:8}'][0]"; }
 wait_install() { # token, wanted state prefix, seconds
@@ -460,7 +460,7 @@ token() { jq_ 'd.get("token", "")' <<<"$1"; }
 M=1048576
 local_url() { echo "http://127.0.0.1:$mport/local/$1"; }
 fi
-if [[ $DM_PART == reads || $DM_PART == servers || $DM_PART == tune ]]; then
+if [[ $DM_PART == reads || $DM_PART == servers || $DM_PART == stall || $DM_PART == tune ]]; then
 sign_in() { # PROVIDER, ITS NAME IN /control, THE FILE WITH ITS KEY: approved on the site at once
     post signin -d provider=$1 > /dev/null; sleep 0.5; ctl "$2_signin=approved"
     for _ in $(seq 50); do [[ -e $app/$3 ]] && return; sleep 0.1; done
@@ -509,7 +509,7 @@ kill ${films[@]} 2>/dev/null || true
 check "install: ... and goes when there is one" wait_q late.pkg installed 25
 fi
 
-if [[ $DM_PART == servers || $DM_PART == tune ]]; then
+if [[ $DM_PART == servers || $DM_PART == stall || $DM_PART == tune ]]; then
 saw() { # NAME WHAT: what the servers saw of the big requests for that file
     curl -s "http://127.0.0.1:$mport/control/ranges?name=$1" | python3 -I -c "
 import json, sys
@@ -593,6 +593,33 @@ wait_install "$ytok" installing 10 || true
 sleep 0.5; ctl local_dead=127.0.0.1; sleep 2; ctl local_dead=none
 check "servers: a link that is not TorBox's waits for its own server and finishes" wait_install "$ytok" installed 30
 check "servers: ... no other server is asked for it" saw_is sy-any.pkg 'sorted({r[1] for r in rows})' "['127.0.0.1']"
+fi
+
+if [[ $DM_PART == stall ]]; then
+# What went wrong on a console on 2026-12-26 in the middle of an install from TorBox.
+size=$((800 * M)); ctl local_rate=8000000; ctl local_host=127.0.0.1:$mport
+ctl "tb_servers=127.0.0.1:$mport@52.37,4.9+localhost:$mport@52.4,4.9+0.0.0.0:$mport@0,0"
+# The server fails and the nearest other one does not have the file: on to the next, which has no place of its own (0,0).
+mkpkg sm-tb.pkg PPSA71118 base 01.000 $size; ctl tb_file=sm-tb.pkg; ctl local_missing=localhost
+mtok=$(token "$(post install -d kind=torrents -d id=101 -d file_id=0 -d name=sm-tb.pkg)")
+wait_install "$mtok" installing 10 || true
+sleep 1; ctl local_dead=127.0.0.1
+check "stall: a TorBox server without the file is left for one that has it" wait_install "$mtok" installed 30
+check "stall: ... every byte right" grep -q "^sm-tb.pkg ok $size$" "$con/installs.txt"
+links=$(grep -c ': new direct link' "$work/app.log" || true)
+check "stall: ... and TorBox is not asked for link after link ($links)" test "$links" -le 4
+ctl local_dead=none; ctl local_missing=none
+# One connection that crawls, among others that are fast: what it holds is asked for again, the rest does not wait for it.
+mkpkg sb-tb.pkg PPSA71120 base 01.000 $size; ctl tb_file=sb-tb.pkg; ctl local_crawl=100000
+check "stall: a connection that crawls at the start does not hold up the install" one_of sb-tb.pkg -d kind=torrents -d id=101 -d file_id=0
+mkpkg sc-tb.pkg PPSA71119 base 01.000 $size; ctl tb_file=sc-tb.pkg
+ctok=$(token "$(post install -d kind=torrents -d id=101 -d file_id=0 -d name=sc-tb.pkg)")
+wait_install "$ctok" installing 10 || true
+sleep 1; ctl local_crawl=100000
+check "stall: ... nor one that crawls with the end of the file" wait_install "$ctok" installed 30
+check "stall: ... every byte right" grep -q "^sc-tb.pkg ok $size$" "$con/installs.txt"
+crawls=$(grep -c 'came to a crawl' "$work/app.log" || true)
+check "stall: ... and only what those two held is asked for again ($crawls)" test $((crawls >= 2 && crawls <= 4)) = 1
 fi
 
 if [[ $DM_PART == tune ]]; then

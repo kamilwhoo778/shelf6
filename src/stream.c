@@ -46,6 +46,7 @@ typedef struct {
     // so shorter windows swing between ~15 and ~190 MB/s. What it pulled, and what the read-ahead fetched.
 #define SP_RING 21
     double speed, net_speed;
+    int64_t linked_ms; // when a new link was last asked for
     int64_t ra_fetched, ahead; // bytes fetched by the read-ahead so far / ready ahead of the installer
     int64_t sp_ms[SP_RING], sp_served[SP_RING], sp_fetched[SP_RING]; // 1 s samples (ring), sp_n of them
     int sp_n;
@@ -196,6 +197,10 @@ static int resolve(const inst_source *src, char *direct, size_t dlen, char *name
 #define RA_CHUNK (4ll * 1024 * 1024)
 #define MAX_CONNS 16
 #define NO_ANSWER_S 8L // a server that says nothing for this long does not answer
+#define NEW_LINK_MS 5000 // from one new link of a stream to the next, at least
+#define JUST_LINKED_MS 60000
+#define CRAWL_MS 3000 // a connection is judged over this long
+#define CRAWL_BEHIND (128ll * 1024 * 1024) // so much ready behind what it holds: the others do get their bytes
 
 typedef struct {
     const char *name; // "" = any other server
@@ -638,9 +643,26 @@ static int link_wanted(void *ud) {
     return on && !httpd_stopped();
 }
 
-// A fresh direct link for the stream (after a refusal): updates the stream and the caller's copy.
+// The link is new, so a server that does not know the file does not have it: another link would not help.
+static int just_linked(const char *tok) {
+    pthread_mutex_lock(&g_lock);
+    const stream_t *s = find_locked(tok);
+    const int yes = s && s->linked_ms && plat_now_ms() - s->linked_ms < JUST_LINKED_MS;
+    pthread_mutex_unlock(&g_lock);
+    return yes;
+}
+
+// A fresh direct link for the stream (after a refusal): updates the stream and the caller's copy. Not again right after the last
+// one: when that did not help, the next would not either, and the service counts how often it is asked.
 static void refresh_link(const char *tok, int reqno, const char *kind, const char *link, char **direct) {
     if (!strcmp(kind, "url")) return;
+    pthread_mutex_lock(&g_lock);
+    stream_t *s = find_locked(tok);
+    const int64_t now = plat_now_ms();
+    const int due = s && (!s->linked_ms || now - s->linked_ms >= NEW_LINK_MS);
+    if (due) s->linked_ms = now;
+    pthread_mutex_unlock(&g_lock);
+    if (!due) return;
     char *fresh = malloc(4096), err[300] = "", name[256];
     if (!fresh) return;
     link_wait wait = {tok, reqno};
@@ -732,7 +754,7 @@ static int64_t serve_range(int fd, stream_t *s, const char *tok, int reqno, cons
             int another_file = pt->code == 206 && pt->bad;
             int refusal = (pt->bad && !another_file) || pt->code == 401 || pt->code == 403 || pt->code == 404 || pt->code == 410;
             refused |= refusal;
-            elsewhere |= sv == &k_torbox && (another_file || server_silent(rc, (int64_t)pt->got));
+            elsewhere |= sv == &k_torbox && (another_file || server_silent(rc, (int64_t)pt->got) || (pt->code == 404 && just_linked(tok)));
             if (++pt->tries > PART_TRIES) {
                 failed = 1;
                 *why = "the file server kept failing";
@@ -745,7 +767,7 @@ static int64_t serve_range(int fd, stream_t *s, const char *tok, int reqno, cons
             pt->state = 0;
             pt->retry_at_ms = plat_now_ms() + (pt->tries > 1 ? 1000 : 100);
         }
-        if (elsewhere && next_server(tok, direct)) refused = 0;
+        if (elsewhere) refused = !next_server(tok, direct);
         if (refused && !newer_direct(tok, direct)) refresh_link(tok, reqno, kind, link, direct);
         // Send finished parts to the installer, in order.
         while (next_send < next_issue && ring[next_send % PARTS_IN_FLIGHT].state == 2) {
@@ -807,6 +829,7 @@ typedef struct {
     int quick, streak; // failures in a row: quick tries first, then a growing wait
     net_sock_info si;  // its receive buffer
     int64_t retry_at_ms;
+    int64_t began_ms, seen_ms, seen; // when it began; since when it is judged, and what had come by then
 } raconn;
 
 static size_t ra_hdr(char *p, size_t sz, size_t n, void *ud) {
@@ -866,6 +889,14 @@ static int ra_claim(const struct rablock *win, const service *sv, int conns, int
     return 0;
 }
 
+// Is this connection far slower than they usually are here? Judged over CRAWL_MS each time.
+static int ra_crawls(raconn *c, double usual, int64_t now) {
+    if (now - c->seen_ms < CRAWL_MS) return 0;
+    const double rate = (double)(c->came - c->seen) / (double)(now - c->seen_ms);
+    c->seen_ms = now, c->seen = c->came;
+    return rate * 4 < usual;
+}
+
 static int64_t lowest_pos(const stream_t *s) { // of the installer's open requests, -1 = none (g_lock held)
     int64_t lo = -1;
     for (int i = 0; i < 4; i++)
@@ -882,6 +913,7 @@ static int ra_begin(CURLM *m, raconn *c, const char *direct) {
     free(c->url);
     c->url = strdup(direct);
     c->code = 0, c->bad = 0, c->came = 0, c->total = -1;
+    c->began_ms = c->seen_ms = plat_now_ms(), c->seen = 0;
     net_apply_dl(c->h, &c->si);
     curl_easy_setopt(c->h, CURLOPT_URL, direct);
     net_doh_setup(c->h, direct);
@@ -1005,6 +1037,7 @@ static void *ra_thread(void *arg) {
 #endif
     for (int i = 0; i < MAX_CONNS; i++) conn[i].win = win, conn[i].size = size;
     CURLM *m = curl_multi_init();
+    double usual = 0; // what one connection brings, KB/s
     int64_t idle_since = plat_now_ms(), report_ms = idle_since, fetched = 0, fetched_at_report = 0, waited_us = 0, moved_ms = 0;
     tune_again(&t, idle_since);
     const ra_tally began = ra_tally_now(0);
@@ -1054,6 +1087,16 @@ static void *ra_thread(void *arg) {
         int64_t in_a_row = 0, left_to_ask = 0;
         while (base + in_a_row < end && win[(base + in_a_row) % RA_WIN].state == 2) in_a_row++;
         for (int64_t k = base; k < end; k++) left_to_ask += !win[k % RA_WIN].state;
+        // The installer reads in order: a connection that crawls with what it needs next holds up all that is ready behind it.
+        const int others_wait = s->ahead >= CRAWL_BEHIND || (end == nchunks && !left_to_ask); // (at the file's end there is little behind it)
+        for (int i = 0; i < MAX_CONNS; i++) {
+            raconn *c = &conn[i];
+            if (!c->on || !ra_crawls(c, usual, now) || c->k != base + in_a_row || !others_wait) continue;
+            plat_log("stream %.8s: read-ahead at %lld: the connection came to a crawl, asking again for what it held", tok, (long long)(c->k * RA_CHUNK));
+            curl_multi_remove_handle(m, c->h); // closes it
+            ra_release(c);
+            in_flight--;
+        }
         tune(&t, tok, now, fetched, now - moved_ms < t.round_ms / 4 && in_a_row < TUNE_BEHIND && (end < nchunks || left_to_ask));
         if (!t.before) sv->conns = t.conns; // the next install starts with it
         if (now - report_ms >= 10000) { // what limits the speed: few MB ahead = the network, many = the installer
@@ -1091,6 +1134,9 @@ static void *ra_thread(void *arg) {
             curl_multi_remove_handle(m, msg->easy_handle); // the connection stays with m, for the next request
             if (!c) continue;
             if (c->k > c->end) { // all of it came
+                const int64_t took = plat_now_ms() - c->began_ms;
+                const double rate = (double)c->came / (double)(took > 0 ? took : 1);
+                usual = usual > 0 ? usual * .9 + rate * .1 : rate;
                 c->on = 0, c->quick = c->streak = 0, c->retry_at_ms = 0;
                 continue;
             }
@@ -1105,8 +1151,8 @@ static void *ra_thread(void *arg) {
             int trying = t.before || at - t.shrunk_ms < NO_ANSWER_S * 1000, unanswered = server_silent(rc, c->came) && at - moved_ms < 1000;
             if (busy || (unanswered && (trying || sv != &k_torbox))) tune_fewer(&t, tok, at);
             else trying = 0;
-            if (sv == &k_torbox && !trying && (server_silent(rc, c->came) || another_file)) elsewhere = 1;
-            if (refusal || (elsewhere && c->streak)) refused = 1; // (no other server left: what TorBox says now)
+            if (sv == &k_torbox && ((!trying && (server_silent(rc, c->came) || another_file)) || (c->code == 404 && just_linked(tok)))) elsewhere = 1;
+            if (refusal) refused = 1;
             if ((elsewhere || refused) && !failed_url && c->url) failed_url = strdup(c->url);
             pthread_mutex_lock(&g_lock);
             struct rablock *bl = &win[c->k % RA_WIN];
@@ -1121,7 +1167,7 @@ static void *ra_thread(void *arg) {
             pthread_cond_broadcast(&s->cv);
             pthread_mutex_unlock(&g_lock);
         }
-        if (failed_url && elsewhere && next_server(tok, &failed_url)) refused = 0;
+        if (failed_url && elsewhere) refused = !next_server(tok, &failed_url); // (no other server left: what TorBox says now)
         if (failed_url && refused && !newer_direct(tok, &failed_url)) refresh_link(tok, 0, kind, link, &failed_url);
         if (failed_url) memset(failed_url, 0, strlen(failed_url)), free(failed_url);
         const int64_t waits_from = plat_now_us();

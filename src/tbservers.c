@@ -104,7 +104,8 @@ static int parse(const char *body, server *out) {
         n++;
     }
     for (int i = 0; i < n && nearest >= 0; i++) { // without the closest there is no telling which are far
-        rows[i].s.km2 = km2(rows[i].lat, rows[i].lng, rows[nearest].lat, rows[nearest].lng);
+        // 0,0: a name that stands for many places, and leads to one nearby
+        rows[i].s.km2 = !rows[i].lat && !rows[i].lng ? 1 : km2(rows[i].lat, rows[i].lng, rows[nearest].lat, rows[nearest].lng);
         if (rows[i].s.km2 <= FARTHEST_KM * FARTHEST_KM) out[kept++] = rows[i].s;
     }
     free(rows);

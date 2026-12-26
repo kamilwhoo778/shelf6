@@ -226,7 +226,7 @@ PM_CLIENT = "pm-client-1"
 PM_DEVICE = "pm-device-secret-1"
 
 PM_TOKENS = {"pm-test-token"}
-LOCAL = {"rate": 0, "host": "", "dead": "", "short": "", "servers": [], "total": 0, "most": 0, "open": 0, "refused": 0, "next": 0.0}
+LOCAL = {"rate": 0, "host": "", "dead": "", "short": "", "missing": "", "crawl": 0, "servers": [], "total": 0, "most": 0, "open": 0, "refused": 0, "next": 0.0}
 LOCAL_LOCK = threading.Lock()
 LOCAL_LOG = []  # one [name, server asked, connection, first byte, last byte, begin, end] for each request of a file of $MOCK_DIR
 LOCAL.update({"tb": "", "pm": ""})  # /control?tb_file=NAME, pm_file=NAME: every TorBox / Premiumize file is this one of $MOCK_DIR
@@ -890,12 +890,13 @@ class Handler(BaseHTTPRequestHandler):
             if "pm_file" in q:
                 LOCAL["pm"] = q["pm_file"]
             # Files of $MOCK_DIR: bytes a second for each connection; the server TorBox links name; the server that takes no
-            # request any more; the one whose files are a byte short; what TorBox's server list says (HOST@LAT,LNG ..., nearest first)
-            for key in ("host", "dead", "short"):
+            # request any more; the one whose files are a byte short; the one that has none of them (404); what TorBox's server list says (HOST@LAT,LNG ..., nearest first)
+            for key in ("host", "dead", "short", "missing"):
                 if "local_" + key in q:
                     LOCAL[key] = q["local_" + key].replace("none", "")
-            # ... bytes a second for all connections together; how many it answers at once (any more get HTTP 429); 0 = no limit
-            for key in ("rate", "total", "most"):
+            # ... bytes a second for all connections together; how many it answers at once (any more get HTTP 429); 0 = no limit.
+            # crawl: the next big request gets this many bytes a second, and only that one
+            for key in ("rate", "total", "most", "crawl"):
                 if "local_" + key in q:
                     LOCAL[key] = int(q["local_" + key])
             if "local_most" in q:
@@ -1202,6 +1203,8 @@ class Handler(BaseHTTPRequestHandler):
         if server and server == LOCAL["dead"]:  # hangs up without a word
             self.close_connection = True
             return
+        if server and server == LOCAL["missing"]:
+            return self.send_json(404, {"message": "404 Not found"})
         with LOCAL_LOCK:
             LOCAL["open"] += 1
             busy = LOCAL["most"] and LOCAL["open"] > LOCAL["most"]
@@ -1235,6 +1238,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command == "HEAD":
             return
+        with LOCAL_LOCK:
+            if LOCAL["crawl"] and end - start >= 8 << 20:
+                rate, LOCAL["crawl"] = LOCAL["crawl"], 0
         row = [name, server, self.client_address[1], start, end, time.time(), 0]
         LOCAL_LOG.append(row)
         try:
