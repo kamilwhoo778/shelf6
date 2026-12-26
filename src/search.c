@@ -1504,6 +1504,13 @@ int search_add(const char *provider, const char *hash, const char *magnet, const
         sb_puts(out, "}");
         memset(key, 0, sizeof key);
         return 200;
+    } else if (p == PROV_AD) {
+        int status = ad_search_add(mag, id, sizeof id, err, sizeof err);
+        if (status) {
+            memset(key, 0, sizeof key);
+            err_json(out, status, err);
+            return status;
+        }
     }
     memset(key, 0, sizeof key);
     if (!strcmp(action, "add")) {
@@ -1515,8 +1522,10 @@ int search_add(const char *provider, const char *hash, const char *magnet, const
         return 200;
     }
     int install = !strcmp(action, "install");
-    if (p == PROV_RD) {
-        sb_printf(out, "{\"ok\":true,\"provider\":\"realdebrid\",\"id\":");
+    if (p == PROV_RD || p == PROV_AD) { // it may still have to download there: it is queued from the library
+        sb_printf(out, "{\"ok\":true,\"provider\":");
+        sb_json_str(out, provider);
+        sb_puts(out, ",\"id\":");
         sb_json_str(out, id);
         sb_puts(out, ",\"added\":true,\"next\":\"library\"}");
         return 200;

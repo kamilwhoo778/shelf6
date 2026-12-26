@@ -3927,6 +3927,31 @@ r=$(get rd/torrents)
 check "search/add: Real-Debrid item appears in RD library listing" bash -c "python3 -I -c 'import json,sys
 r=json.loads(sys.argv[1]); assert any(x.get(\"id\",\"\").startswith(\"rd\") for x in r[\"data\"])' '$r'"
 
+# --- AllDebrid: no cache checks, and an added torrent downloads in the account
+(umask 077; printf 'ad-test-key' > "$work/app/alldebrid-key.txt")
+adsearch() { post search/add --data-urlencode provider=alldebrid --data-urlencode "name=AD Game" --data-urlencode "$1" --data-urlencode "action=$2" -o "$work/sadd.json" -w '%{http_code}'; }
+adsaid() { jq_ "$1" < "$work/sadd.json"; }
+sreset
+r=$(get "search?q=&platform=&provider=alldebrid&fresh=1")
+check "search: AllDebrid gets the results without a cache verdict" is "$(jq_ "d['ok'], len(d['hits']) > 0, any(h['checked'] or h['cached'] for h in d['hits'])" <<< "$r")" "True True False"
+admag="magnet:?xt=urn:btih:$(printf 'd%.0s' {1..40})&dn=AD+Game"
+c=$(adsearch "magnet=$admag" add)
+check "search/add: AllDebrid takes the magnet" is "$c $(adsaid "d['ok'], d['provider'], d['added'], int(d['id']) > 0")" "200 True alldebrid True True"
+check "search/add: AllDebrid gets the whole magnet, once" is "$(curl -s "http://127.0.0.1:$mport/control/stats" | jq_ "d['ad_uploads'] == ['$admag']")" "True"
+check "search/add: the torrent is in AllDebrid's list at once" is "$(get "ad/magnets?page=1" | jq_ "str($(adsaid "d['id']")) in [str(x['id']) for x in d['data']]")" "True"
+c=$(adsearch "hash=$(printf 'e%.0s' {1..40})" download)
+check "search/add: a download from AllDebrid is added and waits in the library" is "$c $(adsaid "d['ok'], d['added'], d.get('next')")" "200 True True library"
+ctl ad_upload=MAGNET_TOO_MANY_ACTIVE
+c=$(adsearch "magnet=$admag" add)
+check "search/add: AllDebrid not taking a torrent is an error with the reason" is "$c $(adsaid "d['ok'], '30 torrents' in d['error']")" "502 False True"
+ctl ad_upload=none; ctl ad_user=bad
+c=$(adsearch "magnet=$admag" add)
+check "search/add: a sign-in AllDebrid no longer accepts is 401" is "$c $(adsaid "d['ok'], bool(d['error'])")" "401 False True"
+ctl ad_user=ok
+rm -f "$work/app/alldebrid-key.txt"
+c=$(adsearch "magnet=$admag" add)
+check "search/add: signed out of AllDebrid is 401" is "$c $(adsaid "d['ok']")" "401 False"
+
 # --- search/add error statuses
 code=$(post search/add --data-urlencode provider=nope --data-urlencode hash=$(printf 'a%.0s' {1..40}) --data-urlencode action=add -o "$work/sadd.json" -w '%{http_code}')
 check "search/add: unknown provider is 400 JSON error" bash -c "[[ $code == 400 ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d[\"ok\"] is False and d[\"error\"]' $work/sadd.json"
