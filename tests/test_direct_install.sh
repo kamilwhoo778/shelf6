@@ -66,7 +66,7 @@ start_loader() {
 stop_loader() { kill $loader_pid; wait $loader_pid 2>/dev/null || true; }
 start_app() {
     env TORBOX_API_BASE=http://127.0.0.1:$mport/v1/api RD_API_BASE=http://127.0.0.1:$mport/rest/1.0 RD_OAUTH_BASE=http://127.0.0.1:$mport/oauth/v2 \
-        PM_API_BASE=http://127.0.0.1:$mport PM_CLIENT_ID=pm-client-1 DEBRID_SIGNIN_INTERVAL_MS=200 \
+        PM_API_BASE=http://127.0.0.1:$mport PM_CLIENT_ID=pm-client-1 AD_API_BASE=http://127.0.0.1:$mport/ad AD_DELAYED_POLL_MS=500 DEBRID_SIGNIN_INTERVAL_MS=200 \
         TORBOX_UPDATE_URL=http://127.0.0.1:$mport/gitlab/api/v4/projects/90242554/releases?per_page=5 \
         TORBOX_APP_DIR="$app" TORBOX_DOWNLOADS="$work/dl" TORBOX_ROOTS="$work" TORBOX_PORT=$port TORBOX_LEGACY_PORT=0 \
         DEBRID_HOMEBREW_DIR="$brew" DEBRID_SMP_PORT=$smpport DEBRID_LOADER_PORT=$lport DEBRID_TEST_USER="$user" DEBRID_TEST_APP_DB="$work/app.db" \
@@ -245,6 +245,46 @@ EOF
 }
 fresh() { : > "$con/console.log"; : > "$con/installs.txt"; for i in $(get streams | jq_ "' '.join(x['id'] for x in d['streams'])"); do post stream/remove -d id="$i" -d force=1 > /dev/null; done; }
 S=4000000 # with "slow" in its name this takes over a second: time to add others behind it
+
+if [[ $DM_PART == start ]]; then
+# ---------- a link AllDebrid still has to prepare ----------
+printf 'ad-test-key' > "$app/alldebrid-key.txt"
+ad_form() { echo "-d kind=ad --data-urlencode url=https://alldebrid.com/f/GAME -d name=$1"; }
+mkpkg adp.pkg PPSA70020 base 01.000; mkpkg slow-w.pkg PPSA70021 base 01.000 6000000; mkpkg next.pkg PPSA70022 base 01.000
+ctl ad_file=adp.pkg; ctl ad_delay=99
+r=$(post install -w '\n%{http_code} %{time_total}' $(ad_form adp.pkg))
+check "start: a link AllDebrid still prepares answers within 14 s ($(status_of "$r"))" python3 -I -c 'import sys; c, t = sys.argv[1].split(); sys.exit(0 if c == "400" and 8 < float(t) < 14 else 1)' "$(status_of "$r")"
+check "start: ... and says what to do" test "$(field_of "$r" "d['error']") $(q adp.pkg install)" = 'AllDebrid is still preparing this file. Try again in a minute. none'
+preparing='waiting AllDebrid is preparing this file'
+prepares() { for _ in $(seq 100); do [[ "$(q adp.pkg install) $(q adp.pkg error)" == "$preparing" ]] && return 0; sleep 0.1; done; echo "     it is $(q adp.pkg install) $(q adp.pkg error)"; return 1; }
+ctl ad_delay=0
+add slow-w.pkg > /dev/null
+r=$(post install -w '\n%{http_code}' $(ad_form adp.pkg))
+check "start: an AllDebrid package is added like any other" test "$(status_of "$r") $(field_of "$r" "d['state']")" = '200 waiting'
+ctl ad_delay=6
+check "start: one that waits in the queue says that AllDebrid prepares it" prepares
+check "start: a queued install waits for it" wait_q adp.pkg installed 15
+check "start: ... every byte right" grep -q '^adp.pkg ok 200000$' "$con/installs.txt"
+fresh
+ctl ad_delay=0; add slow-w.pkg already_installed > /dev/null; post install $(ad_form adp.pkg) -d accept=already_installed > /dev/null; add next.pkg > /dev/null
+ctl ad_delay=9999
+prepares || true
+t=$(python3 -I -c 'import time; print(time.time())')
+post stream/remove -d id="$(qid adp.pkg)" > /dev/null
+check "start: taking it off the list ends the wait, and the next one goes" wait_q next.pkg installed 5
+check "start: ... at once" python3 -I -c 'import sys,time; sys.exit(0 if time.time() - float(sys.argv[1]) < 5 else 1)' "$t"
+fresh
+ctl ad_delay=0; add slow-w.pkg already_installed > /dev/null; post install $(ad_form adp.pkg) -d accept=already_installed > /dev/null
+ctl ad_delay=9999
+prepares || true
+t=$(python3 -I -c 'import time; print(time.time())')
+stop_app
+check "start: stopping the service ends the wait" python3 -I -c 'import sys,time; sys.exit(0 if time.time() - float(sys.argv[1]) < 3 else 1)' "$t"
+ctl ad_delay=0
+start_app
+check "start: ... and the install still comes after the restart" wait_q adp.pkg installed 15
+check "start: no direct link or key in the lists or the logs" bash -c "! grep -qE 'adfile|ad-test-key' '$app/install-queue.tsv' '$app/streams.tsv' '$app/log.txt' '$work/app.log' && ! curl -s $base/api/streams | grep -q adfile"
+fi
 
 if [[ $DM_PART == queue ]]; then
 mkpkg slow-a.pkg PPSA71001 base 01.000 $S; mkpkg b.pkg PPSA71002 base 01.000; mkpkg c.pkg PPSA71003 base 01.000
@@ -505,6 +545,9 @@ size=$((600 * M)); ctl local_rate=60000000; mkpkg sv-rd.pkg PPSA71112 base 01.00
 check "servers: a Real-Debrid package installs, every byte right" one_of sv-rd.pkg -d kind=rd -d url=${RDP}sv-rd.pkg
 check "servers: Real-Debrid gets 8 connections and requests of 32 to 64 MiB, the longer the further ahead" \
     saw_is sv-rd.pkg 'most, sizes[0], sizes[-1], len(sizes) > 4' '8 32 64 True'
+printf 'ad-test-key' > "$app/alldebrid-key.txt"; mkpkg sv-ad.pkg PPSA71117 base 01.000 $size; ctl ad_file=sv-ad.pkg
+check "servers: an AllDebrid package installs, every byte right" one_of sv-ad.pkg -d kind=ad -d url=https://alldebrid.com/f/GAME
+check "servers: AllDebrid gets 6 connections, with requests of 4 to 32 MiB" saw_is sv-ad.pkg 'most, sizes[0], 4 < sizes[-1] <= 32' '6 4 True'
 size=$((300 * M))
 check "servers: a package of any other server installs, every byte right" one_of sv-any.pkg -d kind=url --data-urlencode "url=$(local_url sv-any.pkg)"
 check "servers: any other gets 6 connections and requests from 4 MiB, longer further ahead, 32 at most" saw_is sv-any.pkg 'most, sizes[0], 4 < sizes[-1] <= 32' '6 4 True'

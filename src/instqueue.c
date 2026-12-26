@@ -550,6 +550,18 @@ static void local_check(inst_check *c) {
     if (strcmp(c->refuse_code, "base_missing")) c->refuse_code[0] = c->refuse_text[0] = 0;
 }
 
+// ad_unlock() asks this while AllDebrid prepares the link of the entry whose turn it is: says so on the list, and goes on until
+// the entry is taken off it.
+static int entry_waits(void *ud) {
+    const char *token = ud;
+    pthread_mutex_lock(&g_lock);
+    entry *e = find_locked(token);
+    const int on = e && !e->removing && (e->state == S_WAITING || e->state == S_STARTING);
+    if (on && strcmp(e->error, AD_PREPARING)) set_state_locked(e, e->state, AD_PREPARING);
+    pthread_mutex_unlock(&g_lock);
+    return on && !httpd_stopped();
+}
+
 static void start_next(void) {
     const int online = plat_net_online();
     const int64_t now = plat_now_ms();
@@ -582,6 +594,7 @@ static void start_next(void) {
         snprintf(src.name, sizeof src.name, "%s", next->name);
         snprintf(list, sizeof list, "%s", next->accepted);
         src.local = next->local;
+        src.patient = 1, src.keep_on = entry_waits, src.ud = token;
         src.link = strdup(next->link);
         checked = next->checked_ms && now - next->checked_ms < 60000;
     }
@@ -606,7 +619,8 @@ static void start_next(void) {
         pthread_mutex_lock(&g_lock);
         entry *e = find_locked(token);
         int go = e && e->state == S_WAITING && !e->removing;
-        if (go && rc) end_locked(e, S_FAILED, err[0] ? err : "Out of memory."), go = 0;
+        if (go && rc && httpd_stopped()) set_state_locked(e, S_WAITING, ""), go = 0; // its turn comes after the restart
+        else if (go && rc) end_locked(e, S_FAILED, err[0] ? err : "Out of memory."), go = 0;
         else if (go && c->refuse_code[0]) end_locked(e, S_FAILED, c->refuse_text), go = 0;
         else if (go && unanswered(c, e->accepted)) {
             take_check_locked(e, c);
@@ -636,8 +650,8 @@ static void start_next(void) {
     }
     pthread_mutex_unlock(&g_lock);
     if (!go) goto out;
-    save(); // before it is sent: after a restart it is never sent again
     int rc = stream_open(token, &src, url, sizeof url, err, sizeof err);
+    if (!rc) save(); // before it is sent: after a restart it is never sent again
     pthread_mutex_lock(&g_lock);
     e = find_locked(token);
     if (!e || e->removing) rc = -1; // stopped meanwhile: remove_step() ends it, nothing was asked of the console
@@ -645,8 +659,12 @@ static void start_next(void) {
         set_state_locked(e, S_WAITING, "Waiting for another stream to end.");
         e->checked_ms = plat_now_ms();
         g_retry_ms = e->checked_ms + 2000;
-    } else if (rc) end_locked(e, S_FAILED, err);
-    else e->asked = 1;
+    } else if (rc && httpd_stopped()) set_state_locked(e, S_WAITING, "");
+    else if (rc) end_locked(e, S_FAILED, err[0] ? err : "Out of memory.");
+    else {
+        e->asked = 1;
+        if (e->error[0]) set_state_locked(e, S_STARTING, "");
+    }
     if (e && e->removing) e->was_state = S_NONE, e->stream_removed = 0;
     char shown[256] = "";
     if (e) snprintf(shown, sizeof shown, "%s", e->title[0] ? e->title : e->name);

@@ -21,6 +21,7 @@ const provider providers[PROV_COUNT] = {
     {"torbox", "TorBox", "torbox-key.txt"},
     {"realdebrid", "Real-Debrid", "realdebrid-token.txt"},
     {"premiumize", "Premiumize", "premiumize-token.txt"},
+    {"alldebrid", "AllDebrid", "alldebrid-key.txt"},
 };
 
 static pthread_mutex_t g_cred_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -192,9 +193,14 @@ int net_is_pm_cdn(const char *url) {
     return host_in(url, domains, sizeof domains / sizeof *domains);
 }
 
+int net_is_ad_cdn(const char *url) {
+    static const char *const domains[] = {"debrid.it", "alldebrid.com"};
+    return host_in(url, domains, sizeof domains / sizeof *domains);
+}
+
 int net_is_debrid_cdn(const char *url) {
     static const char *const domains[] = {"real-debrid.com", "premiumize.me"};
-    return net_is_torbox_cdn(url) || host_in(url, domains, sizeof domains / sizeof *domains);
+    return net_is_torbox_cdn(url) || net_is_ad_cdn(url) || host_in(url, domains, sizeof domains / sizeof *domains);
 }
 
 static size_t to_sbuf(char *p, size_t sz, size_t n, void *ud) {
@@ -209,8 +215,8 @@ static size_t total_header(char *p, size_t sz, size_t n, void *ud) {
     return len;
 }
 
-int net_request(const char *method, const char *url, const char *bearer, const char *form, sbuf *body,
-                long long *total, char *err, size_t errlen) {
+static int request(const char *method, const char *url, const char *bearer, const char *form, long timeout_ms, sbuf *body,
+                   long long *total, char *err, size_t errlen) {
     CURL *c = curl_easy_init();
     if (!c) {
         snprintf(err, errlen, "curl init failed");
@@ -224,7 +230,7 @@ int net_request(const char *method, const char *url, const char *bearer, const c
     curl_easy_setopt(c, CURLOPT_URL, url);
     if (hdr) curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdr);
     if (!strcmp(method, "POST")) curl_easy_setopt(c, CURLOPT_COPYPOSTFIELDS, form ? form : "");
-    curl_easy_setopt(c, CURLOPT_TIMEOUT, 60L);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, timeout_ms);
     curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, ""); // lists compress well
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, to_sbuf);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, body);
@@ -240,6 +246,16 @@ int net_request(const char *method, const char *url, const char *bearer, const c
     curl_slist_free_all(hdr);
     curl_easy_cleanup(c);
     return (int)status;
+}
+
+int net_request(const char *method, const char *url, const char *bearer, const char *form, sbuf *body,
+                long long *total, char *err, size_t errlen) {
+    return request(method, url, bearer, form, 60000, body, total, err, errlen);
+}
+
+int net_request_within(const char *method, const char *url, const char *bearer, const char *form, long timeout_ms, sbuf *body,
+                       char *err, size_t errlen) {
+    return request(method, url, bearer, form, timeout_ms, body, NULL, err, errlen);
 }
 
 int net_get_within(const char *url, long timeout_ms, sbuf *body) {

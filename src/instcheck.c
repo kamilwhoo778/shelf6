@@ -80,7 +80,7 @@ static int read_block(remote *r, int64_t at, size_t *slot) {
     if (fetch(r->direct, at, r->b[old].data, len)) {
         char name[256] = "", err[300] = "";
         int64_t size = 0;
-        if (r->renewed++ || stream_resolve(r->src->kind, r->src->link, r->direct, 4096, name, sizeof name, &size, err, sizeof err) ||
+        if (r->renewed++ || stream_resolve(r->src, r->direct, 4096, name, sizeof name, &size, err, sizeof err) ||
             size != r->size || fetch(r->direct, at, r->b[old].data, len))
             return -1;
     }
@@ -119,7 +119,7 @@ static int read_package(const inst_source *src, inst_check *out, char *err, size
     for (int i = 0; i < BLOCKS; i++) r.b[i].at = -1;
     r.direct = malloc(4096);
     int rc = 1;
-    if (r.direct && !stream_resolve(src->kind, src->link, r.direct, 4096, out->name, sizeof out->name, &r.size, err, errlen)) {
+    if (r.direct && !stream_resolve(src, r.direct, 4096, out->name, sizeof out->name, &r.size, err, errlen)) {
         out->size = r.size;
         rc = pkg_read_meta_from(read_remote, &r, (uint64_t)r.size, &out->meta);
     }

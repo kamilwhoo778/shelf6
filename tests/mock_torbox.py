@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mock TorBox, Real-Debrid and Premiumize APIs plus a file server with HTTP Range support, for testing on the PC.
+"""Mock TorBox, Real-Debrid, Premiumize and AllDebrid APIs plus a file server with HTTP Range support, for testing on the PC.
 
     mock_torbox.py [PORT]
 
@@ -12,13 +12,26 @@ answer 429; /control/stats gives counts of unrestrict calls per link.
 Premiumize (same shapes as https://www.premiumize.me/api) under /api: account/info, folder/list, item/details,
 transfer/list, transfer/directdl; its sign-in under /token. Tokens in PM_TOKENS (at first "pm-test-token").
 Direct links /pmfile/<size>/<name>.
+AllDebrid (same shapes as https://docs.alldebrid.com) under /ad: v4/user, v4.1/magnet/status, v4/magnet/files, v4/user/links,
+v4/link/unlock, v4/link/delayed; its sign-in under v4.1/pin/get and v4/pin/check. Key
+"ad-test-key". Every answer is HTTP 200, an error too: {"status":"error","error":{"code","message"}}. Only a call over the limit
+is not. /control?ad_user=ok|free|trial says what the account is, =bad|blocked|banned refuses every call with AUTH_BAD_APIKEY,
+AUTH_BLOCKED or AUTH_USER_BANNED; /control?ad_busy=N makes the next N calls answer HTTP 429 and 503 in turn;
+ad_many=N adds N ready torrents; ad_slow=S makes its lists answer after S seconds; ad_files_down=1 makes v4/magnet/files fail.
+Its direct links are /adfile/<when it was given>/<size or "local">/<name>, and answer 403 after ad_ttl seconds. ad_file=NAME: every link
+is this file of MOCK_DIR; ad_link=<an error code>|streams|none: what unlocking answers instead of a link; ad_delay=N: a link has to be
+prepared first, and is ready when it has been asked for N times (-1: that fails, 0: at once); ad_hiccup=N: the next N of those
+questions get AllDebrid's general error.
+/control/stats counts the calls ("ad"), and gives the ids in each call for files ("ad_ids") and when each call came ("ad_times").
 
 Signing in with a device code (the only way the app accepts a key):
   TorBox:      GET /v1/api/user/auth/device/start, POST /v1/api/user/auth/device/token (JSON body)
   Real-Debrid: GET /oauth/v2/device/code, GET /oauth/v2/device/credentials, POST /oauth/v2/token
   Premiumize:  POST /token (response_type=device_code, then grant_type=device_code)
-A sign-in's polls answer "not yet" until /control?<tb|rd|pm>_signin=approved (then the key or the tokens are
-handed out), =denied, =expired or =slow_down; /control?<tb|rd|pm>_signin_fail=1 makes asking for a code fail.
+  AllDebrid:   GET /ad/v4.1/pin/get, POST /ad/v4/pin/check (check and pin)
+A sign-in's polls answer "not yet" until /control?<tb|rd|pm|ad>_signin=approved (then the key or the tokens are
+handed out), =denied, =expired or =slow_down (AllDebrid knows only expired); /control?<tb|rd|pm|ad>_signin_fail=1 makes asking
+for a code fail. /control?ad_signin_evil=1 makes AllDebrid's address a foreign one carrying its secret "check".
 /control?tb_signin_evil=1 makes TorBox's "complete" address a foreign one carrying the device code (the app must
 not show it). /control?rd_expire=1 invalidates every Real-Debrid access token (the app then refreshes);
 /control?rd_deny_refresh=1 makes that refresh refused; /control?rd_unrestrict_down=N makes the next N
@@ -161,8 +174,8 @@ RD["refresh"] = 0
 RD_OAUTH = {"issued": 0}
 
 # What the polls of each sign-in answer until /control changes it, and whether asking for a code fails.
-SIGN = {"tb": "pending", "rd": "pending", "pm": "pending"}
-SIGN_FAIL = {"tb": 0, "rd": 0, "pm": 0}
+SIGN = {"tb": "pending", "rd": "pending", "pm": "pending", "ad": "pending"}
+SIGN_FAIL = {"tb": 0, "rd": 0, "pm": 0, "ad": 0}
 SIGN_EXTRA = {"tb_evil": 0, "app": ""}
 # What each service says when it is asked who the user is: 200, 401, 403 or "slow" (TorBox: after 4 s); renewing too busy (HTTP 503)
 ACCOUNT = {"tb": "200", "rd": "200", "pm": "200", "rd_busy": 0, "rd_dud": 0}  # rd_dud: the tokens it gives are refused
@@ -202,6 +215,43 @@ PM_TRANSFERS = [
     {"id": "t4", "name": "Broken", "status": "error", "progress": 0.0, "message": "Host error", "folder_id": None,
      "file_id": None, "created_at": 1764300000},
 ]
+AD_KEY, AD_PIN, AD_CHECK = "ad-test-key", "ADPN", "ad-check-secret-1"
+AD = {"user": "ok", "busy": 0, "evil": 0, "many": 0, "slow": 0.0, "files_down": 0, "calls": {}, "ids": [], "times": [],
+      "ttl": 600.0, "file": "", "link": "", "delay": 0, "hiccup": 0, "waiting": {}, "ready": set(), "unlock": {}}  # waiting: id -> [link, times asked]
+ADL = "https://alldebrid.com/f/"
+
+
+def ad_deep(levels):  # a file under that many folders
+    node = {"n": "deep.bin", "s": 1, "l": ADL + "DEEP%d" % levels}
+    for i in range(levels, 0, -1):
+        node = {"n": "d%d" % i, "e": [node]}
+    return node
+
+
+# the last part of a link -> (file name, size, extra query for the direct link)
+AD_LINKS = {"README": ("readme.txt", 1000, ""), "COVER": ("cover.jpg", 3 * MIB, ""), "GAME": ("game.pkg", 16 * MIB, ""),
+            "ESCAPE": ("escape.bin", 3 * MIB, ""), "OUTSIDE": ("../../outside.bin", MIB, ""), "SLOW": ("slow-ad.bin", 24 * MIB, "?rate=1000000")}
+# (id, name, size, status, statusCode, downloaded or None, uploadDate, completionDate, the tree of files or None: left out of the answer)
+AD_MAGNETS = [
+    (4001, "Pack", 5 * MIB, "Ready", 4, None, 1764000000, 1764000100, [
+        {"n": "Pack", "e": [{"n": "readme.txt", "s": 1000, "l": ADL + "README"},
+                            {"n": "Extras", "e": [{"n": "art", "e": [{"n": "cover.jpg", "s": 3 * MIB, "l": ADL + "COVER"}]}]}]}]),
+    (4002, "Game One", 16 * MIB, "Ready", 4, 16 * MIB, 1764000000, 1764400000, [{"n": "game.pkg", "s": 16 * MIB, "l": ADL + "GAME"}]),
+    (4003, "Busy", 1000000, "Downloading", 1, 430000, 1764300000, 0, None),
+    (4004, "Broken", 2000000, "Download took more than 72h", 10, None, 1764200000, 0, None),
+    (4005, "No files yet", 3 * MIB, "Ready", 4, 3 * MIB, 1764100000, 1764100100, None),
+    (4006, "Odd names", 9, "Ready", 4, 9, 1763000000, 1763000100, [
+        {"n": "..", "e": [{"n": "..", "e": [{"n": "escape.bin", "s": 3 * MIB, "l": ADL + "ESCAPE"}]}]},
+        {"n": "a/b.txt", "s": 1, "l": ADL + "SLASH"}, {"n": "tab\there \"q\"", "s": 1, "l": ADL + "TAB"},
+        ad_deep(31), ad_deep(32), ad_deep(60)]),
+]
+AD_SAVED = [
+    {"link": "https://1fichier.com/?ADSAVED1", "filename": "older.zip", "size": 2 * MIB, "date": 1763900000, "host": "1fichier"},
+    {"link": "https://example.com/d/some%20file+1.rar?x=1#y", "filename": "", "size": 3 * MIB, "date": 1764500000, "host": "example"},
+]
+AD_REFUSALS = {"bad": ("AUTH_BAD_APIKEY", "The auth apikey is invalid"),
+               "blocked": ("AUTH_BLOCKED", "This apikey is geo-blocked or ip-blocked"),
+               "banned": ("AUTH_USER_BANNED", "This account is banned")}
 RELEASE = {"tag": "v9.9.9", "upcoming": "", "status": 0, "host": "", "redirect": "", "redirect_name": "", "hops": 0}
 GITLAB_PROJECT = "90242554"
 GITLAB_HITS = {"redirect": 0, "upload": 0, "head": 0}  # the redirects followed and the files served, for the tests
@@ -455,9 +505,123 @@ class Handler(BaseHTTPRequestHandler):
                                           for p, sz in PM_HLINKS[src]]})
         return self.pm_fail("not_found", "Unknown endpoint.", 404)
 
+    # ---------- AllDebrid's API ----------
+    def ad_ok(self, data):
+        self.send_json(200, {"status": "success", "data": data})
+
+    def ad_fail(self, code, message):
+        self.send_json(200, {"status": "error", "error": {"code": code, "message": message}})
+
+    def ad_api(self, method, path, form, raw):
+        AD["calls"][path] = AD["calls"].get(path, 0) + 1
+        AD["times"].append(time.time())
+        if AD["busy"] > 0:  # over the limit: a page of the server in front of the API, not JSON
+            AD["busy"] -= 1
+            self.send_response(503 if AD["busy"] % 2 == 0 else 429)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", "11")
+            self.end_headers()
+            return self.wfile.write(b"<p>busy</p>")
+        if (method, path) == ("GET", "v4.1/pin/get"):
+            if SIGN_FAIL["ad"]:
+                return self.ad_fail("MAINTENANCE", "Alldebrid is under maintenance, please retry later")
+            url = "https://evil.example/pin/?check=" + AD_CHECK if AD["evil"] else "https://alldebrid.com/pin/?pin=" + AD_PIN
+            return self.ad_ok({"pin": AD_PIN, "check": AD_CHECK, "expires_in": 600, "user_url": url,
+                               "base_url": "https://alldebrid.com/pin/"})
+        if (method, path) == ("POST", "v4/pin/check"):
+            if form.get("check") != AD_CHECK or form.get("pin") != AD_PIN:
+                return self.ad_fail("PIN_INVALID", "The pin is invalid")
+            if SIGN["ad"] == "expired":
+                return self.ad_fail("PIN_EXPIRED", "The pin is expired")
+            if SIGN["ad"] == "approved":
+                return self.ad_ok({"apikey": AD_KEY, "activated": True, "expires_in": 590})
+            return self.ad_ok({"activated": False, "expires_in": 590})
+        auth = self.headers.get("Authorization", "")
+        if not auth.startswith("Bearer ") or not auth[7:]:
+            return self.ad_fail("AUTH_MISSING_APIKEY", "The auth apikey was not sent")
+        refusal = AD_REFUSALS.get(AD["user"]) or (auth[7:] != AD_KEY and AD_REFUSALS["bad"])
+        if refusal:
+            return self.ad_fail(*refusal)
+        if (method, path) == ("GET", "v4/user"):
+            paid, trial = AD["user"] == "ok", AD["user"] == "trial"
+            return self.ad_ok({"user": {
+                "username": "adtester", "email": "ad@example.com", "isPremium": paid or trial, "isSubscribed": paid, "isTrial": trial,
+                "premiumUntil": 1893456000 if paid or trial else 0, "lang": "en", "preferedDomain": "com", "fidelityPoints": 1000,
+                "limitedHostersQuotas": {}, "notifications": []}})
+        if (method, path) == ("POST", "v4.1/magnet/status"):
+            time.sleep(AD["slow"])
+            out = []
+            for i, name, size, word, code, down, up, done, tree in self.ad_magnets():
+                row = {"id": i, "filename": name, "size": size, "status": word, "statusCode": code, "uploadDate": up, "completionDate": done}
+                if down is not None:  # not every entry has it
+                    row.update({"downloaded": down, "uploaded": down, "seeders": 3, "downloadSpeed": 0, "uploadSpeed": 0})
+                out.append(row)
+            return self.ad_ok({"magnets": out})
+        if (method, path) == ("POST", "v4/magnet/files"):
+            ids = raw.get("id[]", [])
+            AD["ids"].append(len(ids))
+            if AD["files_down"]:
+                return self.ad_fail("GENERIC", "An orror occured")
+            trees = {str(m[0]): m[8] for m in self.ad_magnets()}
+            out = [{"id": i, "files": trees[i]} for i in ids if trees.get(i)]  # what it has no files for is left out without a word
+            if not out and ids and not any(i in trees for i in ids):
+                return self.ad_ok({"magnets": [{"id": i, "error": {"code": "MAGNET_INVALID_ID", "message": "This magnet ID does not exists or is invalid"}} for i in ids]})
+            return self.ad_ok({"magnets": out})
+        if (method, path) == ("GET", "v4/user/links"):
+            time.sleep(AD["slow"])
+            return self.ad_ok({"links": AD_SAVED})
+        if (method, path) == ("POST", "v4/link/unlock"):
+            return self.ad_unlock(form.get("link", ""))
+        if (method, path) == ("POST", "v4/link/delayed"):
+            wait = AD["waiting"].get(form.get("id"))
+            if not wait:
+                return self.ad_fail("DELAYED_INVALID_ID", "This delayed link id is invalid")
+            if AD["hiccup"] > 0:
+                AD["hiccup"] -= 1
+                return self.ad_fail("GENERIC", "An error occurred")
+            wait[1] += 1
+            if AD["delay"] < 0:
+                return self.ad_ok({"status": 3, "time_left": 0})
+            if wait[1] < AD["delay"]:
+                return self.ad_ok({"status": 1, "time_left": 60})
+            AD["ready"].add(wait[0])
+            return self.ad_ok({"status": 2, "time_left": 0, "link": self.ad_direct(wait[0])[2]})
+        return self.ad_fail("404", "Endpoint doesn't exist")
+
+    def ad_direct(self, link):  # its name, its size and a direct link
+        name, size, extra = AD_LINKS[link[len(ADL):]]
+        place = "%d" % size
+        if AD["file"]:
+            name, extra, place = AD["file"], "", "local"
+            size = os.path.getsize(os.path.join(os.environ["MOCK_DIR"], name))
+        return name, size, "http://%s/adfile/%.3f/%s/%s%s" % (self.headers.get("Host"), time.time(), place, quote(name.split("/")[-1]), extra)
+
+    def ad_unlock(self, link):
+        AD["unlock"][link] = AD["unlock"].get(link, 0) + 1
+        if AD["link"] not in ("", "streams"):
+            return self.ad_fail(AD["link"], "Message of " + AD["link"])
+        if not link.startswith(ADL) or link[len(ADL):] not in AD_LINKS:
+            return self.ad_fail("LINK_HOST_NOT_SUPPORTED", "This host or link is not supported")
+        name, size, direct = self.ad_direct(link)
+        out = {"link": direct, "host": "alldebrid", "filename": name, "streaming": [], "paws": False, "filesize": size, "id": "ad1", "hostDomain": "alldebrid.com"}
+        if AD["link"] == "streams":
+            out.update({"link": "", "streams": [{"id": "137+140", "ext": "mp4", "quality": 1080, "filesize": size, "name": "", "link": ""},
+                                                {"id": "22", "ext": "mp4", "quality": 720, "filesize": size, "name": "", "link": ""}]})
+        elif AD["delay"] and link not in AD["ready"]:
+            wid = 7000 + len(AD["waiting"])
+            AD["waiting"][str(wid)] = [link, 0]
+            out.update({"link": "", "delayed": wid})
+        return self.ad_ok(out)
+
+    def ad_magnets(self):
+        return AD_MAGNETS + [(9000 + i, "Many %d" % i, MIB, "Ready", 4, MIB, 1700000000 + i, 1700000000 + i,
+                              [{"n": "many%d.bin" % i, "s": MIB, "l": ADL + "MANY%d" % i}]) for i in range(AD["many"])]
+
     def do_POST(self):
         u = urlparse(self.path)
         form, raw = self.read_body()
+        if u.path.startswith("/ad/"):
+            return self.ad_api("POST", u.path[len("/ad/"):], form, raw)
         if u.path.startswith("/rest/1.0/"):
             return self.rd_api("POST", u.path[len("/rest/1.0/"):], {}, form)
         if u.path.startswith("/oauth/v2/"):
@@ -481,12 +645,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.rd_api("GET", u.path[len("/rest/1.0/"):], q, {})
         if u.path.startswith("/oauth/v2/"):
             return self.rd_signin("GET", u.path[len("/oauth/v2/"):], q)
+        if u.path.startswith("/ad/"):
+            return self.ad_api("GET", u.path[len("/ad/"):], q, {})
         if u.path.startswith("/gitlab/"):
             return self.gitlab(u.path[len("/gitlab"):], q)
         if u.path.startswith("/api/"):
             return self.pm_api("GET", u.path, q, {})
         if u.path == "/v1/api/user/auth/device/start":
             return self.tb_signin_get(u.path[len("/v1/api/"):], q)
+        m = re.match(r"^/adfile/([\d.]+)/(\d+|local)/(.+)$", u.path)
+        if m:
+            if time.time() - float(m.group(1)) > AD["ttl"]:
+                return self.send_json(403, {"error": "link expired"})
+            return self.serve_local(unquote(m.group(3))) if m.group(2) == "local" else self.serve_file("/files/" + m.group(2), q)
         m = re.match(r"^/pmfile/(\d+)/", u.path)
         if m:
             return self.serve_file("/files/" + m.group(1), q)
@@ -537,7 +708,7 @@ class Handler(BaseHTTPRequestHandler):
             if "once_200" in q:
                 with ACTIVE_LOCK:
                     ONCE_200.add(q["once_200"])
-            for service in ("tb", "rd", "pm"):
+            for service in ("tb", "rd", "pm", "ad"):
                 if service + "_signin" in q:
                     SIGN[service] = q[service + "_signin"]
                 if service + "_signin_fail" in q:
@@ -545,6 +716,24 @@ class Handler(BaseHTTPRequestHandler):
             for key, name in (("tb", "tb_me"), ("rd", "rd_user"), ("pm", "pm_info")):
                 if name in q:
                     ACCOUNT[key] = q[name]
+            if "ad_user" in q:
+                AD["user"] = q["ad_user"]
+            if "ad_busy" in q:
+                AD["busy"] = int(q["ad_busy"])
+            for key in ("many", "files_down", "delay", "hiccup"):
+                if "ad_" + key in q:
+                    AD[key] = int(q["ad_" + key])
+            for key in ("file", "link"):
+                if "ad_" + key in q:
+                    AD[key] = q["ad_" + key].replace("none", "")
+            if "ad_delay" in q:
+                AD["ready"].clear()
+            if "ad_ttl" in q:
+                AD["ttl"] = float(q["ad_ttl"])
+            if "ad_slow" in q:
+                AD["slow"] = float(q["ad_slow"])
+            if "ad_signin_evil" in q:
+                AD["evil"] = int(q["ad_signin_evil"])
             if "rd_refresh_busy" in q:
                 ACCOUNT["rd_busy"] = int(q["rd_refresh_busy"])
             if "rd_refresh_dud" in q:
@@ -574,7 +763,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"unrestrict": RD["unrestrict"], "tb_requestdl": TB_REQUESTDL,
                                         "pm_directdl": PM["directdl"], "rd_refresh": RD["refresh"],
                                          "rd_access": sorted(RD["access"]), "tb_app": SIGN_EXTRA["app"],
-                                        "gitlab": GITLAB_HITS, "pkg": RD["pkg"]})
+                                        "gitlab": GITLAB_HITS, "pkg": RD["pkg"], "ad": AD["calls"],
+                                        "ad_ids": AD["ids"], "ad_times": AD["times"], "ad_unlock": AD["unlock"]})
         m = re.match(r"^/rdpkg/(\d+)/(.+)$", u.path)
         if m:
             name = unquote(m.group(2))
