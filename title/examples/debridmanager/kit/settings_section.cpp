@@ -558,7 +558,7 @@ void SettingsSection::goto_page(Page p, hui::ui::Feedback &fb) {
 
 void SettingsSection::start_signin(SectionId provider, hui::ui::Feedback &fb) {
 	const int i = static_cast<int>(provider);
-	if (i < 0 || i > 2)
+	if (i < 0 || i >= lib::kProviderCount)
 		return;
 	for (int j = 0; j < lib::kProviderCount; j++)
 		if (j != i && flows_[j]->active())
@@ -570,6 +570,7 @@ void SettingsSection::start_signin(SectionId provider, hui::ui::Feedback &fb) {
 	fb.play(Cue::modal_open);
 }
 
+	card_view_ = flows_[i]->view();   // what it says now: a card that still says Idle is taken for one that was stopped, and closes
 void SettingsSection::leave_card() {
 	const int i = static_cast<int>(card_provider_);
 	if (i >= 0 && i < lib::kProviderCount) {
