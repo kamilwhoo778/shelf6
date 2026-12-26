@@ -204,6 +204,9 @@ int ad_unlock(const char *link, int wait_s, int (*keep_on)(void *), void *ud, ch
 #define AD_PREPARING "AllDebrid is preparing this file" // what is said meanwhile
 #define AD_PATIENT_S 120 // how long a download or an install in the queue waits for that
 #define AD_PRESSED_S 12  // ... and someone who just pressed a button: the app gives up after 20
+// Adds a magnet to the account (search): id gets the torrent's id. 0 ok, else the HTTP status to answer with (401: the sign-in, 502:
+// anything else) with err.
+int ad_search_add(const char *magnet, char *id, size_t idlen, char *err, size_t errlen);
 void ad_forget(void); // the account changed or is gone: the lists and files kept in memory go, also one that is on its way
 
 // ---- signing in with a device code (signin.c; each service's part is in its own file) ----

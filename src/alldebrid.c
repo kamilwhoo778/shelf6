@@ -31,6 +31,7 @@
 #define AD_MAX_FILES 1000    // torrents whose files are kept: as many as an AllDebrid account can hold
 #define AD_FILES_BUDGET_MS 10000 // a list waits this long for files (the app gives up after 20 s); the rest come with the next one
 #define AD_MAX_DEPTH 32      // levels of a torrent's tree
+#define AD_UPLOAD_S 15       // adding a torrent takes this long at most: the app gives up after 20
 #define AD_DELAYED_MS 5000   // between two questions about a link that is being prepared: AllDebrid asks for at least this
 
 static char g_base[256];
@@ -80,6 +81,14 @@ static const ad_code *find_code(const char *code) {
         {"DELAYED_INVALID_ID", "AllDebrid no longer prepares this file: try again", 0},
         {"DOWNLOAD_FAILED", "AllDebrid could not download this file", 0},
         {"MAGNET_INVALID_ID", "AllDebrid no longer has this torrent", 1},
+        {"MAGNET_NO_URI", "AllDebrid got no magnet", 1},
+        {"MAGNET_INVALID_URI", "AllDebrid does not accept this magnet", 1},
+        {"MAGNET_TOO_MANY_ACTIVE", "AllDebrid is already working on 30 torrents, the most it takes: wait until one is ready", 1},
+        {"MAGNET_TOO_MANY", "Your AllDebrid account is full (1,000 torrents): delete some on alldebrid.com first", 1},
+        {"MAGNET_TOO_LARGE", "This torrent is too large for AllDebrid (1 TB at most)", 1},
+        {"MAGNET_MAGNET_TOO_BIG", "This torrent is too large for AllDebrid (1 TB at most)", 1},
+        {"MAGNET_UPLOAD_FAILED", "AllDebrid could not add this torrent: try again", 0},
+        {"MAGNET_INTERNAL_ERROR", "AllDebrid had an error: try again", 0},
     };
     for (unsigned i = 0; i < sizeof table / sizeof *table; i++)
         if (!strcmp(code, table[i].code)) return &table[i];
@@ -96,6 +105,17 @@ static int own_trouble(const char *code) { return !strcmp(code, "MAINTENANCE") |
 static int field(const char *obj, const char *key, char *out, size_t len) {
     out[0] = 0;
     return obj && !json_string(json_find(obj, key), out, len) && out[0];
+}
+
+// Reads an error object of AllDebrid's: its code, and what to tell the player. 0 when it is none.
+static int read_error(const char *e, char *code, size_t codelen, char *err, size_t errlen) {
+    if (!field(e, "code", code, codelen)) return 0;
+    char message[200];
+    const ad_code *known = find_code(code);
+    field(e, "message", message, sizeof message);
+    if (known) snprintf(err, errlen, "%s", known->text);
+    else snprintf(err, errlen, "AllDebrid: %s (%s)", message[0] ? message : "error", code);
+    return 1;
 }
 
 // ---------- calls ----------
@@ -134,7 +154,7 @@ static void wipe(sbuf *b) { // an answer that may hold a key
 // is not AllDebrid's).
 static int ask(const char *method, const char *path, const char *form, const char *key, int64_t until, sbuf *body, char *code,
                size_t codelen, char *err, size_t errlen) {
-    char url[512], word[16], message[200];
+    char url[512], word[16];
     snprintf(url, sizeof url, "%s%s", g_base, path);
     code[0] = err[0] = 0;
     int status = 0;
@@ -155,13 +175,7 @@ static int ask(const char *method, const char *path, const char *form, const cha
     field(body->data, "status", word, sizeof word);
     if (!strcmp(word, "success") && json_find(body->data, "data")) return 200;
     const char *e = !strcmp(word, "error") ? json_find(body->data, "error") : NULL;
-    if (field(e, "code", code, codelen)) {
-        const ad_code *known = find_code(code);
-        field(e, "message", message, sizeof message);
-        if (known) snprintf(err, errlen, "%s", known->text);
-        else snprintf(err, errlen, "AllDebrid: %s (%s)", message[0] ? message : "error", code);
-        return key_rejected(code) ? 401 : 400;
-    }
+    if (read_error(e, code, codelen, err, errlen)) return key_rejected(code) ? 401 : 400;
     if (status == 429 || status == 503) snprintf(err, errlen, "AllDebrid is busy: try again in a minute");
     else if (status == 200) snprintf(err, errlen, "AllDebrid gave an answer this app does not understand");
     else snprintf(err, errlen, "AllDebrid answered HTTP %d", status);
@@ -667,6 +681,41 @@ int ad_unlock(const char *link, int wait_s, int (*keep_on)(void *), void *ud, ch
     if (rc) url[0] = 0;
     if (rc && err[0]) plat_log("AllDebrid gave no link (%d %s): %s", status, code, err);
     wipe(&b);
+    return rc;
+}
+
+// ---------- search: adding a magnet ----------
+
+// POST /v4/magnet/upload answers with a success even when it did not take the magnet: that is said in the magnet's own entry. The
+// magnet and its name are never logged, and AllDebrid's own words neither: they may hold them.
+int ad_search_add(const char *magnet, char *id, size_t idlen, char *err, size_t errlen) {
+    const int64_t until = plat_now_ms() + AD_UPLOAD_S * 1000;
+    static const char param[] = "magnets%5B%5D=";
+    const size_t n = strlen(magnet) * 3 + sizeof param;
+    char *form = malloc(n), code[64];
+    id[0] = 0;
+    if (!form) {
+        snprintf(err, errlen, "out of memory");
+        return 502;
+    }
+    memcpy(form, param, sizeof param);
+    url_encode(magnet, form + sizeof param - 1, n - (sizeof param - 1));
+    sbuf b;
+    sb_init(&b);
+    const int status = ad_call("POST", "/v4/magnet/upload", form, until, &b, code, sizeof code, err, errlen);
+    free(form);
+    int rc = status == 401 ? 401 : 502;
+    if (status == 200) {
+        const char *m = json_array_first(json_find(ad_data(&b), "magnets"));
+        const long long got = json_num(json_find(m, "id"), 0);
+        if (read_error(json_find(m, "error"), code, sizeof code, err, errlen)) rc = 502;
+        else if (got > 0) snprintf(id, idlen, "%lld", got), rc = 0;
+        else snprintf(err, errlen, "AllDebrid did not say whether it added this torrent: look at your torrents");
+    } else if (!status && plat_now_ms() >= until - 1000) {
+        snprintf(err, errlen, "AllDebrid did not answer in time: look at your torrents before you try again");
+    }
+    sb_free(&b);
+    if (rc) plat_log("AllDebrid did not add a torrent (%d %s)", status, code);
     return rc;
 }
 
