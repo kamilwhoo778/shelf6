@@ -157,7 +157,7 @@ This is about downloads. Direct installs find their own number (see *Direct inst
 The server you get matters more than the setting.
 
 Whatever the setting is, a download never uses more connections than were measured on the console without one refused request:
-8 for Premiumize, and 6 for AllDebrid, which has not been measured yet. Real-Debrid says itself how many a file may have.
+8 for Premiumize and 8 for AllDebrid. Real-Debrid says itself how many a file may have.
 
 - The console gives sockets a 64 KiB receive buffer by default, which held one connection at about 1.2 MB/s. The
   app asks for up to 2 MiB; the console grants 512 KiB.
@@ -204,17 +204,21 @@ is gone, a new one follows the same install by its content id.
 `needs_answer` (with `questions`), `unconfirmed`, and `held` (an update or DLC whose game did not install; it goes on when that
 game is added again, goes on after all, or is installed some other way, which is looked at every 30 seconds).
 
-**Reading from the service you pay for.** Every install starts with the number of connections that was fastest for that service in
-the measurements below without one refused request. It never uses more than that, however slow the way to the server is: a
-service that is asked too much stops answering, or limits the account.
+**Reading from the service you pay for.** Every install starts with the number of connections that was fastest for that service
+when it was measured (on a PS5 with a wired 1 Gbit/s line in the Netherlands, 2026-12-26). It never uses more than a number that
+was measured without one refused request, however slow the way to the server is: a service that is asked too much stops
+answering, or limits the account.
 
-| Service | Connections at most | One request asks for |
-|---|---|---|
-| TorBox | 16 | 32 to 64 MiB |
-| Premiumize | 8 | 128 MiB |
-| Real-Debrid | 8 | 32 to 64 MiB |
-| AllDebrid (not measured yet) | 6 | 4 to 32 MiB |
-| any other server | 6 | 4 to 32 MiB |
+| Service | Connections to start with | At most | One request asks for |
+|---|---|---|---|
+| TorBox | 16 | 16 | 32 to 64 MiB |
+| Premiumize | 8 | 8 | 128 MiB |
+| Real-Debrid | 8 | 8 | 32 to 64 MiB |
+| AllDebrid | 4 | 8 | 32 to 64 MiB |
+| any other server | 6 | 6 | 4 to 32 MiB |
+
+AllDebrid filled the line with 4 connections (98 MB/s on average over 1.5 GB; 8: 95, 12: 93, 16: 85). More than 4 are there for
+players who live further from its servers.
 
 With fewer it finds out by itself what is best (`tuner` in `src/stream.c`):
 

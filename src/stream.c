@@ -190,7 +190,9 @@ static int resolve(const inst_source *src, char *direct, size_t dlen, char *name
 // Netherlands): TorBox 16 connections, about 110 MB/s (3: 50); Real-Debrid 8, 110 (4: 104), and it closes the connection after
 // each request; Premiumize 8 with requests as long as possible, 65 (6 with 32 MiB: 33), because it starts one request after
 // another, and with 12 it leaves some without an answer. None of these refused a single request, and more were never faster
-// (TorBox 24: 116 and 116), so there are never more than these. AllDebrid is not measured yet: 6 are what any server gets. With fewer when a server does not take them: see tuner.
+// (TorBox 24: 116 and 116), so there are never more than these. AllDebrid filled the line
+// with 4 (98 MB/s; 8: 95, 12: 93, 16: 85), so it starts with 4; up to 8 are there for a longer way to its servers. With fewer when a
+// server does not take them: see tuner.
 #define RA_CHUNK (4ll * 1024 * 1024)
 #define MAX_CONNS 16
 #define NO_ANSWER_S 8L // a server that says nothing for this long does not answer
@@ -201,7 +203,7 @@ typedef struct {
     int run_min, run; // chunks a request asks for, at least and at most
 } service;
 static service k_torbox = {"TorBox", 16, 16, 8, 16}, k_premiumize = {"Premiumize", CONNS_PM, CONNS_PM, 32, 32},
-               k_rd = {"Real-Debrid", 8, 8, 8, 16}, k_alldebrid = {"AllDebrid", CONNS_AD, CONNS_AD, 1, 8}, k_any = {"", 6, 6, 1, 8};
+               k_rd = {"Real-Debrid", 8, 8, 8, 16}, k_alldebrid = {"AllDebrid", CONNS_AD, 4, 8, 16}, k_any = {"", 6, 6, 1, 8};
 _Static_assert(CONNS_PM <= MAX_CONNS && CONNS_AD <= MAX_CONNS, "more connections than there is room for");
 
 static service *service_of(const char *kind, const char *direct) {

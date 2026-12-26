@@ -549,7 +549,7 @@ check "servers: Real-Debrid gets 8 connections and requests of 32 to 64 MiB, the
     saw_is sv-rd.pkg 'most, sizes[0], sizes[-1], len(sizes) > 4' '8 32 64 True'
 printf 'ad-test-key' > "$app/alldebrid-key.txt"; mkpkg sv-ad.pkg PPSA71117 base 01.000 $size; ctl ad_file=sv-ad.pkg
 check "servers: an AllDebrid package installs, every byte right" one_of sv-ad.pkg -d kind=ad -d url=https://alldebrid.com/f/GAME
-check "servers: AllDebrid gets 6 connections, with requests of 4 to 32 MiB" saw_is sv-ad.pkg 'most, sizes[0], 4 < sizes[-1] <= 32' '6 4 True'
+check "servers: AllDebrid starts with 4 connections, with requests of 32 to 64 MiB" saw_is sv-ad.pkg 'most, sizes[0], 32 < sizes[-1] <= 64' '4 32 True'
 size=$((300 * M))
 check "servers: a package of any other server installs, every byte right" one_of sv-any.pkg -d kind=url --data-urlencode "url=$(local_url sv-any.pkg)"
 check "servers: any other gets 6 connections and requests from 4 MiB, longer further ahead, 32 at most" saw_is sv-any.pkg 'most, sizes[0], 4 < sizes[-1] <= 32' '6 4 True'

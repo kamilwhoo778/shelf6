@@ -3704,7 +3704,7 @@ ad_conns() { # CONNECTIONS CHOSEN IN SETTINGS: what a download then gets
     post settings -d "connections=$1" > /dev/null
     local id; id=$(ad_get GAME "cap$1.bin"); wait_job "$id" done 20 && conns_of "$id"
 }
-check "AD: never more than 6 connections, also when 32 are chosen" is "$(ad_conns 32) $(ad_conns 0)" "6 6"
+check "AD: never more than 8 connections, also when 32 are chosen" is "$(ad_conns 32) $(ad_conns 0)" "8 8"
 check "AD: a setting below the cap is kept" is "$(ad_conns 4)" 4
 post settings -d connections=0 > /dev/null
 ctl ad_ttl=0; id=$(ad_get GAME unfinished.bin); sleep 1 # one that stays in the queue file, with a direct link that does not work

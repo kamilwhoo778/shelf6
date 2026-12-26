@@ -102,7 +102,7 @@ int net_is_ad_cdn(const char *url);
 // Never more connections to these services, for downloads (dl.c) and streams (stream.c) alike.
 #define CONNS_PM 8 // measured on the console without one refused request
 #ifndef CONNS_AD
-#define CONNS_AD 6 // not measured yet; a measuring build gives another number
+#define CONNS_AD 8 // measured too (16 as well, and not faster); a measuring build gives another number
 #endif
 void net_host_of(const char *url, char *out, size_t len);
 // method "GET" or "POST" (form = x-www-form-urlencoded body); bearer may be NULL; total gets X-Total-Count (or -1).
