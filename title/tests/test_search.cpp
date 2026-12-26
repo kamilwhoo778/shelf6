@@ -247,10 +247,11 @@ TEST(search_request_query_adds_active_quick_filters_as_search_terms) {
 	CHECK_EQ(request_platform("", quick({lib::Quick::Ps4, lib::Quick::Pkg})), std::string(""));
 }
 
-TEST(search_probe_policy_only_real_debrid_is_not_probed) {
+TEST(search_cache_checks_require_an_implemented_probe) {
 	CHECK(search::probeable(lib::Provider::TorBox));
 	CHECK(search::probeable(lib::Provider::Premiumize));
 	CHECK(!search::probeable(lib::Provider::RealDebrid));
+	CHECK(!search::probeable(static_cast<lib::Provider>(lib::kProviderCount)));
 }
 
 TEST(search_installable_when_a_pkg_file_or_the_title_is_a_package) {

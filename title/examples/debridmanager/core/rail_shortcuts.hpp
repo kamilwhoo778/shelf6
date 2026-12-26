@@ -37,6 +37,7 @@ struct RailFacts {
 	bool clear_finished = false;  // Downloads: the service answers and there are finished entries to clear
 	bool look_again = false;      // Install: the service answers
 	bool search_screen = false;   // Search: ready to open the keyboard or refresh (no dialog open)
+	bool search_busy = false;     // can still edit the query while a search is running
 };
 
 // One shortcut as the hint bar shows it
@@ -66,8 +67,11 @@ inline RailAction rail_action(SectionId id, const RailFacts &facts, RailButton b
 		return RailAction::ClearFinished;
 	if (id == SectionId::Install && facts.look_again && button == RailButton::Triangle)
 		return RailAction::LookAgain;
-	if (id == SectionId::Search && facts.search_screen)
-		return button == RailButton::Triangle ? RailAction::Search : RailAction::Refresh;
+	if (id == SectionId::Search && facts.search_screen) {
+		if (button == RailButton::Triangle)
+			return RailAction::Search;
+		return facts.search_busy ? RailAction::None : RailAction::Refresh;
+	}
 	return RailAction::None;
 }
 

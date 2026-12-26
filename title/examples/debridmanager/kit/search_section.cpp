@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace dm::ui {
@@ -37,24 +38,16 @@ namespace {
 namespace sr = dm::search;
 
 constexpr float kCardW = 648.0f, kCardH = 168.0f, kGapX = 24.0f, kGapY = 20.0f;
-constexpr float kHeaderH = 92.0f;
-constexpr float kSearchBoxH = 56.0f;
+constexpr float kHeaderH = 204.0f;
 constexpr float kFadeH = 48.0f;
-constexpr float kBannerH = 44.0f;
+constexpr float kInset = 24.0f;
+constexpr char kPlaceholder[] = "Game name, release or title ID";
 constexpr Rect kArea{456.0f, 142.0f, 1368.0f, 790.0f};
 const GridMetrics kGridMetrics{2, kCardH, kGapY};
 const char *const kDot = "  \xC2\xB7  ";
 
-float baseline(float cy, float size) { return cy + size * 0.36f; }
-
-std::string fitted(const hui::ui::FontRef &font, const std::string &text, float size, float width) { return font.font->fit(text, size, width); }
-
-std::string lower(std::string_view s) {
-	std::string out;
-	for (char c : s)
-		out += static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
-	return out;
-}
+using util::baseline;
+using util::fitted;
 
 std::string joined(const std::vector<std::string> &parts) {
 	std::string out;
@@ -73,7 +66,7 @@ std::vector<std::string> wrap_name(const hui::ui::FontRef &font, const std::stri
 	std::string line;
 	size_t last_break = std::string::npos;
 	size_t i = 0;
-	while (i < text.size()) {
+	while (i < text.size() && lines.size() < max_lines) {
 		size_t n = 1;
 		while (i + n < text.size() && (static_cast<unsigned char>(text[i + n]) & 0xC0) == 0x80)
 			n++;
@@ -111,13 +104,15 @@ std::vector<std::string> wrap_name(const hui::ui::FontRef &font, const std::stri
 }
 
 std::string format_badge(const sr::Hit &h) {
-	const std::string text = lower(sr::hit_text(h));
+	const std::string text = lib::lower(sr::hit_text(h));
 	auto has = [&](const char *needle) { return text.find(needle) != std::string::npos; };
 	if (has("ffpfsc"))
 		return "FFPFSC";
 	if (has("ffpkg"))
 		return "FFPKG";
-	if (has(".pkg"))
+	if (has("fpkg"))
+		return "FPKG";
+	if (has(".pkg") || has(" pkg ") || text.ends_with(" pkg"))
 		return "PKG";
 	if (has("exfat"))
 		return "EXFAT";
@@ -157,6 +152,8 @@ std::string title_id_badge(const sr::Hit &h) {
 std::string origin_line(const sr::Hit &h) {
 	if (h.source == "knaben")
 		return h.origin.empty() ? "Knaben" : "Knaben \xC2\xB7 " + h.origin;
+	if (h.source == "btdig" && lib::lower(h.origin) == "btdigg")
+		return "BTDigg";
 	if (h.source == "btdig")
 		return h.origin.empty() ? "BTDigg" : "BTDigg \xC2\xB7 " + h.origin;
 	return h.source.empty() ? h.origin : h.source;
@@ -214,7 +211,7 @@ public:
 		keys_.style.theme = keyboard_theme(context_.theme);
 		keys_.style.bindings = hui::ui::KeyboardBindings::standard();
 		keys_.style.panel = false;
-		keys_.style.exits.up = true;
+		keys_.style.exits.up = false;
 		keys_.style.max_length = 64;
 		keys_.style.entrance_step = 0.0f;
 		keys_.set_bounds({search_panel().cx() - 520.0f, search_panel().y + 104.0f, 1040.0f, 364.0f});
@@ -239,27 +236,18 @@ public:
 		error_.clear();
 		refresh_error_.clear();
 		loading_ = false;
-		busy_hash_.clear();
 		quick_ = lib::QuickSet{};
-		provider_user_chosen_ = false;
-		if (!context_.prefs.search_provider.empty()) {
-			for (int i = 0; i < lib::kProviderCount; i++) {
-				const lib::Provider p = static_cast<lib::Provider>(i);
-				if (lib::provider_id(p) == context_.prefs.search_provider)
-					provider_ = p;
-			}
-		} else {
-			lib::Provider inherit = provider_;
-			if (lib::provider_of(context_.navigation.provider, inherit))
-				provider_ = inherit;
-		}
+		shown_providers_.clear();
+		provider_open_ = false;
+		provider_amount_ = 0.0f;
 		reset_focus();
-		row_ = 0;
-		cached_focus_ = false;
+		zone_ = Zone::Field;
+		chip_ = 0;
 		request_query_.clear();
 		request_platform_.clear();
 		search_requested_ = false;
-		was_focused_ = false;
+		focus_results_ = false;
+		request_provider_.clear();
 	}
 
 	void leave() override {
@@ -273,7 +261,7 @@ public:
 	bool focusable() const override { return true; }
 
 	bool dialog_open() const override {
-		return search_open_ || search_amount_ > 0.02f || viewer_.visible();
+		return provider_open_ || provider_amount_ > 0.02f || search_open_ || search_amount_ > 0.02f || viewer_.visible();
 	}
 
 	bool wants_rail() const override { return want_rail_; }
@@ -284,11 +272,15 @@ public:
 	Rect focus_rect() const override { return focus_rect_; }
 
 	bool back() override {
+		if (provider_open_) {
+			provider_open_ = false;
+			return true;
+		}
 		if (viewer_.is_open())
 			return viewer_.back();
 		if (search_open_) {
 			search_open_ = false;
-			if (search_requested_ || !sr::request_query(query_, quick_).empty() || !sr::request_platform(query_, quick_).empty())
+			if (search_requested_ || quick_.any() || !sr::request_query(query_, quick_).empty())
 				start_fresh();
 			return true;
 		}
@@ -298,6 +290,7 @@ public:
 	RailFacts rail_facts() const override {
 		RailFacts facts;
 		facts.search_screen = started_ && !dialog_open();
+		facts.search_busy = loading_;
 		return facts;
 	}
 	RailResult run_rail_action(RailAction action, hui::ui::Feedback &fb) override {
@@ -314,11 +307,17 @@ public:
 		return RailResult::None;
 	}
 
-	std::vector<std::string> menu_actions() const override { return {"Go to top", "Refresh search"}; }
+	std::vector<std::string> menu_actions() const override {
+		std::vector<std::string> actions{"Go to top"};
+		if (started_ && !loading_)
+			actions.push_back("Refresh search");
+		return actions;
+	}
 	void run_menu_action(int index, hui::ui::Feedback &fb) override {
 		if (index == 0) {
 			reset_focus();
 			scroll_.position.snap(0.0f);
+			zone_ = Zone::Field;
 		} else if (index == 1) {
 			refresh(fb);
 		}
@@ -330,23 +329,34 @@ public:
 private:
 	std::span<const Hint> keys_hints() const { return keys_hints_; }
 
-	void choose_provider(const Snapshot &snapshot) {
-		const std::vector<lib::Provider> on = signed_in_providers(snapshot);
-		if (on.empty())
+	bool has_picker() const { return shown_providers_.size() > 1; }
+
+	void update_providers(const Snapshot &snapshot) {
+		auto providers = signed_in_providers(snapshot);
+		if (providers == shown_providers_)
 			return;
-		for (lib::Provider p : on)
-			if (p == provider_ && provider_user_chosen_)
-				return;
-		for (lib::Provider p : on)
-			if (lib::provider_id(p) == context_.prefs.search_provider) {
+		// A status change must never let Cross commit a different account at the same row.
+		provider_open_ = false;
+		provider_amount_ = 0.0f;
+		shown_providers_ = std::move(providers);
+		if (shown_providers_.empty())
+			return;
+		// A temporary fallback (including a single connected account) leaves the saved choice intact.
+		const auto &prefs = context_.prefs;
+		for (auto p : shown_providers_) {
+			const bool preferred = prefs.search_provider.empty() ? lib::section_of(p) == prefs.provider
+			                                                     : lib::provider_id(p) == prefs.search_provider;
+			if (preferred) {
 				provider_ = p;
 				return;
 			}
-		for (lib::Provider p : on)
-			if (p == provider_) {
-				return;
-			}
-		provider_ = on.front();
+		}
+		if (std::find(shown_providers_.begin(), shown_providers_.end(), provider_) == shown_providers_.end())
+			provider_ = shown_providers_.front();
+	}
+
+	std::string provider_id() const {
+		return shown_providers_.empty() ? "" : lib::provider_id(provider_);
 	}
 
 	std::string search_target() const {
@@ -356,26 +366,37 @@ private:
 	}
 
 	std::string searching_text() const {
-		if (request_query_.empty())
-			return "Searching Knaben for " + search_target() + "\xE2\x80\xA6";
-		return "Searching Knaben and BTDigg for " + search_target() + "\xE2\x80\xA6";
+		const char *where = request_query_.empty() ? "Knaben" : "Knaben and BTDigg";
+		return search_target() + kDot + where;
 	}
 
 	void start_search(bool fresh) {
 		if (!started_)
 			return;
+		const std::string query = sr::request_query(query_, quick_);
+		const std::string platform = sr::request_platform(query_, quick_);
+		const std::string provider = provider_id();
+		// A refresh can keep the grid. A different account or query cannot reuse its actions or badges.
+		if (provider != request_provider_ || query != request_query_ || platform != request_platform_) {
+			have_reply_ = false;
+			reply_ = {};
+			visible_.clear();
+			cells_ = 0;
+			reset_focus();
+		}
 		const uint64_t id = ++gen_;
 		search_requested_ = true;
 		loading_ = true;
-		request_query_ = sr::request_query(query_, quick_);
-		request_platform_ = sr::request_platform(query_, quick_);
-		const std::string provider = signed_in_providers_valid_ ? lib::provider_id(provider_) : "";
+		error_.clear();
+		refresh_error_.clear();
+		request_query_ = query;
+		request_platform_ = platform;
+		request_provider_ = provider;
 		context_.results.submit(api::search(request_query_, request_platform_, provider, fresh),
 		                        [this, id, fresh](const ActionResult &result) { on_search(id, fresh, result); });
 	}
 
 	void start_fresh() {
-		refresh_error_.clear();
 		start_search(true);
 	}
 
@@ -410,6 +431,7 @@ private:
 	}
 
 	void open_search(hui::ui::Feedback &fb) {
+		focus_results_ = false;
 		search_open_ = true;
 		keys_.enter();
 		keys_.set_focus(2, 0, true);
@@ -423,7 +445,7 @@ private:
 		grid_reset_ = true;
 	}
 
-	bool cached_pill() const { return sr::probeable(provider_); }
+	bool cached_pill() const { return !shown_providers_.empty() && sr::probeable(provider_); }
 	bool cached_only_now() const { return cached_pill() && context_.prefs.search_cached_only; }
 
 	void rebuild_visible() {
@@ -431,51 +453,52 @@ private:
 		for (const sr::Hit &h : reply_.hits)
 			if (sr::hit_matches(h, query_, quick_))
 				visible_.push_back(&h);
+		matches_ = static_cast<int>(visible_.size());
 		sr::arrange(visible_, cached_only_now());
+		cells_ = static_cast<int>(visible_.size());
 	}
 
 	void request_action(const sr::Hit &h, hui::ui::Feedback &fb) {
-		if (busy_hash_ == h.hash)
+		if (shown_providers_.empty() || !pending_.insert(h.hash).second)
 			return;
 		std::string action = "add";
 		if (sr::probeable(provider_) && h.cached == sr::Cache::Cached && h.checked)
 			action = sr::installable(h) ? "install" : "download";
 		const std::string provider_id = lib::provider_id(provider_);
 		const bool cached = h.cached == sr::Cache::Cached && h.checked;
-		busy_hash_ = h.hash;
-		const std::string action_copy = action;
 		const lib::Provider p = provider_;
-		const std::string title = h.title;
 		context_.results.submit(api::search_add(provider_id, h.hash, h.magnet, h.title, cached, action),
-		                        [this, action_copy, p, title](const ActionResult &res) {
+		                        [this, action, p, hash = h.hash](const ActionResult &res) {
 			                        const Reply &r = res.reply;
-			                        if (r.ok || r.json["added"].as_bool()) {
+			                        if (!r.ok && r.json["added"].as_bool()) {
+				                        context_.toasts.push("Added to cloud. " + (r.error.empty() ? std::string("Could not start the transfer.") : r.error), ToastKind::Error, 4.0f);
+			                        } else if (r.ok) {
 				                        std::string msg;
 				                        const char *pt = lib::provider_title(p);
 				                        if (p == lib::Provider::RealDebrid)
 					                        msg = "Added to Real-Debrid";
-				                        else if (action_copy == "install")
+				                        else if (action == "install")
 					                        msg = std::string("Installing from ") + pt;
-				                        else if (action_copy == "download")
+				                        else if (action == "download")
 					                        msg = std::string("Downloading from ") + pt;
 				                        else
 					                        msg = std::string("Added to ") + pt;
-				                        context_.toasts.push(msg, r.ok ? ToastKind::Success : ToastKind::Error, 3.0f);
+				                        context_.toasts.push(msg, ToastKind::Success, 3.0f);
 			                        } else {
 				                        context_.toasts.push(r.error.empty() ? "Could not add it to your account." : r.error, ToastKind::Error, 4.0f);
 			                        }
-			                        busy_hash_.clear();
-			                        (void)title;
+			                        pending_.erase(hash);
 		                        });
 		fb.play(Cue::launch);
 	}
 
 	void open_details(const sr::Hit &h, hui::ui::Feedback &fb) {
 		std::vector<std::string> lines;
-		for (const std::string &line : wrap_name(context_.fonts.semibold, h.title, 28.0f, 1000.0f, 4))
-			lines.push_back(line);
+		lines.push_back(h.title);
+		if (cached_pill())
+			lines.push_back(std::string(lib::provider_title(provider_)) + kDot + cache_label(h));
 		lines.push_back("");
-		lines.push_back("Hash: " + h.hash);
+		lines.push_back("== Release ==");
 		lines.push_back(h.size != lib::kUnknown ? "Size: " + format_bytes(h.size) : std::string("Size: unknown"));
 		if (h.seeders != lib::kUnknown)
 			lines.push_back("Seeders: " + std::to_string(h.seeders));
@@ -483,35 +506,43 @@ private:
 			lines.push_back("Date: " + h.date);
 		else if (!h.age_text.empty())
 			lines.push_back("Date: " + h.age_text);
-		lines.push_back("Source: " + origin_line(h));
+		lines.push_back("");
+		lines.push_back("== Source ==");
+		lines.push_back(origin_line(h));
+		lines.push_back("Hash: " + h.hash);
 		if (!h.details.empty())
-			lines.push_back("Details: " + h.details);
+			lines.push_back(h.details);
 		viewer_.open("Details", lines, 26.0f);
 		fb.play(Cue::modal_open);
 	}
 
 	void input_grid(const SectionFrame &f);
 	void input_keyboard(const SectionFrame &f);
+	void input_provider(const SectionFrame &f);
+	static constexpr int kMenuRows = 8;
+	static constexpr float kRowHeight = 64.0f;
+	Rect provider_panel() const;
+	Rect provider_row(int index) const;
+	void draw_provider_menu(const SectionDraw &d) const;
 	void build_hints();
 	const char *action_label(const sr::Hit &h) const;
-	float focus_amount(int i) const;
-	float banners_height() const;
-	float grid_top() const { return kArea.y + kHeaderH + kSearchBoxH + 122.0f + banners_height(); }
-	float view_h() const { return kArea.y + kArea.h - grid_top(); }
+	// Each row uses the same bounds for the focus light, spring and drawing.
+	enum class Zone { Field, Provider, Quick, Cached, Grid };
+	static constexpr int kField = 0, kProvider = 1, kQuick = 2;
+	static constexpr int kCached = kQuick + lib::kQuickCount;
+	int focused_control() const;
+	void layout_controls();
+	Rect cell_rect(int index) const;
+	float grid_top() const { return kArea.y + kHeaderH; }
+	float view_h() const { return kArea.h - kHeaderH; }
 
-	void draw_header(const SectionDraw &d) const;
-	void draw_search_box(const SectionDraw &d) const;
-	void draw_provider_row(const SectionDraw &d) const;
-	void draw_quick_row(const SectionDraw &d) const;
-	void draw_banners(const SectionDraw &d, float top) const;
+	void draw_controls(const SectionDraw &d) const;
+	void draw_status(const SectionDraw &d) const;
 	void draw_grid(const SectionDraw &d, float top) const;
 	void draw_card(const SectionDraw &d, const sr::Hit &h, int index, const Rect &c) const;
 	void draw_state(const SectionDraw &d, const std::string &headline, const std::string &body, bool warning) const;
 	void draw_search(const SectionDraw &d) const;
 	float draw_chip(DrawList &list, float x, float cy, const std::string &text, Color fg) const;
-	void draw_pill(const SectionDraw &d, Button glyph, const std::string &text, float right, float cy, float *left) const;
-	void draw_pills(const SectionDraw &d) const;
-
 	SectionContext &context_;
 	TextViewer viewer_;
 	hui::ui::Keyboard keys_;
@@ -521,7 +552,8 @@ private:
 	hui::HeldStep pages_;
 	HoldRamp ramp_;
 	FocusDepth depth_;
-	FocusDepth chip_depth_;
+	FocusDepth controls_{kCached + 1};
+	std::array<Rect, kCached + 1> bounds_{};
 	Presence search_amount_;
 	bool search_open_ = false;
 	bool search_requested_ = false; // a search has been asked for in this visit; opening the screen alone does not search
@@ -530,8 +562,7 @@ private:
 	std::string request_platform_;
 	lib::QuickSet quick_;
 	lib::Provider provider_ = lib::Provider::TorBox;
-	bool provider_user_chosen_ = false;
-	bool signed_in_providers_valid_ = false;
+	std::string request_provider_;
 	bool started_ = false;
 	bool have_reply_ = false;
 	bool loading_ = false;
@@ -541,20 +572,21 @@ private:
 	uint64_t gen_ = 0;
 	std::vector<const sr::Hit *> visible_;
 	std::vector<lib::Provider> shown_providers_;
-	std::string busy_hash_;
+	std::unordered_set<std::string> pending_;
 	bool want_rail_ = false;
-	bool was_focused_ = false;
+	int matches_ = 0;
 	bool grid_reset_ = false;
+	bool focus_results_ = false;
 	int cells_ = 0;
 	int cell_ = 0;
-	std::string focus_key_, last_focus_;
+	std::string focus_key_;
 	Rect focus_rect_;
-	float time_ = 0.0f;
-	float focus_age_ = 0.0f;
-	int row_ = 0;   // 0 grid, 1 quick chips, 2 provider chips / cached pill, 3 search field
+	Zone zone_ = Zone::Field;
 	int chip_ = 0;
-	int prov_ = 0;
-	bool cached_focus_ = false;
+	bool provider_open_ = false;
+	Presence provider_amount_;
+	int provider_cursor_ = 0, provider_first_ = 0;
+	hui::ui::SpringRect provider_highlight_;
 };
 
 // ---------- update ----------
@@ -562,24 +594,28 @@ private:
 void SearchSection::update(const SectionFrame &f) {
 	const float dt = f.dt;
 	const bool reduced = context_.reduced_motion;
-	time_ += dt;
 	want_rail_ = false;
-	const bool status_known = f.snapshot.status.has();
-	shown_providers_ = signed_in_providers(f.snapshot);
-	signed_in_providers_valid_ = status_known;
-	if (status_known) {
-		if (!started_) {
-			provider_user_chosen_ = false;
-			choose_provider(f.snapshot);
-			started_ = true;
-		} else {
-			choose_provider(f.snapshot);
-		}
+	if (f.snapshot.status.has()) {
+		started_ = true;
+		update_providers(f.snapshot);
+		if (search_requested_ && request_provider_ != provider_id())
+			start_fresh();
 	}
-	shown_providers_ = signed_in_providers(f.snapshot);
-
+	if (zone_ == Zone::Provider && !has_picker())
+		zone_ = Zone::Field;
+	if (zone_ == Zone::Cached && !cached_pill())
+		zone_ = Zone::Quick;
+	layout_controls();
 	rebuild_visible();
-	cells_ = static_cast<int>(visible_.size());
+	if (zone_ == Zone::Grid && !cells_)
+		zone_ = Zone::Field;
+	if (!f.focused || f.pad.nav != hui::Direction::none || search_open_)
+		focus_results_ = false;
+	if (focus_results_ && !loading_) {
+		if (cells_)
+			zone_ = Zone::Grid;
+		focus_results_ = false;
+	}
 
 	if (cells_ > 0) {
 		const Followed card = follow_card(cells_, cell_, focus_key_, [&](int i) { return visible_[static_cast<size_t>(i)]->hash; }, kGridMetrics);
@@ -594,16 +630,15 @@ void SearchSection::update(const SectionFrame &f) {
 		focus_key_.clear();
 	}
 
-	// details viewer takes the pad while open
-	if (viewer_.is_open() && f.focused)
-		viewer_.update(f);
-
-	if (f.focused && !viewer_.is_open()) {
-		if (search_open_) {
+	// The viewer also needs frames for its closing animation after Circle.
+	viewer_.update(f);
+	if (f.focused && !viewer_.visible()) {
+		if (provider_open_)
+			input_provider(f);
+		else if (search_open_)
 			input_keyboard(f);
-		} else {
+		else
 			input_grid(f);
-		}
 	}
 
 	if (grid_reset_) {
@@ -618,6 +653,14 @@ void SearchSection::update(const SectionFrame &f) {
 
 	// motion
 	auto approach = [&](Presence &value, bool open) { value.step(open, dt, reduced); };
+	approach(provider_amount_, provider_open_);
+	if (provider_open_) {
+		const Rect row = provider_row(provider_cursor_);
+		provider_highlight_.target(row);
+		provider_highlight_.update(dt);
+		if (reduced)
+			provider_highlight_.snap(row);
+	}
 	approach(search_amount_, search_open_);
 	if (search_open_ || search_amount_ > 0.02f) {
 		keys_.style.reduced_motion = reduced;
@@ -636,12 +679,11 @@ void SearchSection::update(const SectionFrame &f) {
 		const GridSpan near = visible_span(cells_, kGridMetrics, scroll_.offset(), view_h_px, 2.0f * (kCardH + kGapY));
 		depth_.window(near.first, near.last);
 	}
-	depth_.focus(f.focused && row_ == 0 && cells_ > 0 && !search_open_ && !viewer_.visible() ? cell_ : -1);
+	const bool active = f.focused && !want_rail_ && !dialog_open();
+	depth_.focus(active && zone_ == Zone::Grid && cells_ ? cell_ : -1);
 	depth_.update(dt, reduced);
-	if (chip_depth_.count() != lib::kQuickCount)
-		chip_depth_.resize(lib::kQuickCount);
-	chip_depth_.focus(f.focused && row_ == 1 && !search_open_ && !viewer_.visible() ? chip_ : -1);
-	chip_depth_.update(dt, reduced);
+	controls_.focus(active ? focused_control() : -1);
+	controls_.update(dt, reduced);
 
 	if (cells_ > 0) {
 		const float content = kGridMetrics.content_height(cells_);
@@ -652,17 +694,12 @@ void SearchSection::update(const SectionFrame &f) {
 	if (reduced)
 		scroll_.position.snap(scroll_.position.target);
 
-	if (focus_key_ != last_focus_) {
-		last_focus_ = focus_key_;
-		focus_age_ = 0.0f;
-	}
-	focus_age_ += dt;
-
 	focus_rect_ = {};
-	if (f.focused && row_ == 0 && cells_ > 0 && !search_open_) {
-		const Rect c{kArea.x + (kArea.w - 2.0f * kCardW - kGapX) / 2.0f + static_cast<float>(cell_ % 2) * (kCardW + kGapX),
-		             grid_top() + static_cast<float>(cell_ / 2) * (kCardH + kGapY) - scroll_.offset(), kCardW, kCardH};
-		const float y0 = std::max(c.y, kArea.y), y1 = std::min(c.y + c.h, kArea.y + kArea.h);
+	if (controls_.focused() >= 0)
+		focus_rect_ = bounds_[controls_.focused()];
+	else if (depth_.focused() >= 0) {
+		const Rect c = cell_rect(cell_);
+		const float y0 = std::max(c.y, grid_top()), y1 = std::min(c.y + c.h, kArea.y + kArea.h);
 		focus_rect_ = {c.x, y0, c.w, std::max(y1 - y0, 0.0f)};
 	}
 	build_hints();
@@ -673,11 +710,34 @@ void SearchSection::input_keyboard(const SectionFrame &f) {
 	const hui::ui::Event ev = keys_.handle(pad, f.feedback);
 	if (ev == hui::ui::Event::activated) {
 		search_open_ = false;
-		row_ = 0;
+		zone_ = Zone::Field;
+		focus_results_ = true;
 		reset_focus();
-		if (search_requested_ || !sr::request_query(query_, quick_).empty() || !sr::request_platform(query_, quick_).empty())
+		if (search_requested_ || quick_.any() || !sr::request_query(query_, quick_).empty())
 			start_fresh();
 	}
+}
+
+void SearchSection::input_provider(const SectionFrame &f) {
+	const int step = f.pad.nav == hui::Direction::up ? -1 : f.pad.nav == hui::Direction::down ? 1 : 0;
+	const int last = static_cast<int>(shown_providers_.size()) - 1;
+	const int next = std::clamp(provider_cursor_ + step, 0, last);
+	if (next != provider_cursor_) {
+		provider_cursor_ = next;
+		provider_first_ = std::clamp(provider_first_, next - kMenuRows + 1, next);
+		f.feedback.play(Cue::focus);
+	}
+	if (!f.pad.is_pressed(hui::Action::confirm))
+		return;
+	provider_open_ = false;
+	f.feedback.play(Cue::select);
+	const auto selected = shown_providers_[provider_cursor_];
+	context_.prefs.search_provider = lib::provider_id(selected);
+	if (selected == provider_)
+		return;
+	provider_ = selected;
+	if (search_requested_)
+		start_fresh();
 }
 
 void SearchSection::input_grid(const SectionFrame &f) {
@@ -689,127 +749,90 @@ void SearchSection::input_grid(const SectionFrame &f) {
 		return;
 	}
 	if (pad.is_pressed(Action::north)) {
-		open_search(f.feedback);
-		return;
-	}
-	if (row_ == 3) {
-		if (pad.nav == Direction::down) {
-			row_ = 2;
-			cached_focus_ = false;
-			f.feedback.play(Cue::focus);
-		} else if (pad.is_pressed(Action::confirm)) {
+		if (zone_ == Zone::Grid && cells_)
+			open_details(*visible_[cell_], f.feedback);
+		else
 			open_search(f.feedback);
-		}
 		return;
 	}
-	if (row_ == 2) {
-		// provider chips on the left (when more than one account is signed in), Cached only pill on the right
-		const int n = shown_providers_.size() >= 2 ? static_cast<int>(shown_providers_.size()) : 0;
-		const bool pill = cached_pill();
-		if (!pill)
-			cached_focus_ = false;
-		if (pad.nav == Direction::up) {
-			row_ = 3;
-			cached_focus_ = false;
+
+	if (zone_ != Zone::Grid || !cells_) {
+		const int before = focused_control();
+		switch (pad.nav) {
+		case Direction::left:
+			if (zone_ == Zone::Provider) {
+				zone_ = Zone::Field;
+			} else if (zone_ == Zone::Cached) {
+				zone_ = Zone::Quick;
+				chip_ = lib::kQuickCount - 1;
+			} else if (zone_ == Zone::Quick && chip_ > 0) {
+				--chip_;
+			} else {
+				want_rail_ = true;
+			}
+			break;
+		case Direction::right:
+			if (zone_ == Zone::Field && has_picker()) {
+				zone_ = Zone::Provider;
+			} else if (zone_ == Zone::Quick) {
+				if (chip_ + 1 < lib::kQuickCount)
+					++chip_;
+				else if (cached_pill())
+					zone_ = Zone::Cached;
+			}
+			break;
+		case Direction::up:
+			if (zone_ == Zone::Cached && has_picker())
+				zone_ = Zone::Provider;
+			else if (zone_ != Zone::Provider)
+				zone_ = Zone::Field;
+			break;
+		case Direction::down:
+			if (zone_ == Zone::Field)
+				zone_ = Zone::Quick;
+			else if (zone_ == Zone::Provider)
+				zone_ = cached_pill() ? Zone::Cached : Zone::Quick;
+			else if (cells_)
+				zone_ = Zone::Grid;
+			break;
+		default: break;
+		}
+		if (focused_control() != before)
 			f.feedback.play(Cue::focus);
+		if (!pad.is_pressed(Action::confirm))
 			return;
+		switch (zone_) {
+		case Zone::Field:
+			open_search(f.feedback);
+			break;
+		case Zone::Provider: {
+			const auto current = std::find(shown_providers_.begin(), shown_providers_.end(), provider_);
+			provider_cursor_ = static_cast<int>(current - shown_providers_.begin());
+			provider_first_ = std::max(0, provider_cursor_ - kMenuRows + 1);
+			provider_highlight_.snap(provider_row(provider_cursor_));
+			provider_open_ = true;
+			f.feedback.play(Cue::modal_open);
+			break;
 		}
-		if (cached_focus_) {
-			if (pad.nav == Direction::left) {
-				cached_focus_ = false;
-				prov_ = std::max(n - 1, 0);
-				f.feedback.play(Cue::focus);
-			}
-		} else if (n > 0) {
-			prov_ = std::clamp(prov_, 0, n - 1);
-			if (pad.nav == Direction::left) {
-				if (prov_ > 0) {
-					prov_--;
-					f.feedback.play(Cue::focus);
-				}
-			} else if (pad.nav == Direction::right) {
-				if (prov_ + 1 < n) {
-					prov_++;
-					f.feedback.play(Cue::focus);
-				} else if (pill) {
-					cached_focus_ = true;
-					f.feedback.play(Cue::focus);
-				}
-			}
-		} else if (pill && pad.nav == Direction::right) {
-			cached_focus_ = true;
-			f.feedback.play(Cue::focus);
-		}
-		if (pad.nav == Direction::down) {
-			row_ = 1;
-			f.feedback.play(Cue::focus);
-		}
-		if (pad.is_pressed(Action::confirm)) {
-			if (cached_focus_ && pill) {
-				context_.prefs.search_cached_only = !context_.prefs.search_cached_only;
-				f.feedback.play(Cue::select);
-			} else if (n > 0) {
-				const lib::Provider next = shown_providers_[static_cast<size_t>(std::clamp(prov_, 0, n - 1))];
-				if (next != provider_) {
-					provider_ = next;
-					provider_user_chosen_ = true;
-					context_.prefs.search_provider = lib::provider_id(next);
-					reset_focus();
-					f.feedback.play(Cue::select);
-					if (search_requested_)
-						start_search(true);
-				}
-			}
-		}
-		return;
-	}
-	if (row_ == 1) {
-		if (pad.nav == Direction::left) {
-			if (chip_ > 0) {
-				chip_--;
-				f.feedback.play(Cue::focus);
-			}
-		} else if (pad.nav == Direction::right) {
-			if (chip_ + 1 < lib::kQuickCount) {
-				chip_++;
-				f.feedback.play(Cue::focus);
-			}
-		} else if (pad.nav == Direction::up) {
-			row_ = 2;
-			cached_focus_ = false;
-			f.feedback.play(Cue::focus);
-		} else if (pad.nav == Direction::down) {
-			if (cells_ > 0) {
-				row_ = 0;
-				f.feedback.play(Cue::focus);
-			}
-		}
-		if (pad.is_pressed(Action::confirm)) {
+		case Zone::Cached:
+			context_.prefs.search_cached_only = !context_.prefs.search_cached_only;
+			rebuild_visible();
+			reset_focus();
+			f.feedback.play(Cue::select);
+			break;
+		case Zone::Quick:
 			quick_.toggle(static_cast<lib::Quick>(chip_));
 			reset_focus();
 			f.feedback.play(Cue::select);
-			if (started_) {
-				const std::string next_query = sr::request_query(query_, quick_);
-				const std::string next_platform = sr::request_platform(query_, quick_);
-				if (!search_requested_ || next_query != request_query_ || next_platform != request_platform_) {
-					request_query_ = next_query;
-					request_platform_ = next_platform;
-					start_search(true);
-				}
-			}
+			if (!search_requested_ || sr::request_query(query_, quick_) != request_query_ ||
+			    sr::request_platform(query_, quick_) != request_platform_)
+				start_fresh();
+			break;
+		case Zone::Grid: break;
 		}
 		return;
 	}
-	// grid
-	if (cells_ == 0) {
-		if (pad.nav == Direction::up) {
-			row_ = 1;
-			f.feedback.play(Cue::focus);
-		} else if (pad.nav == Direction::left) {
-			want_rail_ = true;
-		}
-		return;
-	}
+
 	int next = cell_;
 	const int step_rows = ramp_.rows();
 	ramp_.update(pad.is_held(Action::up) || pad.stick_y < -0.6f ? -1 : pad.is_held(Action::down) || pad.stick_y > 0.6f ? 1 : 0, f.dt);
@@ -829,7 +852,7 @@ void SearchSection::input_grid(const SectionFrame &f) {
 		if (cell_ >= 2)
 			next = move_rows(cell_, cells_, kGridMetrics, step_rows, -1);
 		else {
-			row_ = 1;
+			zone_ = Zone::Quick;
 			f.feedback.play(Cue::focus);
 		}
 		break;
@@ -846,13 +869,17 @@ void SearchSection::input_grid(const SectionFrame &f) {
 	}
 	if (pad.is_pressed(Action::confirm) && static_cast<size_t>(cell_) < visible_.size())
 		request_action(*visible_[static_cast<size_t>(cell_)], f.feedback);
-	else if (pad.is_pressed(Action::north) && static_cast<size_t>(cell_) < visible_.size())
-		open_details(*visible_[static_cast<size_t>(cell_)], f.feedback);
+
 }
 
 void SearchSection::build_hints() {
 	hints_.clear();
 	keys_hints_.clear();
+	if (provider_open_) {
+		hints_.push_back({Button::dpad, "Choose"});
+		hints_.push_back({Button::cross, "Select"});
+		return;
+	}
 	if (search_open_) {
 		keys_hints_.push_back({Button::cross, "Type"});
 		keys_hints_.push_back({Button::square, "Delete"});
@@ -865,39 +892,27 @@ void SearchSection::build_hints() {
 			hints_.push_back(h);
 		return;
 	}
-	if (row_ == 3) {
-		hints_.push_back({Button::cross, "Search"});
+	switch (zone_) {
+	case Zone::Field: hints_.push_back({Button::cross, "Search"}); break;
+	case Zone::Provider: hints_.push_back({Button::cross, "Choose provider"}); break;
+	case Zone::Cached:
+		hints_.push_back({Button::cross, cached_only_now() ? "Turn off" : "Turn on"});
+		break;
+	case Zone::Quick:
+		hints_.push_back({Button::cross, quick_.has(static_cast<lib::Quick>(chip_)) ? "Turn off" : "Turn on"});
+		break;
+	case Zone::Grid:
+		if (cells_ && !shown_providers_.empty() && !pending_.contains(visible_[cell_]->hash))
+			hints_.push_back({Button::cross, action_label(*visible_[cell_])});
+		break;
+	}
+	if (started_ && !loading_)
 		hints_.push_back({Button::square, "Refresh"});
-		return;
-	}
-	if (row_ == 2 && cached_focus_) {
-		hints_.push_back({Button::cross, context_.prefs.search_cached_only ? "Turn off" : "Turn on"});
-		return;
-	}
-	if (row_ == 1) {
-		hints_.push_back({Button::cross, quick_.has(static_cast<lib::Quick>(std::clamp(chip_, 0, lib::kQuickCount - 1))) ? "Turn off" : "Turn on"});
-		return;
-	}
-	if (row_ == 0 && cells_ > 0 && static_cast<size_t>(cell_) < visible_.size()) {
-		hints_.push_back({Button::cross, action_label(*visible_[static_cast<size_t>(cell_)])});
-		hints_.push_back({Button::triangle, "Details"});
-	}
-	hints_.push_back({Button::square, "Refresh"});
-	hints_.push_back({Button::triangle, "Search"});
-}
-
-float SearchSection::banners_height() const {
-	float h = 0.0f;
-	for (const auto &src : reply_.sources)
-		if (src.second != "ok" && src.second != "skipped")
-			h += kBannerH + 8.0f;
-	return h;
-}
-
-float SearchSection::focus_amount(int i) const {
-	if (depth_.focused() < 0)
-		return 0.0f;
-	return std::clamp((depth_.scale(i) - kNeighbourScale) / (kFocusScale - kNeighbourScale), 0.0f, 1.0f);
+	const bool result = zone_ == Zone::Grid && cells_;
+	if (zone_ != Zone::Field)
+		hints_.push_back({Button::triangle, result ? "Details" : "Search"});
+	if (result && kGridMetrics.content_height(cells_) > view_h())
+		hints_.push_back({Button::l2, "Page", Button::r2});
 }
 
 const char *SearchSection::action_label(const sr::Hit &h) const {
@@ -910,156 +925,174 @@ const char *SearchSection::action_label(const sr::Hit &h) const {
 
 float SearchSection::draw_chip(DrawList &list, float x, float cy, const std::string &text, Color fg) const {
 	const hui::ui::FontRef &font = context_.fonts.semibold;
-	const float w = font.measure(text, 22.0f) + 26.0f;
-	chip_fill(list, {x, cy - 16.0f, w, 32.0f}, 16.0f, fg);
-	hui::ui::text(list, font, text, x + w / 2.0f, baseline(cy, 22.0f), 22.0f, fg, Align::center);
+	const float w = font.measure(text, 24.0f) + 24.0f;
+	chip_fill(list, {x, cy - 18.0f, w, 36.0f}, 18.0f, fg);
+	hui::ui::text(list, font, text, x + w / 2.0f, baseline(cy, 24.0f), 24.0f, fg, Align::center);
 	return w;
 }
 
-void SearchSection::draw_pill(const SectionDraw &d, Button glyph, const std::string &text, float right, float cy, float *left) const {
-	const Tokens &k = tokens();
-	const hui::ui::FontRef &font = context_.fonts.semibold;
-	const float gsize = 34.0f;
-	const float gw = hui::ui::button_width(glyph, gsize);
-	const float w = 18.0f + gw + 12.0f + font.measure(text, 24.0f) + 22.0f;
-	const Rect r{right - w, cy - 26.0f, w, 52.0f};
-	d.list.bordered_rect(r, 26.0f, k.raised.with_alpha(0.9f), 1.5f, k.line);
-	hui::ui::GlyphStyle style = hui::ui::GlyphStyle::dark();
-	hui::ui::draw_button(d.list, context_.fonts, style, glyph, r.x + 18.0f, cy, gsize);
-	hui::ui::text(d.list, font, text, r.x + 18.0f + gw + 12.0f, baseline(cy, 24.0f), 24.0f, k.text);
-	*left = r.x;
-}
-
-void SearchSection::draw_pills(const SectionDraw &d) const {
-	float left = kArea.x + kArea.w;
-	draw_pill(d, Button::square, "Refresh", kArea.x + kArea.w, kArea.y + 30.0f, &left);
-	float l2 = left;
-	draw_pill(d, Button::triangle, "Search", left - 14.0f, kArea.y + 30.0f, &l2);
-}
-
-void SearchSection::draw_header(const SectionDraw &d) const {
-	const Tokens &k = tokens();
-	hui::ui::text(d.list, context_.fonts.display, "Search", kArea.x, kArea.y + 42.0f, 38.0f, k.text);
-	draw_pills(d);
-	std::string status;
-	if (loading_) {
-		status = searching_text();
-	} else if (!error_.empty() && !have_reply_) {
-		status = error_;
-	} else if (!refresh_error_.empty()) {
-		status = refresh_error_;
-	} else if (provider_ == lib::Provider::RealDebrid) {
-		status = "Real-Debrid does not check cache";
+int SearchSection::focused_control() const {
+	switch (zone_) {
+	case Zone::Field: return kField;
+	case Zone::Provider: return kProvider;
+	case Zone::Quick: return kQuick + chip_;
+	case Zone::Cached: return kCached;
+	case Zone::Grid: return -1;
 	}
-	if (status.empty() && have_reply_) {
-		if (reply_.generated_at > 0) {
-			const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-			const int64_t age_ms = std::max<int64_t>(0, static_cast<int64_t>(now) - reply_.generated_at * 1000);
-			status = (reply_.cached_from_cache ? "Saved results \xC2\xB7 updated " : "Updated ") + lower(lib::updated_text(age_ms));
-		} else {
-			status = "\xC2\x80";
-			status.clear();
+	return -1;
+}
+
+void SearchSection::layout_controls() {
+	const auto &font = context_.fonts.semibold;
+	const float left = kArea.x + kInset, right = kArea.x + kArea.w - kInset;
+	const float y = kArea.y + 8.0f;
+	constexpr float picker_width = 332.0f;
+	bounds_[kProvider] = {right - picker_width, y, picker_width, 64.0f};
+	bounds_[kField] = {left, y, right - left - (has_picker() ? picker_width + 36.0f : 0.0f), 64.0f};
+	float x = left;
+	for (int i = 0; i < lib::kQuickCount; ++i) {
+		const float w = font.measure(lib::quick_label(static_cast<lib::Quick>(i)), 24.0f) + 40.0f;
+		bounds_[kQuick + i] = {x, y + 88.0f, w, 48.0f};
+		x += w + 14.0f;
+	}
+	// Keep a gap beside the switch even when the label is at full focus scale.
+	const float toggle_width = 16.0f + font.measure("Cached only", 24.0f) + 20.0f + 72.0f + 12.0f;
+	bounds_[kCached] = {right - 214.0f - toggle_width, y + 86.0f, toggle_width, 52.0f};
+}
+
+Rect SearchSection::cell_rect(int index) const {
+	return {kArea.x + kInset + static_cast<float>(index % 2) * (kCardW + kGapX),
+	        grid_top() + static_cast<float>(index / 2) * kGridMetrics.pitch() - scroll_.offset(), kCardW, kCardH};
+}
+
+float focus_amount(const FocusDepth &depth, int i) {
+	if (depth.focused() != i)
+		return 0.0f;
+	return std::clamp((depth.scale(i) - kNeighbourScale) / (kFocusScale - kNeighbourScale), 0.0f, 1.0f);
+}
+
+void SearchSection::draw_controls(const SectionDraw &d) const {
+	const Tokens &k = tokens();
+	const auto &fonts = context_.fonts;
+	Painter paint(d.list, fonts, context_.theme);
+	const auto style = hui::ui::GlyphStyle::dark();
+	{
+		const Rect &r = bounds_[kField];
+		DepthScope scope(d.list, r, controls_, kField);
+		const float f = focus_amount(controls_, kField);
+		d.list.bordered_rect(r, 18.0f, scope.tint(k.raised), 1.5f, k.line);
+		light_surface(d.list, d.light, r, 18.0f);
+		paint.focus_ring(r, 18.0f, f);
+		draw_section_icon(d.list, fonts, SectionId::Search, r.x + 36.0f, r.cy(), 36.0f, mix(k.muted, k.accent, f));
+		const auto &font = query_.empty() ? fonts.regular : fonts.semibold;
+		const std::string label = query_.empty() ? kPlaceholder : query_;
+		hui::ui::text(d.list, font, fitted(font, label, 28.0f, r.w - 136.0f), r.x + 70.0f, baseline(r.cy(), 28.0f),
+		              28.0f, scope.tint(query_.empty() ? k.muted : k.text));
+		if (!dialog_open() && (!d.focused || zone_ != Zone::Grid || !cells_))
+			hui::ui::draw_button(d.list, fonts, style, Button::triangle, r.x + r.w - 54.0f, r.cy(), 36.0f);
+	}
+
+	auto chip = [&](int index, const char *label, bool on) {
+		const Rect &r = bounds_[index];
+		DepthScope scope(d.list, r, controls_, index);
+		const float radius = r.h / 2.0f;
+		if (on)
+			d.list.rounded_rect(r, radius, scope.tint(k.accent));
+		else
+			d.list.bordered_rect(r, radius, scope.tint(k.raised.with_alpha(0.9f)), 1.5f, scope.tint(k.line));
+		paint.focus_ring(r, radius, focus_amount(controls_, index));
+		hui::ui::text(d.list, fonts.semibold, label, r.cx(), baseline(r.cy(), 24.0f), 24.0f,
+		              scope.tint(on ? k.accent_text : k.text), Align::center);
+	};
+	if (has_picker()) {
+		const Rect &r = bounds_[kProvider];
+		DepthScope scope(d.list, r, controls_, kProvider);
+		const float f = focus_amount(controls_, kProvider);
+		d.list.bordered_rect(r, 18.0f, scope.tint(k.raised), 1.5f, k.line);
+		light_surface(d.list, d.light, r, 18.0f);
+		paint.focus_ring(r, 18.0f, f);
+		draw_section_icon(d.list, fonts, lib::section_of(provider_), r.x + 38.0f, r.cy(), 36.0f, scope.tint(k.accent));
+		const auto label = fitted(fonts.semibold, lib::provider_title(provider_), 26.0f, r.w - 132.0f);
+		hui::ui::text(d.list, fonts.semibold, label, r.x + 72.0f, baseline(r.cy(), 26.0f), 26.0f, scope.tint(k.text));
+		const float x = r.x + r.w - 36.0f, dy = provider_open_ ? -5.0f : 5.0f;
+		const Color ink = scope.tint(mix(k.muted, k.accent, f));
+		d.list.line(x - 10.0f, r.cy() - dy, x, r.cy() + dy, 3.5f, ink);
+		d.list.line(x, r.cy() + dy, x + 10.0f, r.cy() - dy, 3.5f, ink);
+	}
+	for (int i = 0; i < lib::kQuickCount; ++i) {
+		const auto filter = static_cast<lib::Quick>(i);
+		chip(kQuick + i, lib::quick_label(filter), quick_.has(filter));
+	}
+
+	// The open menu covers the right side of the filter bar.
+	if (provider_open_)
+		return;
+	const Rect &r = bounds_[kCached];
+	if (cached_pill()) {
+		DepthScope scope(d.list, r, controls_, kCached);
+		paint.focus_ring(r, r.h / 2.0f, focus_amount(controls_, kCached));
+		hui::ui::text(d.list, fonts.semibold, "Cached only", r.x + 16.0f, baseline(r.cy(), 24.0f), 24.0f, scope.tint(k.text));
+		paint.toggle({r.x + r.w - 84.0f, r.cy() - 19.0f, 72.0f, 38.0f}, cached_only_now() ? 1.0f : 0.0f, {});
+	} else if (started_) {
+		const std::string note = shown_providers_.empty() ? "Sign in to add results" : std::string("No cache checks on ") + lib::provider_title(provider_);
+		const Rect &last = bounds_[kCached - 1];
+		const float room = r.x + r.w - last.x - last.w - 36.0f;
+		hui::ui::text(d.list, fonts.regular, fitted(fonts.regular, note, 24.0f, room), r.x + r.w, baseline(r.cy(), 24.0f), 24.0f, k.muted, Align::right);
+	}
+
+	const Rect refresh{kArea.x + kArea.w - kInset - 184.0f, r.y, 184.0f, r.h};
+	if (started_ && !loading_) {
+		d.list.bordered_rect(refresh, 26.0f, k.raised.with_alpha(0.9f), 1.5f, k.line);
+		hui::ui::draw_button(d.list, fonts, style, Button::square, refresh.x + 18.0f, r.cy(), 34.0f);
+		hui::ui::text(d.list, fonts.semibold, "Refresh", refresh.x + 64.0f, baseline(r.cy(), 24.0f), 24.0f, k.text);
+	} else if (loading_) {
+		for (int i = 0; i < 3; ++i) {
+			const float pulse = context_.reduced_motion ? 0.7f : 0.45f + 0.55f * hui::ui::breathe(d.time + i * 0.16f, 1.0f);
+			d.list.circle(refresh.cx() + (i - 1) * 18.0f, refresh.cy(), 5.0f, k.accent.with_alpha(pulse));
 		}
 	}
-	if (!status.empty())
-		hui::ui::text(d.list, context_.fonts.regular, fitted(context_.fonts.regular, status, 24.0f, kArea.w - 380.0f), kArea.x, kArea.y + 76.0f, 24.0f, k.muted);
 }
 
-void SearchSection::draw_search_box(const SectionDraw &d) const {
+void SearchSection::draw_status(const SectionDraw &d) const {
+	if (!have_reply_)
+		return;
 	const Tokens &k = tokens();
-	const Rect box{kArea.x, kArea.y + kHeaderH, kArea.w, kSearchBoxH};
-	Painter paint(d.list, context_.fonts, context_.theme);
-	const bool focused = row_ == 3 && !search_open_;
-	paint.field(box, query_, false, hui::ui::Look{focused ? 1.0f : 0.0f, 0.0f, false});
-	if (query_.empty())
-		hui::ui::text(d.list, context_.fonts.regular, "Search games, releases, title IDs", box.x + 24.0f,
-		              baseline(box.cy(), 26.0f), 26.0f, k.muted);
+	const auto &font = context_.fonts.regular;
+	const float x = kArea.x + kInset, right = kArea.x + kArea.w - kInset;
+	const float cy = grid_top() - 32.0f;
+	std::string status;
+	if (cells_) {
+		status = std::to_string(cells_) + (cells_ == 1 ? " result" : " results");
+		if (loading_) {
+			status += kDot;
+			status += "Refreshing…";
+		} else if (reply_.generated_at > 0) {
+			const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+			const int64_t seconds = std::max<int64_t>(0, now - reply_.generated_at);
+			status += kDot;
+			if (seconds >= 86400)
+				status += "Updated " + lib::format_date(reply_.generated_at * 1000, false);
+			else
+				status += lib::updated_text(seconds * 1000);
+		}
+		hui::ui::text(d.list, font, status, x, baseline(cy, 24.0f), 24.0f, k.muted);
+	}
+	std::vector<std::string> warnings;
+	if (!refresh_error_.empty())
+		warnings.push_back("Refresh failed. " + refresh_error_);
 	else
-		hui::ui::text(d.list, context_.fonts.semibold, fitted(context_.fonts.semibold, query_, 26.0f, box.w - 48.0f),
-		              box.x + 24.0f, baseline(box.cy(), 26.0f), 26.0f, k.text);
-}
-
-void SearchSection::draw_provider_row(const SectionDraw &d) const {
-	const Tokens &k = tokens();
-	const hui::ui::FontRef &font = context_.fonts.semibold;
-	const float cy = kArea.y + kHeaderH + kSearchBoxH + 28.0f;
-	float x = kArea.x;
-	const bool any_signed = !shown_providers_.empty();
-	for (size_t i = 0; shown_providers_.size() >= 2 && i < shown_providers_.size(); i++) {
-		const lib::Provider p = shown_providers_[i];
-		const bool on = p == provider_;
-		const bool focus = row_ == 2 && !cached_focus_ && static_cast<int>(i) == std::clamp(prov_, 0, static_cast<int>(shown_providers_.size()) - 1);
-		const std::string label = lib::provider_title(p);
-		const float w = font.measure(label, 24.0f) + 48.0f;
-		const Rect r{x, cy - 24.0f, w, 48.0f};
-		if (on)
-			d.list.rounded_rect(r, 24.0f, k.accent);
-		else
-			d.list.bordered_rect(r, 24.0f, k.raised.with_alpha(0.9f), 1.5f, k.line);
-		if (focus)
-			d.list.bordered_rect(r, 24.0f, Color{0, 0, 0, 0}, 2.5f, k.accent);
-		hui::ui::text(d.list, font, label, r.cx(), baseline(r.cy(), 24.0f), 24.0f, on ? k.accent_text : k.text, Align::center);
-		x += w + 10.0f;
-	}
-	if (!any_signed)
-		hui::ui::text(d.list, context_.fonts.regular, "Sign in to TorBox, Real-Debrid or Premiumize to check cache.", x, baseline(cy, 22.0f), 22.0f, k.muted);
-	// Cached only pill on the right, for TorBox and Premiumize
-	if (cached_pill()) {
-		const std::string label = std::string("Cached only: ") + (context_.prefs.search_cached_only ? "On" : "Off");
-		const float w = font.measure(label, 22.0f) + 44.0f;
-		const Rect r{kArea.x + kArea.w - w, cy - 22.0f, w, 44.0f};
-		const bool on = context_.prefs.search_cached_only;
-		if (on)
-			d.list.rounded_rect(r, 22.0f, k.accent);
-		else
-			d.list.bordered_rect(r, 22.0f, k.raised.with_alpha(0.9f), 1.5f, k.line);
-		if (row_ == 2 && cached_focus_)
-			d.list.bordered_rect(r, 22.0f, Color{0, 0, 0, 0}, 2.5f, k.accent);
-		hui::ui::text(d.list, font, label, r.cx(), baseline(r.cy(), 22.0f), 22.0f, on ? k.accent_text : k.text, Align::center);
-	}
-}
-
-void SearchSection::draw_quick_row(const SectionDraw &d) const {
-	const Tokens &k = tokens();
-	const hui::ui::FontRef &font = context_.fonts.semibold;
-	const float cy = kArea.y + kHeaderH + kSearchBoxH + 82.0f;
-	const float size = 22.0f, h = 44.0f, pad = 18.0f, gap = 8.0f;
-	float x = kArea.x;
-	for (int i = 0; i < lib::kQuickCount; i++) {
-		const std::string label = lib::quick_label(static_cast<lib::Quick>(i));
-		const float w = font.measure(label, size) + 2.0f * pad;
-		const Rect r{x, cy - h / 2.0f, w, h};
-		const bool on = quick_.has(static_cast<lib::Quick>(i));
-		const bool focus = row_ == 1 && chip_ == i;
-		DepthScope scope(d.list, r, chip_depth_, i);
-		if (on)
-			d.list.rounded_rect(r, h / 2.0f, scope.tint(k.accent));
-		else
-			d.list.bordered_rect(r, h / 2.0f, scope.tint(k.raised.with_alpha(0.9f)), 1.5f, scope.tint(k.line));
-		if (focus)
-			d.list.bordered_rect(r, h / 2.0f, Color{0, 0, 0, 0}, 2.5f, k.accent);
-		hui::ui::text(d.list, font, label, r.cx(), baseline(r.cy(), size), size, scope.tint(on ? k.accent_text : k.text), Align::center);
-		x += w + gap;
-	}
-}
-
-void SearchSection::draw_banners(const SectionDraw &d, float top) const {
-	const Tokens &k = tokens();
-	float y = top;
-	for (const auto &src : reply_.sources) {
-		if (src.second == "ok" || src.second == "skipped")
-			continue;
-		const Rect r{kArea.x, y, kArea.w, kBannerH};
-		d.list.bordered_rect(r, 14.0f, k.danger.with_alpha(0.10f), 1.5f, k.danger.with_alpha(0.5f));
-		const std::string text = source_label(src.first) + " " + source_failure(src.second) + ". Results from the other source are shown.";
-		hui::ui::text(d.list, context_.fonts.semibold, fitted(context_.fonts.semibold, text, 24.0f, r.w - 40.0f), r.x + 20.0f, baseline(r.cy(), 24.0f), 24.0f, k.danger);
-		y += kBannerH + 8.0f;
-	}
+		for (const auto &[name, state] : reply_.sources)
+			if (state != "ok" && state != "skipped")
+				warnings.push_back(source_label(name) + " " + source_failure(state));
+	if (warnings.empty())
+		return;
+	const float room = right - x - font.measure(status, 24.0f) - 32.0f;
+	hui::ui::text(d.list, font, fitted(font, joined(warnings), 24.0f, room), right, baseline(cy, 24.0f), 24.0f, k.danger, Align::right);
 }
 
 void SearchSection::draw_card(const SectionDraw &d, const sr::Hit &h, int index, const Rect &c) const {
 	const Tokens &k = tokens();
-	const float f = focus_amount(index);
+	const float f = focus_amount(depth_, index);
 	DepthScope scope(d.list, c, depth_, index);
 	Painter paint(d.list, context_.fonts, context_.theme);
 	paint.panel(c);
@@ -1068,13 +1101,25 @@ void SearchSection::draw_card(const SectionDraw &d, const sr::Hit &h, int index,
 	light_surface(d.list, d.light, c, context_.theme.radius_card);
 	paint.focus_ring(c, context_.theme.radius_card, f);
 
-	const float tx = c.x + 24.0f, tw = c.w - 48.0f;
-	const hui::ui::FontRef &font = context_.fonts.semibold;
-	std::vector<std::string> lines = wrap_name(font, h.title, 26.0f, tw, 2);
-	float ty = c.y + 30.0f;
+	const auto &font = context_.fonts.semibold;
+	const Rect tile{c.x + 24.0f, c.cy() - 48.0f, 100.0f, 96.0f};
+	const std::string fmt = format_badge(h);
+	const Color ink = scope.tint(mix(k.muted, k.accent, 0.35f + 0.65f * f));
+	d.list.rounded_rect(tile, 20.0f, scope.tint(mix(k.raised, k.accent, 0.12f * f)));
+	const float icon_y = tile.cy() - (fmt.empty() ? 0.0f : 15.0f);
+	if (sr::installable(h) || fmt == "FFPKG" || fmt == "FPKG" || fmt == "PKG")
+		draw_section_icon(d.list, context_.fonts, SectionId::Install, tile.cx(), icon_y, 46.0f, ink);
+	else
+		util::draw_folder_glyph(d.list, tile.cx(), icon_y, ink);
+	if (!fmt.empty())
+		hui::ui::text(d.list, font, fitted(font, fmt, 24.0f, tile.w - 8.0f), tile.cx(), tile.cy() + 33.0f, 24.0f, ink, Align::center);
+
+	const float tx = tile.x + tile.w + 20.0f, tw = c.x + c.w - 24.0f - tx;
+	const auto lines = wrap_name(font, h.title, 28.0f, tw, 2);
+	float ty = c.y + (lines.size() == 1 ? 50.0f : 36.0f);
 	for (const std::string &line : lines) {
-		hui::ui::text(d.list, font, line, tx, ty, 26.0f, scope.tint(k.text));
-		ty += 30.0f;
+		hui::ui::text(d.list, font, line, tx, ty, 28.0f, scope.tint(k.text));
+		ty += 31.0f;
 	}
 	std::vector<std::string> meta;
 	if (h.size != lib::kUnknown)
@@ -1085,33 +1130,33 @@ void SearchSection::draw_card(const SectionDraw &d, const sr::Hit &h, int index,
 		meta.push_back(h.date);
 	else if (!h.age_text.empty())
 		meta.push_back(h.age_text);
-	hui::ui::text(d.list, context_.fonts.regular, fitted(context_.fonts.regular, joined(meta), 24.0f, tw), tx, c.y + 96.0f, 24.0f, scope.tint(k.muted));
+	const auto &regular = context_.fonts.regular;
+	hui::ui::text(d.list, regular, fitted(regular, joined(meta), 24.0f, tw), tx, c.y + (lines.size() == 1 ? 89.0f : 100.0f), 24.0f, scope.tint(k.muted));
 
+	const float cy = c.y + c.h - 34.0f;
+	const bool busy = pending_.contains(h.hash);
+	const std::string state = busy ? "Adding…" : cache_label(h);
+	const float badge_x = tx + tw - font.measure(state, 24.0f) - 24.0f;
+	draw_chip(d.list, badge_x, cy, state, scope.tint(busy ? k.accent : cache_color(h)));
 	float x = tx;
-	const float cy = c.y + c.h - 30.0f;
-	const std::string fmt = format_badge(h);
-	if (!fmt.empty())
-		x += draw_chip(d.list, x, cy, fmt, scope.tint(k.accent)) + 8.0f;
 	const std::string tid = title_id_badge(h);
 	if (!tid.empty())
-		x += draw_chip(d.list, x, cy, tid, scope.tint(k.muted)) + 8.0f;
-	const float cache_w = font.measure(cache_label(h), 22.0f) + 26.0f;
-	hui::ui::text(d.list, context_.fonts.regular, fitted(context_.fonts.regular, origin_line(h), 22.0f, std::max(c.x + c.w - 24.0f - cache_w - 10.0f - x, 0.0f)),
-	              x, baseline(cy, 22.0f), 22.0f, scope.tint(k.muted));
-	draw_chip(d.list, c.x + c.w - 24.0f - cache_w, cy, cache_label(h), scope.tint(cache_color(h)));
+		x += draw_chip(d.list, x, cy, tid, scope.tint(k.muted)) + 12.0f;
+	const float room = badge_x - x - 12.0f;
+	if (room > 36.0f) {
+		const auto origin = origin_line(h);
+		const auto source = regular.measure(origin, 24.0f) <= room || h.source.empty() ? origin : source_label(h.source);
+		hui::ui::text(d.list, regular, fitted(regular, source, 24.0f, room), x, baseline(cy, 24.0f), 24.0f, scope.tint(k.muted));
+	}
 }
 
 void SearchSection::draw_grid(const SectionDraw &d, float top) const {
 	const float bottom = kArea.y + kArea.h;
 	const float scroll = scroll_.offset();
-	const float x0 = kArea.x - 24.0f, w = kArea.w + 48.0f;
+	const float x0 = kArea.x - kInset, w = kArea.w + 2.0f * kInset;
 	const int focused = depth_.focused();
 	const int cells = std::min(cells_, static_cast<int>(visible_.size()));
 	const GridSpan on_screen = visible_span(cells, kGridMetrics, scroll, bottom - top, kCardH + kGapY);
-	auto cell_rect = [&](int i) {
-		return Rect{kArea.x + (kArea.w - 2.0f * kCardW - kGapX) / 2.0f + static_cast<float>(i % 2) * (kCardW + kGapX),
-		            top + static_cast<float>(i / 2) * (kCardH + kGapY) - scroll, kCardW, kCardH};
-	};
 	auto draw_cards = [&](float y0, float y1) {
 		d.list.push_clip({x0, y0, w, y1 - y0});
 		for (int pass = 0; pass < 2; pass++) {
@@ -1134,19 +1179,67 @@ void SearchSection::draw_grid(const SectionDraw &d, float top) const {
 }
 
 void SearchSection::draw_state(const SectionDraw &d, const std::string &headline, const std::string &body, bool warning) const {
+	if (search_open_)
+		return;
 	const Tokens &k = tokens();
 	// Inline under the filters, without a panel over the results area.
 	const float cx = kArea.cx();
-	const float icon_y = grid_top() + 46.0f;
-	d.list.circle(cx, icon_y, 34.0f, k.accent.with_alpha(0.12f));
-	d.list.ring(cx, icon_y, 34.0f, 2.0f, k.accent.with_alpha(0.45f));
+	const float icon_y = grid_top() + view_h() * 0.30f;
+	const Color ink = warning ? k.danger : k.accent;
+	d.list.circle(cx, icon_y, 50.0f, ink.with_alpha(0.12f));
+	d.list.ring(cx, icon_y, 50.0f, 2.0f, ink.with_alpha(0.45f));
 	if (warning)
-		draw_warning_icon(d.list, cx, icon_y, 34.0f, k.danger);
+		draw_warning_icon(d.list, cx, icon_y, 50.0f, ink);
 	else
-		draw_section_icon(d.list, context_.fonts, SectionId::Search, cx, icon_y, 34.0f, k.accent);
-	hui::ui::text(d.list, context_.fonts.display, headline, cx, icon_y + 74.0f, 34.0f, k.text, Align::center);
-	if (!body.empty())
-		hui::ui::paragraph(d.list, context_.fonts.regular, body, cx, icon_y + 116.0f, 26.0f, std::min(kArea.w - 120.0f, 900.0f), 36.0f, k.muted, 3, Align::center);
+		draw_section_icon(d.list, context_.fonts, SectionId::Search, cx, icon_y, 54.0f, ink);
+	hui::ui::text(d.list, context_.fonts.display, headline, cx, icon_y + 110.0f, 38.0f, k.text, Align::center);
+	hui::ui::paragraph(d.list, context_.fonts.regular, body, cx, icon_y + 160.0f, 26.0f, 920.0f, 36.0f, k.muted, 3, Align::center);
+}
+
+Rect SearchSection::provider_panel() const {
+	const Rect &button = bounds_[kProvider];
+	const int count = std::min(kMenuRows, static_cast<int>(shown_providers_.size()));
+	return {button.x, button.y + button.h + 14.0f, button.w, 32.0f + count * kRowHeight};
+}
+
+Rect SearchSection::provider_row(int index) const {
+	const Rect panel = provider_panel();
+	return {panel.x + 16.0f, panel.y + 16.0f + (index - provider_first_) * kRowHeight, panel.w - 32.0f, kRowHeight};
+}
+
+void SearchSection::draw_provider_menu(const SectionDraw &d) const {
+	const Tokens &k = tokens();
+	const float a = util::shown(provider_amount_);
+	DrawList &list = d.overlay;
+	const Rect panel = provider_panel();
+	util::push_panel(list, panel, a, context_.reduced_motion);
+	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
+	glass_panel(list, paint, context_.glass_theme, panel);
+	util::panel_content(list, a);
+	const Rect pill = provider_highlight_.value();
+	list.shadow({pill.x, pill.y + 4.0f, pill.w, pill.h}, 16.0f, 16.0f, k.accent.with_alpha(0.25f));
+	list.rounded_rect(pill, 16.0f, k.accent);
+	const int count = static_cast<int>(shown_providers_.size());
+	for (int i = provider_first_; i < std::min(count, provider_first_ + kMenuRows); ++i) {
+		const Rect row = provider_row(i);
+		const auto p = shown_providers_[i];
+		const float under = util::smooth01(1.0f - std::fabs(pill.cy() - row.cy()) / 60.0f);
+		const auto label = fitted(context_.fonts.semibold, lib::provider_title(p), 26.0f, row.w - 88.0f);
+		hui::ui::text(list, context_.fonts.semibold, label, row.x + 24.0f, baseline(row.cy(), 26.0f), 26.0f,
+		              mix(k.text, k.accent_text, under));
+		if (p == provider_) {
+			const float x = row.x + row.w - 36.0f, y = row.cy();
+			const Color ink = under > 0.5f ? k.accent_text : k.accent;
+			list.line(x - 11.0f, y, x - 3.0f, y + 8.0f, 4.0f, ink);
+			list.line(x - 3.0f, y + 8.0f, x + 12.0f, y - 9.0f, 4.0f, ink);
+		}
+	}
+	if (count > kMenuRows) {
+		const float step = kMenuRows * kRowHeight / count;
+		list.rounded_rect({panel.x + panel.w - 10.0f, panel.y + 16.0f + provider_first_ * step, 4.0f, kMenuRows * step}, 2.0f, k.accent);
+	}
+	list.pop_transform();
+	list.pop_opacity();
 }
 
 void SearchSection::draw_search(const SectionDraw &d) const {
@@ -1159,10 +1252,18 @@ void SearchSection::draw_search(const SectionDraw &d) const {
 	glass_panel(list, paint, context_.glass_theme, P, 1.0f);
 	util::panel_content(list, a);
 	const Rect field{P.x + 28.0f, P.y + 24.0f, P.w - 56.0f, 60.0f};
-	const bool caret = std::fmod(d.time, 1.0f) < 0.6f && search_open_;
-	paint.field(field, query_, caret, hui::ui::Look{search_open_ ? 1.0f : 0.0f, 0.0f, false});
+	const bool caret = search_open_ && (context_.reduced_motion || std::fmod(d.time, 1.0f) < 0.6f);
+	// Show the end of long edits beside the caret. Painter::field draws the value itself.
+	std::string edit = query_;
+	while (!edit.empty() && context_.fonts.regular.measure(edit, 24.0f) > field.w - 50.0f) {
+		size_t next = 1;
+		while (next < edit.size() && (static_cast<unsigned char>(edit[next]) & 0xC0) == 0x80)
+			++next;
+		edit.erase(0, next);
+	}
+	paint.field(field, edit, caret && !edit.empty(), hui::ui::Look{search_open_ ? 1.0f : 0.0f, 0.0f, false});
 	if (query_.empty())
-		hui::ui::text(list, context_.fonts.regular, "Search games, releases, title IDs", field.x + 22.0f, baseline(field.cy(), 26.0f), 26.0f, k.muted);
+		hui::ui::text(list, context_.fonts.regular, kPlaceholder, field.x + 22.0f, baseline(field.cy(), 26.0f), 26.0f, k.muted);
 	hui::ui::Canvas canvas{list, context_.fonts, d.glass_texture, d.time};
 	keys_.draw(canvas);
 	list.pop_transform();
@@ -1170,35 +1271,31 @@ void SearchSection::draw_search(const SectionDraw &d) const {
 }
 
 void SearchSection::draw(const SectionDraw &d) const {
-	const Tokens &k = tokens();
-	draw_header(d);
-	draw_search_box(d);
-	draw_provider_row(d);
-	draw_quick_row(d);
-	const float top = grid_top();
-	draw_banners(d, kArea.y + kHeaderH + kSearchBoxH + 122.0f);
+	const float overlay = std::max(util::shown(search_amount_), viewer_.shown());
+	d.list.push_opacity(1.0f - util::kUnderFade * overlay);
+	draw_controls(d);
+	draw_status(d);
 	if (cells_ > 0) {
-		draw_grid(d, top);
+		draw_grid(d, grid_top());
 	} else if (loading_) {
-		const std::string full = searching_text();
-		const std::string text = fitted(context_.fonts.semibold, full, 30.0f, kArea.w - 140.0f);
-		const float cx = kArea.cx(), cy = grid_top() + 72.0f;
-		const float w = context_.fonts.semibold.measure(text, 30.0f);
-		for (int i = 0; i < 3; i++) {
-			const float pulse = context_.reduced_motion ? 0.7f : 0.45f + 0.55f * hui::ui::breathe(d.time * 1.1f + static_cast<float>(i) * 0.16f, 1.0f);
-			d.list.circle(cx - w / 2.0f - 22.0f + static_cast<float>(i) * 14.0f, cy - 2.0f, 4.0f, k.accent.with_alpha(0.8f * pulse));
-		}
-		hui::ui::text(d.list, context_.fonts.semibold, text, cx + 10.0f, baseline(cy, 30.0f), 30.0f, k.muted, Align::center);
+		draw_state(d, "Searching…", searching_text(), false);
 	} else if (!error_.empty() && !have_reply_) {
 		draw_state(d, "Search is unavailable", error_, true);
+	} else if (have_reply_ && reply_.hits.empty() &&
+	           std::any_of(reply_.sources.begin(), reply_.sources.end(), [](const auto &s) { return s.second != "skipped"; }) &&
+	           std::none_of(reply_.sources.begin(), reply_.sources.end(), [](const auto &s) { return s.second == "ok"; })) {
+		draw_state(d, "Sources unavailable", "Try refreshing in a moment.", true);
+	} else if (have_reply_ && matches_ > 0 && cached_only_now()) {
+		const std::string count = std::to_string(matches_) + (matches_ == 1 ? " match" : " matches");
+		draw_state(d, "No cached results", "Turn off Cached only to see " + count + ".", false);
 	} else if (have_reply_) {
-		if (!query_.empty() || quick_.any())
-			draw_state(d, "No matches for these filters", query_.empty() ? std::string("No results match the filters that are on.") : "No results match \"" + query_ + "\".", false);
-		else
-			draw_state(d, "No results", "Nothing was found on Knaben or BTDigg for this search.", false);
+		draw_state(d, "No matches", quick_.any() ? "Try a different name or turn off a filter." : "Try another game name or title ID.", false);
 	} else {
-		draw_state(d, "Search games", "Type a game name or choose a quick filter to search.", false);
+		draw_state(d, "Find a game", "Enter a name or choose a quick filter to start searching.", false);
 	}
+	d.list.pop_opacity();
+	if (provider_amount_ > 0.005f)
+		draw_provider_menu(d);
 	if (search_amount_ > 0.005f)
 		draw_search(d);
 	viewer_.draw(d);

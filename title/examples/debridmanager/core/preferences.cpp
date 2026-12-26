@@ -111,10 +111,17 @@ PreferencesParse parse_preferences(const std::string &text) {
 		r.note += "last_seen_version ignored; ";
 	const json::Value &lib_node = v["library"];
 	const std::string provider = lib_node.str("provider");
+	const std::string search_provider = v.str("searchProvider");
+	bool known_search_provider = search_provider.empty();
 	for (int i = 0; i < kSectionCount; i++) {
 		const SectionId id = static_cast<SectionId>(i);
-		if (provider_id(id) && provider == provider_id(id))
+		const char *key = provider_id(id);
+		if (!key)
+			continue;
+		if (provider == key)
 			r.value.provider = id;
+		if (search_provider == key)
+			known_search_provider = true;
 	}
 	if (lib_node.has("provider") && provider_id(r.value.provider) != provider)
 		r.note += "provider ignored; ";
@@ -125,11 +132,8 @@ PreferencesParse parse_preferences(const std::string &text) {
 	else if (v.has("searchCachedOnly"))
 		r.note += "searchCachedOnly ignored; ";
 	if (v.has("searchProvider")) {
-		const std::string sp = v.str("searchProvider");
-		if (!v["searchProvider"].is_string())
-			r.note += "searchProvider ignored; ";
-		else if (sp.empty() || sp == "torbox" || sp == "realdebrid" || sp == "premiumize")
-			r.value.search_provider = sp;
+		if (v["searchProvider"].is_string() && known_search_provider)
+			r.value.search_provider = search_provider;
 		else
 			r.note += "searchProvider ignored; ";
 	}

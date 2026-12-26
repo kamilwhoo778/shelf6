@@ -157,7 +157,10 @@ std::string request_platform(std::string_view query, const lib::QuickSet &quick)
 	return std::string();
 }
 
-bool probeable(lib::Provider provider) { return provider != lib::Provider::RealDebrid; }
+bool probeable(lib::Provider provider) {
+	// Only enable Cached only for providers with a cache probe in the service.
+	return provider == lib::Provider::TorBox || provider == lib::Provider::Premiumize;
+}
 
 bool installable(const Hit &hit) {
 	for (const std::string &f : hit.files)

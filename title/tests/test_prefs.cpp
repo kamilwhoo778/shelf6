@@ -63,7 +63,8 @@ TEST(search_preferences_default_tolerate_absence_and_reject_unknown_provider) {
 	CHECK(round.value == p);
 	CHECK(!round.value.search_cached_only);
 	CHECK_EQ(round.value.search_provider, "realdebrid");
-	for (const char *id : {"torbox", "realdebrid", "premiumize"}) {
+	for (int i = 0; i < lib::kProviderCount; ++i) {
+		const char *id = lib::provider_id(static_cast<lib::Provider>(i));
 		const PreferencesParse ok = parse_preferences(std::string(R"({"version":1,"searchProvider":")") + id + R"("})");
 		CHECK(ok.ok);
 		CHECK_EQ(ok.value.search_provider, std::string(id));

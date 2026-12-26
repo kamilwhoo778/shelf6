@@ -27,8 +27,7 @@ struct Preferences {
 	// The title version What's new was last shown for ("" on a first run). A title update starts the next run with a newer
 	// version than this one, which is the cue to show What's new once and store the new version here.
 	std::string last_seen_version;
-	// Live search: the Cached only pill (default on, TorBox and Premiumize) and the last provider chip chosen ("", "torbox",
-	// "realdebrid", "premiumize")
+	// Live search: Cached only and the last explicitly selected provider ID. An empty ID inherits the library.
 	bool search_cached_only = true;
 	std::string search_provider;
 
