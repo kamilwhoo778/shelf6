@@ -1,11 +1,5 @@
-Debrid Manager 2.2.0
+Debrid Manager 2.2.1
 
-- New: Search. Look for games on Knaben and BTDigg and add what you find to TorBox, Real-Debrid, Premiumize or AllDebrid. What TorBox or Premiumize already has ready can be downloaded or installed straight away.
-- New: AllDebrid. Sign in with the QR code and your torrents and saved links are there to download or to install straight away, like those of the other services.
-- The list on the left shows only the services you are signed in to. You add one or sign out in Settings > Accounts.
-- Without an account the app opens on Connect a service. After your first sign-in it opens that service's library.
-- Sign in on the Accounts page works again. In 2.1.0 the QR code did not appear there.
-- When a service no longer accepts your sign-in, the app says so and offers to sign in again, instead of "could not load".
-- The Accounts page no longer waits for a slow service before it shows your accounts.
-- Downloads from Premiumize use at most 8 connections, the most we tested without a refused request.
-- Server names are looked up through DNS over HTTPS (Cloudflare or Google) when that works, otherwise through your own network's DNS.
+- Installs from TorBox keep going when one of its servers fails. The app could stay for minutes at 0 MB/s on a server that did not have the file; now it goes on to the next one.
+- One slow connection no longer holds up an install while the rest of the package is ready behind it. This helps with every service.
+- TorBox's servers that are not tied to one place, often the fastest, are now used too when another one fails.
