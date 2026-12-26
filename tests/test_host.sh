@@ -219,9 +219,13 @@ post settings -d connections=6 -d parallel=2 > /dev/null
 # Whole torrent (2 files, with folder structure), multi-connection.
 post download -d kind=torrents -d id=101 -d file_id=0 --data-urlencode "folder=$work/dl/a" \
     --data-urlencode "subdir=Big Buck Bunny (test)" -d name=movie.mkv > /dev/null
-r=$(post download -d kind=torrents -d id=101 -d file_id=0 --data-urlencode "folder=$work/dl/a" \
-    --data-urlencode "subdir=Big Buck Bunny (test)" -d name=movie.mkv)
-check "duplicate refused" bash -c "grep -q 'already in the queue' <<<'$r'"
+# The same file while it is still on its way: a slow one, because a quick one may have finished before the second request comes
+dup() { post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/20000000?rate=400000" -d name=dup.bin --data-urlencode "folder=$work/dl/dup"; }
+id=$(dup | jq_ "d['id']")
+check "duplicate refused" bash -c "grep -q 'already in the queue' <<<'$(dup)'"
+post jobs/cancel -d "id=$id" > /dev/null
+wait_job "$id" cancelled 10
+post jobs/remove -d "id=$id" > /dev/null
 post download -d kind=torrents -d id=101 -d file_id=1 --data-urlencode "folder=$work/dl/a" \
     --data-urlencode "subdir=Big Buck Bunny (test)/extras" -d name=poster.jpg > /dev/null
 # Web download whose server drops every connection after 7 MiB.
