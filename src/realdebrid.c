@@ -137,8 +137,8 @@ void rd_signout(void) {
     pthread_mutex_unlock(&g_refresh_lock);
 }
 
-// Asks for a new token with the refresh token and stores it. 0 = the stored token is fresh again; -1 with err
-// (saying "sign in again" when Real-Debrid refused for good, "busy" when trying later can still work).
+// Asks for a new token with the refresh token and stores it. 0 = the stored token is fresh again; -1 with err when Real-Debrid
+// refused for good ("sign in again"), 1 with err when trying later can still work ("busy").
 static int rd_refresh(char *err, size_t errlen) {
     pthread_mutex_lock(&g_refresh_lock);
     char cid[128] = "", secret[256] = "", refresh[256] = "", egrant[160];
@@ -184,6 +184,7 @@ static int rd_refresh(char *err, size_t errlen) {
         else plat_log("Real-Debrid: token refreshed");
     } else if (!status || status == 429 || status >= 500) {
         snprintf(err, errlen, "Real-Debrid is busy: the token was not renewed (tried again later)");
+        rc = 1;
     } else {
         snprintf(err, errlen, "Real-Debrid refused to renew the token: sign in again");
         plat_log("Real-Debrid: the token was refused for good (HTTP %d)", status);
@@ -258,10 +259,17 @@ static int rd_call(const char *method, const char *path, const char *key, const 
     if (status == 401 && refreshable) { // it ran out between two calls
         char rerr[300] = "";
         plat_log("Real-Debrid refused the token (HTTP 401): renewing it");
-        if (!rd_refresh(rerr, sizeof rerr) && !rd_stored_token(stored, sizeof stored, &refreshable))
+        int rc = rd_refresh(rerr, sizeof rerr);
+        if (!rc && !rd_stored_token(stored, sizeof stored, &refreshable))
             status = rd_call_once(method, path, stored, form, body, total, code, err, errlen);
         else if (rerr[0]) plat_log("Real-Debrid: %s", rerr);
+        if (rc == 1) { // nothing is wrong with the sign-in: it can be renewed later
+            status = 503;
+            if (code) *code = 0;
+            snprintf(err, errlen, "%s", rerr);
+        }
     }
+    if (status == 401) accounts_refused(PROV_RD, key);
     memset(stored, 0, sizeof stored);
     return status;
 }
@@ -379,7 +387,7 @@ int rd_check_key(const char *key, sbuf *user, char *err, size_t errlen) {
         sb_printf(user, ",\"premium_seconds\":%lld}", json_int(json_find(b.data, "premium"), 0));
         rc = name[0] ? 1 : -1;
         if (rc < 0) snprintf(err, errlen, "unexpected answer from Real-Debrid");
-    } else if (status == 401 || status == 403) rc = 0;
+    } else if (status == 401) rc = 0;
     sb_free(&b);
     return rc;
 }

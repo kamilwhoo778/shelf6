@@ -13,11 +13,19 @@ void tb_init(void) {
     snprintf(g_api_base, sizeof g_api_base, "%s", base ? base : "https://api.torbox.app/v1/api");
 }
 
+// True when an answer rejects the key itself. (An account that may not do something is not that.)
+static int key_rejected(int status, const sbuf *b) {
+    char code[64] = "";
+    if (status >= 400 && b->data) json_string(json_find(b->data, "error"), code, sizeof code);
+    return status == 401 || !strcmp(code, "BAD_TOKEN") || !strcmp(code, "NO_AUTH");
+}
+
 int tb_get(const char *path_and_query, const char *key, sbuf *body, char *err, size_t errlen) {
     char url[2048];
     snprintf(url, sizeof url, "%s/%s", g_api_base, path_and_query);
     int status = net_request("GET", url, key, NULL, body, NULL, err, errlen);
     memset(url, 0, sizeof url); // may hold the key (requestdl)
+    if (key && key_rejected(status, body)) accounts_refused(PROV_TORBOX, key);
     return status;
 }
 
@@ -56,7 +64,7 @@ int tb_check_key(const char *key, sbuf *user, char *err, size_t errlen) {
         rc = 1;
     } else if (status) {
         api_error(&b, status, err, errlen);
-        rc = status == 401 || status == 403 ? 0 : -1;
+        rc = key_rejected(status, &b) ? 0 : -1;
     }
     sb_free(&b);
     return rc;

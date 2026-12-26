@@ -14,8 +14,6 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 
-static pthread_mutex_t g_user_lock = PTHREAD_MUTEX_INITIALIZER;
-static char g_user_json[PROV_COUNT][1024]; // cached account summary per provider, "" = unknown
 
 static void json_err(int fd, int status, const char *msg) {
     sbuf b;
@@ -30,22 +28,6 @@ static void json_err(int fd, int status, const char *msg) {
 static void json_ok(int fd) {
     sbuf b = {(char *)"{\"ok\":true}", 11, 0};
     http_send_json(fd, 200, &b);
-}
-
-// Validates key with the provider; on success caches the account summary. 1 valid, 0 refused, -1 could not ask.
-static int check_key(int p, const char *key, char *err, size_t errlen) {
-    sbuf u;
-    sb_init(&u);
-    int rc = p == PROV_RD   ? rd_check_key(key, &u, err, errlen)
-              : p == PROV_PM ? pm_check_key(key, &u, err, errlen)
-                             : tb_check_key(key, &u, err, errlen);
-    if (rc == 1) {
-        pthread_mutex_lock(&g_user_lock);
-        snprintf(g_user_json[p], sizeof g_user_json[p], "%s", u.data ? u.data : "{}");
-        pthread_mutex_unlock(&g_user_lock);
-    } else if (!err[0]) snprintf(err, errlen, "%s refused the key", providers[p].title);
-    sb_free(&u);
-    return rc;
 }
 
 // The provider a request names (?provider= or form field), -1 when none is given or it is unknown.
@@ -82,17 +64,8 @@ static void route_health(http_req *r) {
 }
 
 static void route_status(http_req *r) {
-    char key[256], ip[64], err[PROV_COUNT][300];
-    int logged[PROV_COUNT];
-    for (int p = 0; p < PROV_COUNT; p++) {
-        err[p][0] = 0;
-        logged[p] = cred_get(p, key, sizeof key) == 0;
-        pthread_mutex_lock(&g_user_lock);
-        int known = g_user_json[p][0] != 0;
-        pthread_mutex_unlock(&g_user_lock);
-        if (logged[p] && !known) check_key(p, key, err[p], sizeof err[p]);
-        memset(key, 0, sizeof key);
-    }
+    char ip[64];
+    accounts_look(); // what is not known yet is asked for meanwhile: this answers at once
     plat_local_ip(ip, sizeof ip);
     sbuf b;
     sb_init(&b);
@@ -103,14 +76,11 @@ static void route_status(http_req *r) {
     sb_json_str(&b, folder);
     sb_puts(&b, ",\"providers\":{");
     for (int p = 0; p < PROV_COUNT; p++) {
-        sb_printf(&b, "%s\"%s\":{\"title\":\"%s\",\"logged_in\":%s,\"sign_in_available\":%s,\"key_file\":", p ? "," : "",
-                  providers[p].id, providers[p].title, logged[p] ? "true" : "false", signin_available(p) ? "true" : "false");
+        sb_printf(&b, "%s\"%s\":{\"title\":\"%s\",\"sign_in_available\":%s,\"key_file\":", p ? "," : "", providers[p].id, providers[p].title,
+                  signin_available(p) ? "true" : "false");
         sb_json_str(&b, cred_path(p));
-        pthread_mutex_lock(&g_user_lock);
-        sb_printf(&b, ",\"user\":%s", logged[p] && g_user_json[p][0] ? g_user_json[p] : "null");
-        pthread_mutex_unlock(&g_user_lock);
-        sb_puts(&b, ",\"user_error\":");
-        sb_json_str(&b, err[p]);
+        sb_puts(&b, ",");
+        accounts_json(p, &b);
         sb_puts(&b, "}");
     }
     sb_puts(&b, "}}");
@@ -158,9 +128,7 @@ static void route_logout(http_req *r) {
     signin_cancel(p); // a sign-in that still waits must not store a key after this
     if (p == PROV_RD) rd_signout();
     cred_clear(p);
-    pthread_mutex_lock(&g_user_lock);
-    g_user_json[p][0] = 0;
-    pthread_mutex_unlock(&g_user_lock);
+    accounts_forget(p);
     plat_log("logout: %s key removed", providers[p].title);
     json_ok(r->fd);
 }

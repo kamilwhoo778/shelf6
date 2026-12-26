@@ -71,7 +71,8 @@ static int has_phrase(const char *text, const char *phrase) {
 
 // True when an answer means the token is no good: then the only way back is signing in again.
 static int auth_refusal(int status, const char *code, const char *message) {
-    if (status == 401 || status == 403 || !strcmp(code, "authentication_failed")) return 1;
+    if (status == 401 || !strcmp(code, "authentication_failed")) return 1;
+    if (status == 403) return 0; // the account may not do this: its message says why
     static const char *const phrases[] = {"not logged in", "login required", "please log in", "unauthorized",
                                           "unauthorised", "invalid api key", "invalid token", "token expired",
                                           "authentication failed"};
@@ -153,13 +154,15 @@ static int pm_call(const char *method, const char *pathq, const char *form, sbuf
         plat_log("Premiumize did not answer (HTTP %d), trying again", status);
         plat_sleep_ms(1000 << attempt);
     }
-    memset(tok, 0, sizeof tok);
-    if (!status) return 0; // transport error, err set
     char st[16] = "";
     field(body->data, "status", st, sizeof st);
-    if (status == 200 && !strcmp(st, "success")) return 200;
-    if (auth) *auth = pm_error(status, body, code, codelen, err, errlen);
-    else pm_error(status, body, code, codelen, err, errlen);
+    int good = status == 200 && !strcmp(st, "success"), refused = 0;
+    if (status && !good) refused = pm_error(status, body, code, codelen, err, errlen);
+    if (refused) accounts_refused(PROV_PM, tok);
+    memset(tok, 0, sizeof tok);
+    if (!status) return 0; // transport error, err set
+    if (good) return 200;
+    if (auth) *auth = refused;
     if (status == 200) return auth ? 401 : 400;
     return status;
 }

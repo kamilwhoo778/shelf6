@@ -26,6 +26,7 @@ fi
 case $DM_PART in start) n=0;; queue) n=1;; result) n=2;; reads) n=3;; away) n=4;; speed) n=5;; servers) n=6;; outage) n=7;; held) n=8;; tune) n=9;; *) echo "no part $DM_PART" >&2; exit 1;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/direct-install.XXXXXX")
 [[ $DM_PART != tune ]] || tune_ms=1000
+n=$((n + ${DM_PORT_SHIFT:-0})) # a second checkout that runs its tests at the same time takes other ports
 mport=$((18865 + n)) port=$((18180 + n)) lport=$((18421 + n)) smpport=$((18441 + n))
 base=http://127.0.0.1:$port
 served=$work/served con=$work/console user=$work/user brew=$work/homebrew app=$work/app

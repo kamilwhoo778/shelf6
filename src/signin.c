@@ -22,6 +22,7 @@ typedef struct {
     int run;     // the sign-in that counts: a cancel or a new start moves it, so a worker that is late drops its result
     int running; // a worker is on run
     int phase;   // SIGN_...
+    int finished; // run stored its key
     char user_code[64], verify[400], message[200];
 } slot;
 
@@ -131,6 +132,12 @@ static void *sign_worker(void *arg) { // arg: the provider and the number of the
     pthread_mutex_unlock(&g_lock);
     int failed = -1; // both give 0 when the key is stored
     if (still) failed = p == PROV_RD ? rd_signin_save(&c) : cred_set(p, key);
+    if (still && !failed) {
+        accounts_forget(p); // what was known belongs to the key before this one
+        pthread_mutex_lock(&g_lock);
+        g_slot[p].finished = g_slot[p].run == run;
+        pthread_mutex_unlock(&g_lock);
+    }
     pthread_mutex_unlock(&g_save_lock);
     if (!still) goto cancelled;
     plat_log("sign-in: %s signed in (%s)", title, failed ? "NOT saved" : "saved");
@@ -156,6 +163,7 @@ int signin_start(int p) {
     if (++s->run <= 0) s->run = 1;
     int run = s->run;
     s->running = 1;
+    s->finished = 0;
     s->phase = SIGN_STARTING;
     s->user_code[0] = s->verify[0] = s->message[0] = 0;
     pthread_mutex_unlock(&g_lock);
@@ -175,7 +183,7 @@ void signin_cancel(int p) {
     slot *s = &g_slot[p];
     int was_running = s->running;
     if (++s->run <= 0) s->run = 1;
-    s->running = 0;
+    s->running = s->finished = 0;
     s->phase = SIGN_IDLE;
     s->user_code[0] = s->verify[0] = s->message[0] = 0;
     pthread_mutex_unlock(&g_lock);
@@ -202,6 +210,6 @@ void signin_json(int p, sbuf *out) {
     sb_json_str(out, s.verify);
     sb_puts(out, ",\"message\":");
     sb_json_str(out, s.message);
-    sb_printf(out, ",\"available\":%s,\"logged_in\":%s}", signin_available(p) ? "true" : "false",
-              logged ? "true" : "false");
+    sb_printf(out, ",\"available\":%s,\"logged_in\":%s,\"finished\":%s}", signin_available(p) ? "true" : "false",
+              logged ? "true" : "false", logged && s.finished ? "true" : "false");
 }

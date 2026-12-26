@@ -9,7 +9,7 @@
 # the health endpoint, the title header, the 404 at / (no page) and the release package (tools/package_title.py).
 # Installing packages straight from their links is in tests/test_direct_install.sh.
 #
-#   tests/test_host.sh [PART...]    PART: accounts, updates, files, space, installs, records, nosmp, delete (all of them without one)
+#   tests/test_host.sh [PART...]    PART: accounts, signins, updates, files, space, installs, records, nosmp, delete (all of them without one)
 #
 # The parts do not depend on each other: they run at the same time, each with its own services, folders and ports.
 set -euo pipefail
@@ -17,7 +17,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 bin=$here/build/host/debrid-manager
 [[ -x $bin ]] || "$here/build.sh" host
 if [[ ${DM_PART:-} == '' ]]; then
-    (($#)) || set -- accounts updates files space installs records nosmp delete
+    (($#)) || set -- accounts signins updates files space installs records nosmp delete
     out=$(mktemp -d "${TMPDIR:-/tmp}/torbox-test.XXXXXX")
     jobs=() failed=0
     for p; do DM_PART=$p bash "${BASH_SOURCE[0]}" > "$out/$p.log" 2>&1 & jobs+=($!); done
@@ -29,8 +29,9 @@ if [[ ${DM_PART:-} == '' ]]; then
     echo "all host checks passed"
     exit 0
 fi
-case $DM_PART in accounts) off=0;; updates) off=1000;; files) off=2000;; space) off=3000;; installs) off=4000;; records) off=5000;; delete) off=6000;; nosmp) off=7000;; *) echo "no part $DM_PART" >&2; exit 1;; esac
+case $DM_PART in accounts) off=0;; updates) off=1000;; files) off=2000;; space) off=3000;; installs) off=4000;; records) off=5000;; delete) off=6000;; nosmp) off=7000;; signins) off=9000;; *) echo "no part $DM_PART" >&2; exit 1;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/torbox-test.XXXXXX")
+off=$((off + ${DM_PORT_SHIFT:-0})) # a second checkout that runs its tests at the same time takes other ports
 mport=$((18765 + off)) port=$((18080 + off))
 base=http://127.0.0.1:$port
 pids=()
@@ -51,7 +52,7 @@ mkdir -p "$work/inst/brew/PPSA83626/assets"
 cp "$here/build/host/pkg-installer" "$work/inst/brew/PPSA83626/assets/pkg-installer.elf"
 for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:$mport/ && break; sleep 0.1; done
 app_env=(TORBOX_API_BASE=http://127.0.0.1:$mport/v1/api RD_API_BASE=http://127.0.0.1:$mport/rest/1.0 RD_OAUTH_BASE=http://127.0.0.1:$mport/oauth/v2
-    PM_API_BASE=http://127.0.0.1:$mport PM_CLIENT_ID=pm-client-1 DEBRID_SIGNIN_INTERVAL_MS=200
+    PM_API_BASE=http://127.0.0.1:$mport PM_CLIENT_ID=pm-client-1 DEBRID_SIGNIN_INTERVAL_MS=200 DEBRID_ACCOUNT_RETRY_MS=500
     TORBOX_UPDATE_URL=http://127.0.0.1:$mport/gitlab/api/v4/projects/90242554/releases?per_page=5 TORBOX_APP_DIR=$work/app TORBOX_DOWNLOADS=$work/dl
     TORBOX_ROOTS=$work TORBOX_PORT=$port TORBOX_LOW_SPEED_TIME=2 TORBOX_STALL_MS=4000 TORBOX_RETRY_MAX_MS=500 TORBOX_LEGACY_PORT=0
     DEBRID_LOADER_PORT=$lport DEBRID_INSTALL_CONFIRM_MS=2500 TORBOX_INSTALL_QUIET_MS=1500 TORBOX_INSTALL_STALL_MS=6000 TORBOX_INSTALL_CANCEL_MS=2000 TORBOX_INSTALL_SAVE_MS=300
@@ -143,6 +144,7 @@ ok = len(data) == size and all(data[o:o + len(pat)] == pat[:len(data[o:o + len(p
 sys.exit(0 if ok else 1)
 EOF
 }
+wait_status() { for _ in $(seq 50); do curl -s "$base/api/status" | grep -q "$1" && return 0; sleep 0.1; done; return 1; } # until the status holds this text (5 s)
 page_up() { curl -s -m 2 "$base/api/status" | grep -q providers; }
 
 if [[ $DM_PART == accounts ]]; then
@@ -190,7 +192,7 @@ ctl tb_signin_evil=0
 ctl tb_signin=approved
 check "sign-in: approved on the site" wait_signin torbox idle 10
 check "sign-in: the key is stored with mode 600" bash -c "[[ $(file_mode $work/app/torbox-key.txt) == 600 ]] && [[ \$(signin_logged torbox) == True ]]"
-check "sign-in: the account is shown" bash -c "curl -s $base/api/status | grep -q tester@example.com"
+check "sign-in: the account is shown" wait_status tester@example.com
 check "key never in status" bash -c "! curl -s $base/api/status | grep -q test-key-0000"
 check "device code never leaves the console" bash -c "! grep -rq 'tb-device-secret' $work/app/log.txt $work/app.log"
 mkdir -p "$work/dl/sub1" "$work/dl/sub2"
@@ -284,7 +286,7 @@ check "RD sign-in: nothing stored while it waits" test ! -e "$work/app/realdebri
 ctl rd_signin=approved
 check "RD sign-in: approved on the site" wait_signin realdebrid idle 10
 check "RD: the token and what renews it are stored (600), TorBox kept" bash -c "[[ \$(file_mode $work/app/realdebrid-token.txt) == 600 ]] && [[ \$(file_mode $work/app/realdebrid-refresh.txt) == 600 ]] && test -e $work/app/torbox-key.txt"
-check "RD: the account is shown" bash -c "curl -s $base/api/status | grep -q rdtester && curl -s $base/api/status | grep -q premium"
+check "RD: the account is shown" wait_status '"rdtester","type":"premium"'
 r=$(curl -s $base/api/status)
 check "RD: TorBox still logged in" bash -c "[[ \$(torbox_logged) == True ]]"
 check "RD: tokens never in status" bash -c "! curl -s $base/api/status | grep -qE 'rd-access|rd-refresh|rd-secret'"
@@ -373,6 +375,7 @@ check "PM sign-in: the code and Premiumize's own page (code filled in) are shown
 ctl pm_signin=approved
 check "PM sign-in: approved on the site" wait_signin premiumize idle 10
 check "PM: the token is stored (600), the others kept" bash -c "[[ \$(file_mode $work/app/premiumize-token.txt) == 600 ]] && test -e $work/app/torbox-key.txt"
+wait_status 1234567 || true
 check "PM: the account is shown (customer id, premium and until when)" bash -c "[[ \$(pm_user) == '1234567 True 1893456000' ]]"
 check "PM: token never in status" bash -c "! curl -s $base/api/status | grep -q pm-test-token"
 check "PM: device code never leaves the console" bash -c "! grep -rq 'pm-device-secret' $work/app/log.txt $work/app/log"
@@ -3354,6 +3357,102 @@ check "no uninstall: ShadowMountPlus was never asked to delete, uninstall or eje
 check "the app is still running" kill -0 "$cpid"
 kill "$cpid" 2>/dev/null || true
 wait "$cpid" 2>/dev/null || true
+fi
+
+if [[ $DM_PART == signins ]]; then
+# What the status says about each account: at once, while a service does not answer, and when it no longer accepts the sign-in.
+acc() { get status | jq_ "d['providers']['$1'].get('$2')"; } # provider, field
+user_name() { get status | jq_ "(d['providers']['$1']['user'] or {}).get('name')"; }
+wait_is() { # wanted, seconds, command...: until the command prints it
+    local want=$1 n=$2; shift 2
+    for _ in $(seq $((n * 10))); do [[ $("$@") == "$want" ]] && return 0; sleep 0.1; done
+    echo "     it is $("$@"), not $want"; return 1
+}
+sign() { get "signin?provider=$1" | jq_ "d.get('$2')"; } # provider, field
+is() { [[ $1 == "$2" ]] || { echo "     it is $1, not $2"; return 1; }; }
+again() { kill "$app_pid"; wait "$app_pid" 2>/dev/null || true; start_app; } # a service that knows nothing yet
+sign_in() { ctl "$2_signin=approved"; post signin -d provider="$1" > /dev/null; wait_is True 10 sign "$1" finished; ctl "$2_signin=pending"; }
+tbkey=$work/app/torbox-key.txt
+
+ctl tb_me=slow
+printf 'test-key-0000' > "$tbkey"
+t=$(curl -s -o "$work/st.json" -w '%{time_total}' "$base/api/status")
+check "status: answers within a second while a service does not answer ($t s)" python3 -I -c "import sys; sys.exit(0 if $t < 1 else 1)"
+check "status: until then the service counts as signed in, with nothing said about the user" is \
+    "$(python3 -I -c 'import json,sys; p=json.load(open(sys.argv[1]))["providers"]["torbox"]; print(p["logged_in"], p["user"], repr(p["user_error"]), p.get("refused"))' "$work/st.json")" "True None '' False"
+check "status: the account follows by itself" wait_is tester@example.com 8 user_name torbox
+
+# A sign-out while the service is still asked who the user is: the late answer brings nothing back.
+again
+get status > /dev/null; sleep 0.5
+post logout -d provider=torbox > /dev/null
+sleep 5
+check "sign-out during an account check: the user does not come back" is "$(acc torbox logged_in) $(acc torbox user)" "False None"
+printf 'test-key-0000' > "$tbkey"
+ctl tb_me=200
+check "status: a key stored after that is looked at again" wait_is tester@example.com 5 user_name torbox
+
+ctl tb_me=401
+again
+check "status: TorBox 401 is a refused sign-in" wait_is True 5 acc torbox refused
+check "status: a refused sign-in is still a stored one" is "$(acc torbox logged_in)" True
+ctl tb_me=200
+check "status: an answer that accepts the key clears it" wait_is False 5 acc torbox refused
+ctl tb_me=403
+again
+check "status: TorBox 403 gives its own message" wait_is 'This account is locked. ACCOUNT_LOCKED' 5 acc torbox user_error
+check "status: ... and is not a refused sign-in" is "$(acc torbox refused)" False
+ctl tb_me=200
+
+sign_in realdebrid rd
+check "status: the Real-Debrid account follows a sign-in" wait_is rdtester 5 user_name realdebrid
+ctl rd_refresh_busy=1; ctl rd_expire=1
+check "Real-Debrid too busy to renew the token: the list says so" bash -c "curl -s '$base/api/rd/torrents' | grep -q 'busy'"
+check "status: ... and that is not a refused sign-in" is "$(acc realdebrid refused)" False
+ctl rd_refresh_busy=0; ctl rd_deny_refresh=1
+get rd/torrents > /dev/null
+check "status: Real-Debrid 401 after a refused renewal is a refused sign-in" is "$(acc realdebrid refused)" True
+ctl rd_deny_refresh=0
+check "status: renewed after all: accepted again" wait_is False 5 acc realdebrid refused
+ctl rd_refresh_dud=1; ctl rd_expire=1
+get rd/torrents > /dev/null
+check "status: Real-Debrid refuses the renewed token too: a refused sign-in" is "$(acc realdebrid refused)" True
+ctl rd_refresh_dud=0
+check "status: ... until it gives one that works" wait_is False 5 acc realdebrid refused
+ctl rd_user=403
+again
+check "status: Real-Debrid 403 says why" bash -c "for _ in \$(seq 50); do curl -s $base/api/status | jq_ 'd[\"providers\"][\"realdebrid\"][\"user_error\"]' | grep -q . && exit 0; sleep 0.1; done; exit 1"
+check "status: ... and is not a refused sign-in" is "$(acc realdebrid refused)" False
+ctl rd_user=200
+
+sign_in premiumize pm
+ctl pm_info=401
+again
+check "status: Premiumize's refusal (with HTTP 200) is a refused sign-in" wait_is True 5 acc premiumize refused
+ctl pm_info=403
+again
+check "status: Premiumize 403 gives its own message" bash -c "for _ in \$(seq 50); do curl -s $base/api/status | jq_ 'd[\"providers\"][\"premiumize\"][\"user_error\"]' | grep -q 'not allowed' && exit 0; sleep 0.1; done; exit 1"
+check "status: ... and is not a refused sign-in" is "$(acc premiumize refused)" False
+ctl pm_info=200
+
+# Signing in again over a key the service refuses: the old one stays until the new one is there.
+printf 'old-key-1111' > "$tbkey"
+again
+check "sign-in again: the stored key is refused" wait_is True 5 acc torbox refused
+post signin -d provider=torbox > /dev/null
+check "sign-in again: a code is shown" wait_is waiting 5 sign torbox phase
+check "sign-in again: a stored key does not look like a finished sign-in" is "$(sign torbox logged_in) $(sign torbox finished)" "True False"
+check "sign-in again: the old key stays while the code waits" is "$(cat "$tbkey")" old-key-1111
+post signin/cancel -d provider=torbox > /dev/null
+check "sign-in again: cancel keeps the old key" is "$(cat "$tbkey") $(sign torbox finished)" "old-key-1111 False"
+sign_in torbox tb
+check "sign-in again: finished once approved, with the new key" is "$(cat "$tbkey") $(sign torbox finished)" "test-key-0000 True"
+check "sign-in again: no longer refused" is "$(acc torbox refused)" False
+check "sign-in again: the account is shown" wait_is tester@example.com 5 user_name torbox
+post signin -d provider=torbox > /dev/null
+check "sign-in: a new start is not finished" is "$(sign torbox finished)" False
+post signin/cancel -d provider=torbox > /dev/null
+check "no key in the status or the logs" bash -c "! curl -s $base/api/status | grep -qE 'test-key-0000|old-key-1111' && ! grep -rqE 'test-key-0000|old-key-1111|rd-access|pm-test-token' $work/app/log.txt $work/app.log"
 fi
 
 post quit -X POST > /dev/null

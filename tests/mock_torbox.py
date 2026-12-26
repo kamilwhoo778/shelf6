@@ -164,6 +164,8 @@ RD_OAUTH = {"issued": 0}
 SIGN = {"tb": "pending", "rd": "pending", "pm": "pending"}
 SIGN_FAIL = {"tb": 0, "rd": 0, "pm": 0}
 SIGN_EXTRA = {"tb_evil": 0, "app": ""}
+# What each service says when it is asked who the user is: 200, 401, 403 or "slow" (TorBox: after 4 s); renewing too busy (HTTP 503)
+ACCOUNT = {"tb": "200", "rd": "200", "pm": "200", "rd_busy": 0, "rd_dud": 0}  # rd_dud: the tokens it gives are refused
 TB_DEVICE = "tb-device-secret-1"
 RD_DEVICE = "rd-device-secret-1"
 RD_CLIENT = ("rd-client-1", "rd-secret-1")
@@ -238,6 +240,8 @@ class Handler(BaseHTTPRequestHandler):
         if not auth.startswith("Bearer ") or auth[7:] not in RD["access"]:
             return self.rd_fail(401, "bad_token", 8)
         if method == "GET" and path == "user":
+            if ACCOUNT["rd"] == "403":
+                return self.rd_fail(403, "permission_denied", 9)
             return self.send_json(200, {"id": 7, "username": "rdtester", "email": "rd@example.com", "points": 10,
                                         "locale": "en", "avatar": "", "type": "premium", "premium": 86400 * 30,
                                         "expiration": "2027-02-01T00:00:00.000Z"})
@@ -361,11 +365,14 @@ class Handler(BaseHTTPRequestHandler):
             else: # a refresh: with the last refresh token issued
                 if form.get("code") != "rd-refresh-%d" % RD_OAUTH["issued"]: # the last one issued
                     return self.rd_fail(400, "bad_token", 8)
+                if ACCOUNT["rd_busy"]:
+                    return self.rd_fail(503, "service_unavailable", 25)
                 RD["refresh"] += 1
                 if RD.get("deny_refresh"):
                     return self.rd_fail(400, "bad_token", 8)
             RD_OAUTH["issued"] += 1
-            RD["access"].add("rd-access-%d" % RD_OAUTH["issued"])
+            if not ACCOUNT["rd_dud"]:
+                RD["access"].add("rd-access-%d" % RD_OAUTH["issued"])
             return self.send_json(200, {"access_token": "rd-access-%d" % RD_OAUTH["issued"],
                                         "refresh_token": "rd-refresh-%d" % RD_OAUTH["issued"],
                                         "expires_in": 3600, "token_type": "Bearer"})
@@ -399,6 +406,10 @@ class Handler(BaseHTTPRequestHandler):
         if not auth.startswith("Bearer ") or auth[7:] not in PM_TOKENS:
             return self.pm_fail("authentication_failed", "You are not logged in.", 401)
         host = "http://%s" % self.headers.get("Host")
+        if path == "/api/account/info" and ACCOUNT["pm"] == "403":
+            return self.pm_fail("permission_denied", "This account is locked.", 403)
+        if path == "/api/account/info" and ACCOUNT["pm"] == "401":
+            return self.pm_fail("authentication_failed", "Not logged in.") # with HTTP 200, as the service does
         if path == "/api/account/info":
             return self.pm_ok({"customer_id": "1234567", "premium_until": 1893456000, "limit_used": 0.42,
                                "booster_points": 0})
@@ -531,6 +542,13 @@ class Handler(BaseHTTPRequestHandler):
                     SIGN[service] = q[service + "_signin"]
                 if service + "_signin_fail" in q:
                     SIGN_FAIL[service] = int(q[service + "_signin_fail"])
+            for key, name in (("tb", "tb_me"), ("rd", "rd_user"), ("pm", "pm_info")):
+                if name in q:
+                    ACCOUNT[key] = q[name]
+            if "rd_refresh_busy" in q:
+                ACCOUNT["rd_busy"] = int(q["rd_refresh_busy"])
+            if "rd_refresh_dud" in q:
+                ACCOUNT["rd_dud"] = int(q["rd_refresh_dud"])
             if "tb_signin_evil" in q:
                 SIGN_EXTRA["tb_evil"] = int(q["tb_signin_evil"])
             if "rd_expire" in q:
@@ -579,6 +597,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(401, "NO_AUTH", "Please provide a valid API token.")
         if token != KEY:
             return self.fail(401, "BAD_TOKEN", "Your token is invalid or has expired.")
+        if ep == "user/me" and ACCOUNT["tb"] == "slow":
+            time.sleep(4)
+        elif ep == "user/me" and ACCOUNT["tb"] == "401":
+            return self.fail(401, "BAD_TOKEN", "Your token is invalid or has expired.")
+        elif ep == "user/me" and ACCOUNT["tb"] == "403":
+            return self.fail(403, "ACCOUNT_LOCKED", "This account is locked.")
         if ep == "user/me":
             return self.send_json(200, {"success": True, "error": None, "detail": "ok", "data": {
                 "id": 1, "email": "tester@example.com", "plan": 2, "premium_expires_at": "2027-01-01T00:00:00Z"}})

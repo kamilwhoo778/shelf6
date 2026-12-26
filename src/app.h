@@ -107,11 +107,18 @@ int net_get_within(const char *url, long timeout_ms, sbuf *body); // a GET witho
 // POST with a JSON body and no account: returns the HTTP status (0 = no answer, err set).
 int net_json(const char *url, const char *json, sbuf *body, char *err, size_t errlen);
 
+// ---- the accounts (accounts.c) ----
+// The service rejected this key itself (not: it did not answer, or the account may not do this). Counts while key is the stored one.
+void accounts_refused(int prov, const char *key);
+void accounts_forget(int prov); // the key changed or is gone: forget the user and the refusal, and drop an answer that is on its way
+void accounts_look(void);       // asks each service whose account is not known yet, or which refused the key: a thread for each
+void accounts_json(int prov, sbuf *out); // "logged_in":bool,"user":{...}|null,"refused":bool,"user_error":"..."
+
 // ---- TorBox (torbox.c) ----
 void tb_init(void);
 int tb_get(const char *path_and_query, const char *key, sbuf *body, char *err, size_t errlen);
 int tb_get_public(const char *path_and_query, long timeout_ms, sbuf *body); // without an account; the HTTP status, 0 = no answer
-// Validates key with user/me: 1 valid (user gets {"name","plan","expires"}), 0 refused, -1 could not ask.
+// Validates key with user/me: 1 valid (user gets {"name","plan","expires"}), 0 the key was rejected, -1 any other answer or none.
 int tb_check_key(const char *key, sbuf *user, char *err, size_t errlen);
 // Requests a download link. kind: "torrents", "webdl", "usenet". file_id < 0 = zip of the item.
 int tb_request_link(const char *kind, long long item_id, long long file_id, char *url, size_t urllen, char *err,
@@ -184,7 +191,8 @@ int signin_available(int p); // Premiumize needs this build's OAuth client ID
 // Starts a sign-in for provider p (one at a time per provider): 0 started, -1 one runs already, -2 it cannot here.
 int signin_start(int p);
 void signin_cancel(int p); // stops a running sign-in; a late approval is not stored
-// out gets {"ok":true,"provider","phase","user_code","verification_url","message","available","logged_in"}.
+// out gets {"ok":true,"provider","phase","user_code","verification_url","message","available","logged_in","finished"}:
+// logged_in: a key is stored; finished: this sign-in stored it.
 // The device code itself never leaves the console.
 void signin_json(int p, sbuf *out);
 
