@@ -213,7 +213,7 @@ service that is asked too much stops answering, or limits the account.
 | TorBox | 16 | 32 to 64 MiB |
 | Premiumize | 8 | 128 MiB |
 | Real-Debrid | 8 | 32 to 64 MiB |
-| AllDebrid (not measured yet) | 6 | 8 MiB |
+| AllDebrid (not measured yet) | 6 | 4 to 32 MiB |
 | any other server | 6 | 4 to 32 MiB |
 
 With fewer it finds out by itself what is best (`tuner` in `src/stream.c`):

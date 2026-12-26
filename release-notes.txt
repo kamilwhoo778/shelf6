@@ -1,11 +1,9 @@
-Debrid Manager 2.1.0
+Debrid Manager 2.2.0
 
-- Install a package straight from TorBox, Real-Debrid or Premiumize. The PS5 installs it while it downloads: no .pkg file is saved, so you wait once and only the game itself takes space. For packages, Install is now the main button; Download is still there when you want to keep the file.
-- These installs are fast. Measured on a PS5 with a wired 1 Gbit/s connection: a 44 GB game from TorBox was installed in 7 and a half minutes, at 99 MB/s on average and 117 MB/s at its peak. Your speed depends on your connection and on what your service gives you.
-- An install goes on when you close Debrid Manager or play a game. Packages install one after another, a game before its updates.
-- Everything you install is on the Install screen, with the speed, the time left and a graph. Downloads is for the files you save.
-- Before it starts, the app says what a package would do, for example that a newer version is installed, or that its base game is missing.
-- "Installed" now appears only when the PS5's own records confirm it.
-- Installing no longer needs the shell server (shsrv).
-- Signing in shows the QR code at once.
-- Music plays on the PS5's home screen while Debrid Manager is selected. After an update, the PS5 may play it only once the app is added to the home screen again.
+- New: AllDebrid. Sign in with the QR code and your torrents and saved links are there to download or to install straight away, like those of the other services.
+- The list on the left shows only the services you are signed in to. You add one or sign out in Settings > Accounts.
+- Without an account the app opens on Connect a service. After your first sign-in it opens that service's library.
+- Sign in on the Accounts page works again. In 2.1.0 the QR code did not appear there.
+- When a service no longer accepts your sign-in, the app says so and offers to sign in again, instead of "could not load".
+- The Accounts page no longer waits for a slow service before it shows your accounts.
+- Downloads from Premiumize use at most 8 connections, the most we tested without a refused request.
