@@ -62,6 +62,7 @@ Packages: the hoster link https://real-debrid.com/d/PKG-<name> gives /rdpkg/<num
   (with "slow" in its name at 3 MB/s a connection). /control?rd_new_links=1 makes every one given so far answer 403;
   /control?rd_dead=<name> makes its link unavailable; /control/stats counts the requests for each file ("pkg").
 """
+import errno
 import json
 import mmap
 import os
@@ -1294,24 +1295,35 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             row[6] = time.time()
 
+    def push(self, data):
+        """Sends all of it. A Mac that runs many tests at once has no network buffers left at times: wait then, as a real server does."""
+        left = memoryview(data)
+        while left:
+            try:
+                left = left[self.connection.send(left):]
+            except OSError as e:
+                if e.errno != errno.ENOBUFS:
+                    raise
+                time.sleep(0.005)
+
     def send_local(self, data, start, end, rate, drop):
         if drop and end - start + 1 > drop:
             end = start + drop - 1
             self.close_connection = True
         if LOCAL["total"]:  # every connection waits its turn for the next piece
             for at in range(start, end + 1, 65536):
-                self.wfile.write(data[at : min(at + 65536, end + 1)])
+                self.push(data[at : min(at + 65536, end + 1)])
                 with LOCAL_LOCK:
                     LOCAL["next"] = max(LOCAL["next"], time.time() - 0.02) + 65536 / LOCAL["total"]
                     wait = LOCAL["next"] - time.time()
                 time.sleep(max(0, wait))
             return
         if not rate:
-            self.wfile.write(data[start : end + 1])
+            self.push(data[start : end + 1])
             return
         t0 = time.time()
         for at in range(start, end + 1, 65536):
-            self.wfile.write(data[at : min(at + 65536, end + 1)])
+            self.push(data[at : min(at + 65536, end + 1)])
             time.sleep(max(0, (at - start) / rate - (time.time() - t0)))
 
     def serve_file(self, path, q):
