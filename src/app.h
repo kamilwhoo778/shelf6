@@ -165,6 +165,12 @@ void ad_init(void);
 // Validates key with /v4/user: 1 valid (user gets {"name","premium","trial","premium_until"}), 0 the key was rejected, -1 any other
 // answer or none.
 int ad_check_key(const char *key, sbuf *user, char *err, size_t errlen);
+// what: "magnets" (the torrents: {"id","filename","bytes","added","status","progress"} and, when AllDebrid gave them, "files":
+// [{"id","path","bytes","link"}]) or "links" (the saved links: {"id","filename","bytes","added","link","host"}), newest first. out gets
+// {"ok":true,"page","total","data":[...]}. Page 1 asks AllDebrid, the others come from the list page 1 got. Returns the HTTP status.
+int ad_list(const char *what, int page, int limit, sbuf *out, char *err, size_t errlen);
+int ad_files(const char *id, sbuf *out, char *err, size_t errlen); // one torrent: {"ok":true,"id","files":[...]}. Returns the HTTP status.
+void ad_forget(void); // the account changed or is gone: the lists and files kept in memory go, also one that is on its way
 
 // ---- signing in with a device code (signin.c; each service's part is in its own file) ----
 // This is the only way an account is added: no API key is typed or pasted. The console asks the service for a

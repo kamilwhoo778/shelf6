@@ -6,9 +6,14 @@
 //
 // It takes 12 calls a second and 600 a minute. All calls of the app share one queue that stays below both, and an answer that says
 // "too many" (HTTP 429 or 503) holds all of them back.
+//
+// The library: /v4.1/magnet/status gives all torrents at once, but not what is in them: /v4/magnet/files does that, for 50 at a time.
+// /v4/user/links gives the saved links. What was read last is kept in memory, so that the pages after the first and the files of a
+// torrent, which do not change once it is ready, are not asked for again.
 #include "app.h"
 
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +22,10 @@
 #define AD_TRIES 4           // of a call that is answered with "too many"
 #define AD_LONGEST_QUEUE_MS 60000 // a turn further away than this means that the console's clock was set back
 #define AD_PIN_PAGE "https://alldebrid.com/pin/"
+#define AD_IDS 50            // torrents in one call for files
+#define AD_MAX_FILES 1000    // torrents whose files are kept: as many as an AllDebrid account can hold
+#define AD_FILES_BUDGET_MS 10000 // a list waits this long for files (the app gives up after 20 s); the rest come with the next one
+#define AD_MAX_DEPTH 32      // levels of a torrent's tree
 
 static char g_base[256];
 static pthread_mutex_t g_rate_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -156,6 +165,392 @@ int ad_check_key(const char *key, sbuf *user, char *err, size_t errlen) {
     } else if (!err[0]) snprintf(err, errlen, "AllDebrid gave an answer this app does not understand");
     sb_free(&b);
     return rc;
+}
+
+// The account's key; 0 when there is one.
+static int stored_key(char *key, size_t len, char *err, size_t errlen) {
+    if (!cred_get(PROV_AD, key, len)) return 0;
+    snprintf(err, errlen, "not logged in");
+    return -1;
+}
+
+// ask() for the account that is signed in: 401 also when there is none.
+static int ad_call(const char *method, const char *path, const char *form, sbuf *body, char *code, size_t codelen, char *err, size_t errlen) {
+    char key[256];
+    code[0] = 0;
+    if (stored_key(key, sizeof key, err, errlen)) return 401;
+    const int status = ask(method, path, form, key, body, code, codelen, err, errlen);
+    if (status == 401) accounts_refused(PROV_AD, key);
+    memset(key, 0, sizeof key);
+    return status;
+}
+
+// ---------- the library ----------
+
+typedef struct {
+    long long id, added; // id: a torrent's, 0 for a saved link
+    int at;              // its place in AllDebrid's answer
+    char *json;          // the entry for the app, without its last brace: a torrent's files come from g_files
+} entry;
+typedef struct {
+    int n;
+    entry *e;
+} library;
+typedef struct {
+    long long id;
+    char *json; // the files as a JSON array; NULL: AllDebrid was asked and gave none
+} contents;
+
+enum { MAGNETS, LINKS, LISTS };
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER; // never held during a call
+static int g_gen;                // grows when the account changes: an answer that belongs to the one before is dropped
+static library *g_list[LISTS];   // the list page 1 gave last, newest first
+static contents g_files[AD_MAX_FILES];
+static int g_nfiles;
+
+static void free_library(library *l) {
+    if (!l) return;
+    for (int i = 0; i < l->n; i++) free(l->e[i].json);
+    free(l->e);
+    free(l);
+}
+
+void ad_forget(void) {
+    pthread_mutex_lock(&g_lock);
+    g_gen++;
+    for (int i = 0; i < LISTS; i++) free_library(g_list[i]), g_list[i] = NULL;
+    for (int i = 0; i < g_nfiles; i++) free(g_files[i].json);
+    g_nfiles = 0;
+    pthread_mutex_unlock(&g_lock);
+}
+
+static int generation(void) {
+    pthread_mutex_lock(&g_lock);
+    const int gen = g_gen;
+    pthread_mutex_unlock(&g_lock);
+    return gen;
+}
+
+static contents *files_locked(long long id) {
+    for (int i = 0; i < g_nfiles; i++)
+        if (g_files[i].id == id) return &g_files[i];
+    return NULL;
+}
+
+// Keeps what AllDebrid said is in a torrent (json, which is taken over; NULL: nothing).
+static void keep_files_locked(long long id, char *json) {
+    contents *c = files_locked(id);
+    if (!c && g_nfiles < AD_MAX_FILES) {
+        c = &g_files[g_nfiles++];
+        *c = (contents){id, NULL};
+    }
+    if (c && json) free(c->json), c->json = json;
+    else free(json);
+}
+
+// ---------- what is in a torrent ----------
+
+typedef struct {
+    sbuf *out;
+    int n;           // files so far
+    char path[4096]; // of the entry that is read
+} tree;
+
+// AllDebrid's tree ({"n":name,"e":[...]} is a folder, {"n":name,"s":bytes,"l":link} a file) as one list. The names are given as they are
+// ("..", too): the app shows them, and a download cleans them before it writes anything (dl_add). Only "/" is replaced, or a name
+// would look like two.
+static void add_files(const char *nodes, int level, size_t at, tree *t) {
+    if (at + 2 >= sizeof t->path) return;
+    for (const char *e = json_array_first(nodes); e; e = json_array_next(e)) {
+        char *name = t->path + at, link[2048];
+        if (!field(e, "n", name, sizeof t->path - at)) continue;
+        for (char *p = name; *p; p++)
+            if (*p == '/') *p = '_';
+        const char *inside = json_find(e, "e");
+        if (inside) {
+            const size_t end = at + strlen(name);
+            if (level >= AD_MAX_DEPTH || end + 2 >= sizeof t->path) continue;
+            memcpy(t->path + end, "/", 2);
+            add_files(inside, level + 1, end + 1, t);
+        } else if (field(e, "l", link, sizeof link)) {
+            sb_printf(t->out, "%s{\"id\":%d,\"path\":", t->n ? "," : "", t->n);
+            sb_json_str(t->out, t->path);
+            sb_printf(t->out, ",\"bytes\":%lld,\"link\":", json_num(json_find(e, "s"), 0));
+            sb_json_str(t->out, link);
+            sb_puts(t->out, "}");
+            t->n++;
+        }
+    }
+}
+
+// The files of one torrent as a JSON array; NULL when there are none.
+static char *flatten(const char *nodes) {
+    tree *t = calloc(1, sizeof *t);
+    if (!t) return NULL;
+    sbuf b;
+    sb_init(&b);
+    t->out = &b;
+    sb_puts(&b, "[");
+    add_files(nodes, 1, 0, t);
+    sb_puts(&b, "]");
+    char *json = t->n && b.data ? strdup(b.data) : NULL;
+    sb_free(&b);
+    free(t);
+    return json;
+}
+
+// Asks what is in these torrents (AD_IDS at most) and keeps it, while gen is the account that counts. code gets the error of the
+// last torrent that has one of its own. Returns what ad_call() does.
+static int ask_files(const long long *ids, int n, int gen, char *code, size_t codelen, char *err, size_t errlen) {
+    char form[AD_IDS * 32];
+    size_t len = 0;
+    for (int i = 0; i < n; i++) len += (size_t)snprintf(form + len, sizeof form - len, "%sid%%5B%%5D=%lld", i ? "&" : "", ids[i]);
+    sbuf b;
+    sb_init(&b);
+    const int status = ad_call("POST", "/v4/magnet/files", form, &b, code, codelen, err, errlen);
+    if (status == 200) {
+        pthread_mutex_lock(&g_lock);
+        const int current = g_gen == gen;
+        for (int i = 0; current && i < n; i++) keep_files_locked(ids[i], NULL); // asked; AllDebrid leaves out what it cannot give
+        pthread_mutex_unlock(&g_lock);
+        for (const char *m = json_array_first(json_find(ad_data(&b), "magnets")); current && m; m = json_array_next(m)) {
+            const char *own = json_find(m, "error");
+            if (own) field(own, "code", code, codelen);
+            char *json = flatten(json_find(m, "files"));
+            if (!json) continue;
+            pthread_mutex_lock(&g_lock);
+            if (g_gen == gen) keep_files_locked(json_num(json_find(m, "id"), 0), json);
+            else free(json);
+            pthread_mutex_unlock(&g_lock);
+        }
+    }
+    sb_free(&b);
+    return status;
+}
+
+// ---------- the lists ----------
+
+static int newest_first(const void *a, const void *b) {
+    const entry *x = a, *y = b;
+    if (x->added != y->added) return x->added > y->added ? -1 : 1;
+    return x->at - y->at;
+}
+
+static void entry_start(sbuf *out, const char *id, const char *name, long long bytes, long long added) {
+    sb_puts(out, "{\"id\":");
+    sb_json_str(out, id);
+    sb_puts(out, ",\"filename\":");
+    sb_json_str(out, name);
+    sb_printf(out, ",\"bytes\":%lld,\"added\":%lld", bytes, added);
+}
+
+// A torrent, in Real-Debrid's words: "downloaded" (its files are there), "downloading" or "error". Returns 1 for the first of these.
+static int magnet_entry(const char *m, entry *e, sbuf *out) {
+    char id[32], name[1024];
+    const long long size = json_num(json_find(m, "size"), 0), got = json_num(json_find(m, "downloaded"), 0);
+    const long long code = json_num(json_find(m, "statusCode"), 0), done = json_num(json_find(m, "completionDate"), 0);
+    e->id = json_num(json_find(m, "id"), 0);
+    e->added = done > 0 ? done : json_num(json_find(m, "uploadDate"), 0);
+    field(m, "filename", name, sizeof name);
+    snprintf(id, sizeof id, "%lld", e->id);
+    entry_start(out, id, name, size, e->added);
+    int percent = size > 0 && got > 0 ? (int)((double)got * 100 / (double)size) : 0;
+    if (code == 4) percent = 100;
+    else if (percent > 99) percent = 99;
+    sb_printf(out, ",\"status\":\"%s\",\"progress\":%d", code == 4 ? "downloaded" : code < 4 ? "downloading" : "error", percent);
+    return code == 4;
+}
+
+// The last part of a link's address, for a saved link without a name.
+static void name_of_link(const char *link, char *out, size_t len) {
+    const char *p = strstr(link, "://");
+    p = p ? p + 3 : link;
+    size_t n = strcspn(p, "?#"), from = 0;
+    while (n && p[n - 1] == '/') n--;
+    for (size_t i = 0; i < n; i++)
+        if (p[i] == '/') from = i + 1;
+    size_t o = 0;
+    for (size_t i = from; i < n && o + 4 < len; i++) { // url_decode() reads a "+" as a space, which it is not here
+        if (p[i] == '+') memcpy(out + o, "%2B", 3), o += 3;
+        else out[o++] = p[i];
+    }
+    out[o] = 0;
+    url_decode(out);
+}
+
+static void link_entry(const char *l, entry *e, sbuf *out) {
+    char link[2048], name[1024], host[128], id[20];
+    field(l, "link", link, sizeof link);
+    if (!field(l, "filename", name, sizeof name)) name_of_link(link, name, sizeof name);
+    field(l, "host", host, sizeof host);
+    uint64_t h = 14695981039346656037ull; // FNV-1a: the link has no id of its own
+    for (const char *p = link; *p; p++) h = (h ^ (unsigned char)*p) * 1099511628211ull;
+    snprintf(id, sizeof id, "%016llx", (unsigned long long)h);
+    e->added = json_num(json_find(l, "date"), 0);
+    entry_start(out, id, name, json_num(json_find(l, "size"), 0), e->added);
+    sb_puts(out, ",\"link\":");
+    sb_json_str(out, link);
+    sb_puts(out, ",\"host\":");
+    sb_json_str(out, host);
+}
+
+// AllDebrid's answer as a list, newest first. ready (may be NULL) gets the ids of the torrents that have files, newest first.
+static library *read_list(int which, const char *items, long long **ready, int *nready) {
+    int n = 0;
+    for (const char *i = json_array_first(items); i; i = json_array_next(i)) n++;
+    library *l = calloc(1, sizeof *l);
+    entry *all = calloc((size_t)n + 1, sizeof *all);
+    char *is_ready = calloc((size_t)n + 1, 1);
+    if (ready) *ready = calloc((size_t)n + 1, sizeof **ready), *nready = 0;
+    if (!l || !all || !is_ready || (ready && !*ready)) {
+        free(l), free(all), free(is_ready);
+        return NULL;
+    }
+    l->e = all;
+    for (const char *i = json_array_first(items); i; i = json_array_next(i)) {
+        entry *e = &all[l->n];
+        sbuf b;
+        sb_init(&b);
+        e->at = l->n;
+        if (which == MAGNETS) is_ready[l->n] = (char)magnet_entry(i, e, &b);
+        else link_entry(i, e, &b);
+        if (!b.data) break; // out of memory: what is there so far
+        e->json = b.data;
+        l->n++;
+    }
+    qsort(all, (size_t)l->n, sizeof *all, newest_first);
+    for (int i = 0; ready && i < l->n; i++)
+        if (is_ready[all[i].at] && all[i].id > 0) (*ready)[(*nready)++] = all[i].id;
+    free(is_ready);
+    return l;
+}
+
+// Of the ready torrents, the newest AD_MAX_FILES have their files kept: those of any other torrent are dropped here. Returns how many
+// of them AllDebrid was not asked about yet, with their ids moved to the front.
+static int files_wanted(long long *ready, int nready, int gen) {
+    int want = 0, kept = 0;
+    if (nready > AD_MAX_FILES) nready = AD_MAX_FILES;
+    pthread_mutex_lock(&g_lock);
+    if (g_gen == gen) {
+        for (int i = 0; i < g_nfiles; i++) {
+            int there = 0;
+            for (int k = 0; k < nready && !there; k++) there = ready[k] == g_files[i].id;
+            if (there) g_files[kept++] = g_files[i];
+            else free(g_files[i].json);
+        }
+        g_nfiles = kept;
+        for (int i = 0; i < nready; i++)
+            if (!files_locked(ready[i])) ready[want++] = ready[i];
+    }
+    pthread_mutex_unlock(&g_lock);
+    return want;
+}
+
+// Reads the whole list from AllDebrid and keeps it. 200, or the HTTP status to answer with.
+static int load_list(int which, char *err, size_t errlen) {
+    const int gen = generation();
+    char code[64];
+    sbuf b;
+    sb_init(&b);
+    int status = which == MAGNETS ? ad_call("POST", "/v4.1/magnet/status", "", &b, code, sizeof code, err, errlen)
+                                  : ad_call("GET", "/v4/user/links", NULL, &b, code, sizeof code, err, errlen);
+    long long *ready = NULL;
+    int nready = 0;
+    library *l = NULL;
+    if (status == 200) {
+        l = read_list(which, json_find(ad_data(&b), which == MAGNETS ? "magnets" : "links"), which == MAGNETS ? &ready : NULL, &nready);
+        if (!l) {
+            snprintf(err, errlen, "out of memory");
+            status = 500;
+        }
+    }
+    sb_free(&b);
+    if (l && ready) {
+        const int64_t began = plat_now_ms();
+        const int want = files_wanted(ready, nready, gen);
+        for (int i = 0; i < want && status == 200; i += AD_IDS) {
+            const int64_t took = plat_now_ms() - began;
+            if (took < 0 || took > AD_FILES_BUDGET_MS) break;
+            const int got = ask_files(ready + i, want - i < AD_IDS ? want - i : AD_IDS, gen, code, sizeof code, err, errlen);
+            if (got == 401) status = 401; // the account, not these torrents
+            else if (got != 200) { // the torrents are worth showing without: the next list asks again
+                plat_log("AllDebrid gave no files for its torrents (%d %s)", got, code);
+                break;
+            }
+        }
+    }
+    free(ready);
+    if (status == 200) {
+        pthread_mutex_lock(&g_lock);
+        if (g_gen == gen) {
+            library *old = g_list[which];
+            g_list[which] = l;
+            l = old;
+        } else status = 401;
+        pthread_mutex_unlock(&g_lock);
+        if (status == 401) snprintf(err, errlen, "not logged in"); // signed out meanwhile
+    }
+    free_library(l);
+    return status;
+}
+
+int ad_list(const char *what, int page, int limit, sbuf *out, char *err, size_t errlen) {
+    const int which = !strcmp(what, "magnets") ? MAGNETS : !strcmp(what, "links") ? LINKS : LISTS;
+    if (which == LISTS) {
+        snprintf(err, errlen, "unknown list");
+        return 404;
+    }
+    if (page < 1) page = 1;
+    if (limit < 1) limit = 100;
+    for (int load = page == 1;; load = 1) { // the first page is what AllDebrid has now, the others are of the same list
+        const int status = load ? load_list(which, err, errlen) : 200;
+        if (status != 200) return status;
+        pthread_mutex_lock(&g_lock);
+        const library *l = g_list[which];
+        if (l) {
+            sb_printf(out, "{\"ok\":true,\"page\":%d,\"total\":%d,\"data\":[", page, l->n);
+            const long long from = (long long)(page - 1) * limit;
+            for (long long i = from; i < l->n && i < from + limit; i++) {
+                const contents *c = which == MAGNETS ? files_locked(l->e[i].id) : NULL;
+                if (i > from) sb_puts(out, ",");
+                sb_puts(out, l->e[i].json);
+                if (c && c->json) sb_puts(out, ",\"files\":"), sb_puts(out, c->json);
+                sb_puts(out, "}");
+            }
+            sb_puts(out, "]}");
+        }
+        pthread_mutex_unlock(&g_lock);
+        if (l) return 200; // none: this service just started, or the account went meanwhile (then load_list() says so)
+    }
+}
+
+int ad_files(const char *id, sbuf *out, char *err, size_t errlen) {
+    const size_t digits = strspn(id, "0123456789");
+    const long long n = digits && !id[digits] && digits <= 18 ? atoll(id) : 0;
+    if (n <= 0) {
+        snprintf(err, errlen, "bad torrent id");
+        return 400;
+    }
+    const int gen = generation();
+    char code[64] = "";
+    for (int asked = 0;; asked = 1) {
+        pthread_mutex_lock(&g_lock);
+        const contents *c = files_locked(n);
+        const int have = c && c->json, current = g_gen == gen;
+        if (have && current) sb_printf(out, "{\"ok\":true,\"id\":\"%lld\",\"files\":", n), sb_puts(out, c->json), sb_puts(out, "}");
+        pthread_mutex_unlock(&g_lock);
+        if (!current) {
+            snprintf(err, errlen, "not logged in");
+            return 401;
+        }
+        if (have) return 200;
+        if (asked) {
+            snprintf(err, errlen, "%s", code[0] && code_text(code) ? code_text(code) : "AllDebrid gives no files for this torrent right now: try again later");
+            return 404;
+        }
+        const int status = ask_files(&n, 1, gen, code, sizeof code, err, errlen);
+        if (status != 200) return status;
+    }
 }
 
 // ---------- signing in with a PIN ----------

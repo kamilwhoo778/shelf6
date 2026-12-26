@@ -104,6 +104,7 @@ void accounts_forget(int p) {
     memset(a, 0, sizeof *a);
     a->gen = gen;
     pthread_mutex_unlock(&g_lock);
+    if (p == PROV_AD) ad_forget(); // its lists
 }
 
 void accounts_json(int p, sbuf *out) {

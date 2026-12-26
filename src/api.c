@@ -191,6 +191,36 @@ static void route_rd(http_req *r, const char *what) {
     sb_free(&b);
 }
 
+// AllDebrid: /api/ad/magnets?page=&limit= (the torrents), /api/ad/links?page=&limit= (the saved links), /api/ad/files?id= (one torrent)
+static void route_ad(http_req *r, const char *what) {
+    char page[16], limit[16], id[64], err[300] = "", key[256];
+    const int logged = cred_get(PROV_AD, key, sizeof key) == 0;
+    memset(key, 0, sizeof key);
+    if (!logged) {
+        json_err(r->fd, 401, "not logged in");
+        return;
+    }
+    sbuf b;
+    sb_init(&b);
+    int status;
+    if (!strcmp(what, "files")) {
+        form_get(r->query, "id", id, sizeof id);
+        status = ad_files(id, &b, err, sizeof err);
+    } else if (!strcmp(what, "magnets") || !strcmp(what, "links")) {
+        form_get(r->query, "page", page, sizeof page);
+        form_get(r->query, "limit", limit, sizeof limit);
+        const int lim = atoi(limit);
+        status = ad_list(what, atoi(page), lim > 0 && lim <= 1000 ? lim : 100, &b, err, sizeof err);
+    } else {
+        sb_free(&b);
+        json_err(r->fd, 404, "unknown API call");
+        return;
+    }
+    if (status == 200 && b.data) http_send_json(r->fd, 200, &b);
+    else json_err(r->fd, status >= 400 && status < 500 ? status : 502, err[0] ? err : "no answer");
+    sb_free(&b);
+}
+
 // Premiumize: /api/pm/folder?id= (the cloud's root without an id), /api/pm/transfers, /api/pm/unlock?url=
 static void route_pm(http_req *r, const char *what) {
     char id[160], err[300] = "", key[256];
@@ -835,6 +865,7 @@ void api_handle(http_req *r) {
     else if (get && !strcmp(p, "status")) route_status(r);
     else if (get && !strcmp(p, "list")) route_list(r);
     else if (get && !strncmp(p, "rd/", 3)) route_rd(r, p + 3);
+    else if (get && !strncmp(p, "ad/", 3)) route_ad(r, p + 3);
     else if (get && !strncmp(p, "pm/", 3)) route_pm(r, p + 3);
     else if (get && !strcmp(p, "signin")) route_signin(r, 0);
     else if (get && !strcmp(p, "update")) route_update(r);

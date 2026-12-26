@@ -2,7 +2,7 @@
 # End-to-end test of the host build against tests/mock_torbox.py: signing in with a device code to each service,
 # lists, folder picker, downloads (multi-connection, single connection without Range, broken connections,
 # pause/resume, cancel, restart resume), Real-Debrid (token renewal, unrestricted links), Premiumize (the cloud,
-# transfers, direct links), AllDebrid (its sign-in and account), the update check, title updates (a swap, refusals, rollback, waiting for the title,
+# transfers, direct links), AllDebrid (its sign-in and account, torrents with their files, saved links), the update check, title updates (a swap, refusals, rollback, waiting for the title,
 # recovery after a crash), installing finished downloads through a stand-in for ShadowMountPlus (classification,
 # the queue, folders and images, guards, delete after install, auto-install, the allow-list, the console's own
 # installer without it), deleting downloaded files at the user's request (an Install item, a whole finished download, and what is refused),
@@ -3506,6 +3506,89 @@ printf 'ad-key-of-version-1-2' > "$adkey"; again
 check "AD: a key from an old install that no longer works is shown as refused" wait_is "True True" 5 eval 'echo "$(acc alldebrid logged_in) $(acc alldebrid refused)"'
 sign_in alldebrid ad
 check "AD: signing in again puts it right" wait_is "adtester False" 5 eval 'echo "$(user_name alldebrid) $(acc alldebrid refused)"'
+
+# ---------- the lists ----------
+adq() { curl -s -m 20 "$base/api/ad/$1"; }
+ad_code() { curl -s -m 20 -o /dev/null -w '%{http_code}' "$base/api/ad/$1"; }
+ad_ids() { curl -s "http://127.0.0.1:$mport/control/stats" | jq_ "d['ad_ids'][${1:-0}:]"; } # how many torrents each call for files asked about
+r=$(adq magnets)
+check "AD: torrents, newest first, with their files flattened" python3 -I -c '
+import json, sys
+d = json.loads(sys.argv[1]); by = {t["id"]: t for t in d["data"]}
+assert d["ok"] is True and (d["page"], d["total"]) == (1, 6), d
+assert [t["id"] for t in d["data"]] == ["4002", "4003", "4004", "4005", "4001", "4006"], [t["id"] for t in d["data"]]
+assert by["4002"]["filename"] == "Game One" and by["4002"]["bytes"] == 16 << 20 and by["4002"]["added"] == 1764400000
+assert by["4002"]["files"] == [{"id": 0, "path": "game.pkg", "bytes": 16 << 20, "link": "https://alldebrid.com/f/GAME"}], by["4002"]
+assert [(f["id"], f["path"], f["bytes"]) for f in by["4001"]["files"]] == [(0, "Pack/readme.txt", 1000), (1, "Pack/Extras/art/cover.jpg", 3 << 20)], by["4001"]
+' "$r"
+check "AD: states are told in Real-Debrid's words" python3 -I -c '
+import json, sys
+by = {t["id"]: (t["status"], t["progress"]) for t in json.loads(sys.argv[1])["data"]}
+assert (by["4002"], by["4003"], by["4004"]) == (("downloaded", 100), ("downloading", 43), ("error", 0)), by' "$r"
+check "AD: a name stays one name, and a tree that goes too deep is cut" python3 -I -c '
+import json, sys
+paths = [f["path"] for t in json.loads(sys.argv[1])["data"] if t["id"] == "4006" for f in t["files"]]
+assert paths[:3] == ["../../escape.bin", "a_b.txt", "tab\there \"q\""], paths[:3]
+assert [p.count("/") for p in paths[3:]] == [31], paths[3:]' "$r"
+check "AD: a torrent AllDebrid gave no files for is listed without" python3 -I -c '
+import json, sys
+by = {t["id"]: t for t in json.loads(sys.argv[1])["data"]}
+assert by["4005"]["status"] == "downloaded" and all("files" not in by[i] for i in ("4003", "4004", "4005")), by["4005"]' "$r"
+check "AD: files are asked for in one call, for the ready torrents only" is "$(ad_ids)" "[4]"
+check "AD: opening it asks for its files again, and says when there are none" is "$(ad_code 'files?id=4005') $(adq 'files?id=4005' | jq_ 'd["error"]') $(ad_ids 1)" \
+    "404 AllDebrid gives no files for this torrent right now: try again later [1, 1]"
+check "AD: the files of one torrent" is "$(adq 'files?id=4001' | jq_ '(d["ok"], d["id"], [f["path"] for f in d["files"]])') $(ad_ids 3)" \
+    "(True, '4001', ['Pack/readme.txt', 'Pack/Extras/art/cover.jpg']) []"
+check "AD: a torrent that is gone says so" is "$(adq 'files?id=77' | jq_ 'd["error"]')" "AllDebrid no longer has this torrent"
+check "AD: a bad id is refused" is "$(ad_code 'files?id=..%2F1') $(ad_code 'files?id=') $(ad_code 'files?id=12345678901234567890123') $(ad_code nothing)" "400 400 400 404"
+
+ctl ad_many=120; ctl ad_files_down=1
+n=$(ad_ids | jq_ 'len(d)')
+check "AD: files that cannot be had now: the torrents are listed all the same" is "$(adq 'magnets?limit=200' | jq_ '(d["total"], sum("files" in t for t in d["data"]))')" "(126, 3)"
+ctl ad_files_down=0
+check "AD: ... with one try, and asked for again with the next list" is "$(adq 'magnets?limit=200' | jq_ '(d["total"], sum("files" in t for t in d["data"]))') $(ad_ids "$n")" "(126, 123) [50, 50, 50, 20]"
+n=$(ad_ids | jq_ 'len(d)') calls=$(ad_calls magnet/status)
+get 'ad/magnets?limit=200' > /dev/null
+check "AD: files are asked for 50 at a time and only once" is "$(ad_ids "$n") $(($(ad_calls magnet/status) - calls))" "[] 1"
+n=$(ad_calls v4)
+check "AD: page 2 does not ask AllDebrid again" is "$(adq 'magnets?page=2&limit=50' | jq_ '(d["page"], d["total"], len(d["data"]), d["data"][0]["id"], "files" in d["data"][0])') $(adq 'magnets?page=3&limit=50' | jq_ 'len(d["data"])') $(adq 'magnets?page=4&limit=50' | jq_ 'len(d["data"])') $(($(ad_calls v4) - n))" \
+    "(2, 126, 50, '9075', True) 26 0 0"
+ctl ad_many=0
+r=$(adq links)
+check "AD: saved links, newest first; one without a name gets the last part of its address" python3 -I -c '
+import json, sys
+def fnv(s):
+    h = 14695981039346656037
+    for c in s.encode(): h = (h ^ c) * 1099511628211 % 2**64
+    return "%016x" % h
+d = json.loads(sys.argv[1]); a, b = "https://example.com/d/some%20file+1.rar?x=1#y", "https://1fichier.com/?ADSAVED1"
+assert (d["ok"], d["page"], d["total"]) == (True, 1, 2), d
+assert d["data"] == [{"id": fnv(a), "filename": "some file+1.rar", "bytes": 3 << 20, "added": 1764500000, "link": a, "host": "example"},
+                     {"id": fnv(b), "filename": "older.zip", "bytes": 2 << 20, "added": 1763900000, "link": b, "host": "1fichier"}], d["data"]' "$r"
+
+# Many calls at once: in line, 120 ms apart, and none waits for the answer of another.
+ctl ad_slow=1
+n=$(curl -s "http://127.0.0.1:$mport/control/stats" | jq_ 'len(d["ad_times"])')
+lists=(); for _ in 1 2 3 4 5 6 7 8; do get ad/links > /dev/null & lists+=($!); done; wait "${lists[@]}"
+span=$(curl -s "http://127.0.0.1:$mport/control/stats" | jq_ "round(max(d['ad_times'][$n:]) - min(d['ad_times'][$n:]), 2)")
+check "AD: calls are 120 ms apart and do not wait for each other's answers (8 in $span s)" python3 -I -c "import sys; sys.exit(0 if 0.75 <= $span < 2 else 1)"
+
+# A sign-out while a list is on its way: the late answer is dropped, and nothing of the old account is left.
+adq magnets > "$work/late.json" & late=$!
+sleep 0.5
+post logout -d provider=alldebrid > /dev/null
+wait $late
+ctl ad_slow=0
+check "AD: a list that was on its way when the account was signed out is not shown" is "$(jq_ 'd.get("error")' < "$work/late.json")" "not logged in"
+check "AD: lists are refused after sign-out" is "$(ad_code magnets) $(ad_code links) $(ad_code 'files?id=4001') $(ad_code 'magnets?page=2')" "401 401 401 401"
+sign_in alldebrid ad
+n=$(ad_calls magnet/status) f=$(ad_ids | jq_ 'len(d)')
+adq 'magnets?page=2&limit=2' > /dev/null
+check "AD: ... and nothing is left of them: the next account's are asked for" is "$(($(ad_calls magnet/status) - n)) $(ad_ids "$f")" "1 [4]"
+ctl ad_user=bad
+check "AD: a list with a refused key" is "$(ad_code magnets) $(acc alldebrid refused)" "401 True"
+ctl ad_user=ok
+check "AD: ... which is accepted again" wait_is False 5 acc alldebrid refused
 
 check "AD: key, PIN and its secret not in the logs or the status" bash -c "! curl -s $base/api/status | grep -qE 'ad-test-key|ad-key-of|ad-check|ADPN' && ! grep -qE 'ad-test-key|ad-key-of|ad-check|ADPN' $work/app/log.txt $work/app.log"
 post logout -d provider=alldebrid > /dev/null

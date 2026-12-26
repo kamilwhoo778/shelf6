@@ -12,10 +12,12 @@ answer 429; /control/stats gives counts of unrestrict calls per link.
 Premiumize (same shapes as https://www.premiumize.me/api) under /api: account/info, folder/list, item/details,
 transfer/list, transfer/directdl; its sign-in under /token. Tokens in PM_TOKENS (at first "pm-test-token").
 Direct links /pmfile/<size>/<name>.
-AllDebrid (same shapes as https://docs.alldebrid.com) under /ad: v4/user; its sign-in under v4.1/pin/get and v4/pin/check. Key
+AllDebrid (same shapes as https://docs.alldebrid.com) under /ad: v4/user, v4.1/magnet/status, v4/magnet/files, v4/user/links; its sign-in under v4.1/pin/get and v4/pin/check. Key
 "ad-test-key". Every answer is HTTP 200, an error too: {"status":"error","error":{"code","message"}}. Only a call over the limit
 is not. /control?ad_user=ok|free|trial says what the account is, =bad|blocked|banned refuses every call with AUTH_BAD_APIKEY,
-AUTH_BLOCKED or AUTH_USER_BANNED; /control?ad_busy=N makes the next N calls answer HTTP 429 and 503 in turn.
+AUTH_BLOCKED or AUTH_USER_BANNED; /control?ad_busy=N makes the next N calls answer HTTP 429 and 503 in turn;
+ad_many=N adds N ready torrents; ad_slow=S makes its lists answer after S seconds; ad_files_down=1 makes v4/magnet/files fail.
+/control/stats counts the calls ("ad"), and gives the ids in each call for files ("ad_ids") and when each call came ("ad_times").
 
 Signing in with a device code (the only way the app accepts a key):
   TorBox:      GET /v1/api/user/auth/device/start, POST /v1/api/user/auth/device/token (JSON body)
@@ -209,7 +211,35 @@ PM_TRANSFERS = [
      "file_id": None, "created_at": 1764300000},
 ]
 AD_KEY, AD_PIN, AD_CHECK = "ad-test-key", "ADPN", "ad-check-secret-1"
-AD = {"user": "ok", "busy": 0, "evil": 0, "calls": {}}  # calls: how often each address was asked
+AD = {"user": "ok", "busy": 0, "evil": 0, "many": 0, "slow": 0.0, "files_down": 0, "calls": {}, "ids": [], "times": []}
+ADL = "https://alldebrid.com/f/"
+
+
+def ad_deep(levels):  # a file under that many folders
+    node = {"n": "deep.bin", "s": 1, "l": ADL + "DEEP%d" % levels}
+    for i in range(levels, 0, -1):
+        node = {"n": "d%d" % i, "e": [node]}
+    return node
+
+
+# (id, name, size, status, statusCode, downloaded or None, uploadDate, completionDate, the tree of files or None: left out of the answer)
+AD_MAGNETS = [
+    (4001, "Pack", 5 * MIB, "Ready", 4, None, 1764000000, 1764000100, [
+        {"n": "Pack", "e": [{"n": "readme.txt", "s": 1000, "l": ADL + "README"},
+                            {"n": "Extras", "e": [{"n": "art", "e": [{"n": "cover.jpg", "s": 3 * MIB, "l": ADL + "COVER"}]}]}]}]),
+    (4002, "Game One", 16 * MIB, "Ready", 4, 16 * MIB, 1764000000, 1764400000, [{"n": "game.pkg", "s": 16 * MIB, "l": ADL + "GAME"}]),
+    (4003, "Busy", 1000000, "Downloading", 1, 430000, 1764300000, 0, None),
+    (4004, "Broken", 2000000, "Download took more than 72h", 10, None, 1764200000, 0, None),
+    (4005, "No files yet", 3 * MIB, "Ready", 4, 3 * MIB, 1764100000, 1764100100, None),
+    (4006, "Odd names", 9, "Ready", 4, 9, 1763000000, 1763000100, [
+        {"n": "..", "e": [{"n": "..", "e": [{"n": "escape.bin", "s": 3 * MIB, "l": ADL + "ESCAPE"}]}]},
+        {"n": "a/b.txt", "s": 1, "l": ADL + "SLASH"}, {"n": "tab\there \"q\"", "s": 1, "l": ADL + "TAB"},
+        ad_deep(31), ad_deep(32), ad_deep(60)]),
+]
+AD_SAVED = [
+    {"link": "https://1fichier.com/?ADSAVED1", "filename": "older.zip", "size": 2 * MIB, "date": 1763900000, "host": "1fichier"},
+    {"link": "https://example.com/d/some%20file+1.rar?x=1#y", "filename": "", "size": 3 * MIB, "date": 1764500000, "host": "example"},
+]
 AD_REFUSALS = {"bad": ("AUTH_BAD_APIKEY", "The auth apikey is invalid"),
                "blocked": ("AUTH_BLOCKED", "This apikey is geo-blocked or ip-blocked"),
                "banned": ("AUTH_USER_BANNED", "This account is banned")}
@@ -475,6 +505,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def ad_api(self, method, path, form, raw):
         AD["calls"][path] = AD["calls"].get(path, 0) + 1
+        AD["times"].append(time.time())
         if AD["busy"] > 0:  # over the limit: a page of the server in front of the API, not JSON
             AD["busy"] -= 1
             self.send_response(503 if AD["busy"] % 2 == 0 else 429)
@@ -508,7 +539,33 @@ class Handler(BaseHTTPRequestHandler):
                 "username": "adtester", "email": "ad@example.com", "isPremium": paid or trial, "isSubscribed": paid, "isTrial": trial,
                 "premiumUntil": 1893456000 if paid or trial else 0, "lang": "en", "preferedDomain": "com", "fidelityPoints": 1000,
                 "limitedHostersQuotas": {}, "notifications": []}})
+        if (method, path) == ("POST", "v4.1/magnet/status"):
+            time.sleep(AD["slow"])
+            out = []
+            for i, name, size, word, code, down, up, done, tree in self.ad_magnets():
+                row = {"id": i, "filename": name, "size": size, "status": word, "statusCode": code, "uploadDate": up, "completionDate": done}
+                if down is not None:  # not every entry has it
+                    row.update({"downloaded": down, "uploaded": down, "seeders": 3, "downloadSpeed": 0, "uploadSpeed": 0})
+                out.append(row)
+            return self.ad_ok({"magnets": out})
+        if (method, path) == ("POST", "v4/magnet/files"):
+            ids = raw.get("id[]", [])
+            AD["ids"].append(len(ids))
+            if AD["files_down"]:
+                return self.ad_fail("GENERIC", "An orror occured")
+            trees = {str(m[0]): m[8] for m in self.ad_magnets()}
+            out = [{"id": i, "files": trees[i]} for i in ids if trees.get(i)]  # what it has no files for is left out without a word
+            if not out and ids and not any(i in trees for i in ids):
+                return self.ad_ok({"magnets": [{"id": i, "error": {"code": "MAGNET_INVALID_ID", "message": "This magnet ID does not exists or is invalid"}} for i in ids]})
+            return self.ad_ok({"magnets": out})
+        if (method, path) == ("GET", "v4/user/links"):
+            time.sleep(AD["slow"])
+            return self.ad_ok({"links": AD_SAVED})
         return self.ad_fail("404", "Endpoint doesn't exist")
+
+    def ad_magnets(self):
+        return AD_MAGNETS + [(9000 + i, "Many %d" % i, MIB, "Ready", 4, MIB, 1700000000 + i, 1700000000 + i,
+                              [{"n": "many%d.bin" % i, "s": MIB, "l": ADL + "MANY%d" % i}]) for i in range(AD["many"])]
 
     def do_POST(self):
         u = urlparse(self.path)
@@ -608,6 +665,11 @@ class Handler(BaseHTTPRequestHandler):
                 AD["user"] = q["ad_user"]
             if "ad_busy" in q:
                 AD["busy"] = int(q["ad_busy"])
+            for key in ("many", "files_down"):
+                if "ad_" + key in q:
+                    AD[key] = int(q["ad_" + key])
+            if "ad_slow" in q:
+                AD["slow"] = float(q["ad_slow"])
             if "ad_signin_evil" in q:
                 AD["evil"] = int(q["ad_signin_evil"])
             if "rd_refresh_busy" in q:
@@ -639,7 +701,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"unrestrict": RD["unrestrict"], "tb_requestdl": TB_REQUESTDL,
                                         "pm_directdl": PM["directdl"], "rd_refresh": RD["refresh"],
                                          "rd_access": sorted(RD["access"]), "tb_app": SIGN_EXTRA["app"],
-                                        "gitlab": GITLAB_HITS, "pkg": RD["pkg"], "ad": AD["calls"]})
+                                        "gitlab": GITLAB_HITS, "pkg": RD["pkg"], "ad": AD["calls"],
+                                        "ad_ids": AD["ids"], "ad_times": AD["times"]})
         m = re.match(r"^/rdpkg/(\d+)/(.+)$", u.path)
         if m:
             name = unquote(m.group(2))
