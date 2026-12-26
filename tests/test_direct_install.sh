@@ -605,7 +605,8 @@ last() { # NAME: the most requests at once among the last of them
     curl -s "http://127.0.0.1:$mport/control/ranges?name=$1" | python3 -I -c "
 import json, sys
 rows = sorted((r for r in json.load(sys.stdin)['ranges'] if r[4] - r[3] >= 1 << 20), key=lambda r: r[5])
-print(max(sum(1 for x in rows if x[5] <= r[5] < (x[6] or 9e99)) for r in rows[-4:]))"
+# The stand-in notes the end of a request a moment after its last byte: the next one may have started by then
+print(max(sum(1 for x in rows if x is r or x[5] <= r[5] < (x[6] or 9e99) - .1) for r in rows[-4:]))"
 }
 ctl tb_file=tu-far.pkg; ctl local_rate=5000000
 check "tune: a package installs over slow connections, every byte right" one_of tu-far.pkg -d kind=torrents -d id=101 -d file_id=0
@@ -615,7 +616,8 @@ check "tune: a server that takes 5 connections still gets the package across" on
 check "tune: ... with fewer than it starts with" test "$(last tu-few.pkg)" -le 5
 refused=$(curl -s "http://127.0.0.1:$mport/control/refused")
 check "tune: ... and it is not asked for more over and over (refused: $refused)" test "$refused" -le 12
-tu one 71123 1600; ctl local_most=0; ctl local_rate=0; ctl local_total=90000000; ctl pm_file=tu-one.pkg
+# Small enough to end before the next try with more, which comes 12 rounds after one that brought nothing
+tu one 71123 1300; ctl local_most=0; ctl local_rate=0; ctl local_total=90000000; ctl pm_file=tu-one.pkg
 check "tune: the next package from there installs too" one_of tu-one.pkg -d kind=pmfile -d url=f2
 check "tune: ... asked with that few at once (4 connections)" test "$(said 'read-ahead started, 4 connections to Premiumize')" = 1
 check "tune: ... with more once, not again and again when that is no faster" test "$(said 'connections 4 -> 6: .* MB/s, no faster')" = 1
