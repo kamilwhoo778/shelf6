@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define APP_NAME "Debrid Manager" // shown in the title, the page and the notifications
-#define APP_VERSION "2.2.2"
+#define APP_VERSION "2.2.3"
 #define DM_PROTOCOL 1 // the version of the loopback API the title and this service agree on
 #define APP_TITLE_ID "PPSA83626"
 #define APP_REPO "johninnld/debrid-manager-ps5" // the project on gitlab.com whose releases the update check reads
