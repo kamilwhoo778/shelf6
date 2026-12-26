@@ -31,7 +31,9 @@ mport=$((18865 + n)) port=$((18180 + n)) lport=$((18421 + n)) smpport=$((18441 +
 base=http://127.0.0.1:$port
 served=$work/served con=$work/console user=$work/user brew=$work/homebrew app=$work/app
 pids=() app_pid=
-cleanup() { for p in ${pids[@]+"${pids[@]}"} $app_pid; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true; }
+cleanup() { for p in ${pids[@]+"${pids[@]}"} $app_pid; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true
+    # a failed run keeps its logs, never its packages: they are gigabytes
+    [[ -n ${DM_KEEP:-} ]] || find "${work:?}" -type f -size +20M -delete 2>/dev/null || true; }
 trap cleanup EXIT
 mkdir -p "$served" "$con" "$user" "$brew/PPSA83626/assets" "$app"
 cp "$here/build/host/pkg-installer" "$brew/PPSA83626/assets/pkg-installer.elf"
