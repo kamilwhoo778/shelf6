@@ -13,6 +13,9 @@ cmake_minimum_required(VERSION 3.20)
 project(ps5_vulkan_samples C CXX)
 
 set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
+# debrid-manager: the sources' names in the program (asserts) start at the folder that holds the checkouts, not at the builder's home
+get_filename_component(stack_dir ${ROOT}/../.. ABSOLUTE)
+add_compile_options("-ffile-prefix-map=${stack_dir}/=")
 # The title's name, from its identity: klog's prefix and the menu's heading
 file(READ ${CMAKE_CURRENT_SOURCE_DIR}/sce_sys/param.json param_json)
 string(JSON PS5_TITLE_NAME GET "${param_json}" localizedParameters en-US titleName)

@@ -8,7 +8,8 @@ update (src/titleupdate.c) accepts: every entry under PPSA83626/, folders includ
 eboot.bin and an sce_sys/param.json that names PPSA83626 and the release's version. Modes do not depend on the build
 output: folders and the files the console executes (eboot.bin, *.prx, *.sprx, *.elf, *.self) are stored 0755, every other
 file 0644. The zip is read back to check that.
-It also refuses what a release must never carry (test output, screenshots, klog, .env, shader caches).
+It also refuses what a release must never carry (test output, screenshots, klog, .env, shader caches), and a file that tells who
+built it: a path under a home folder, or a GitHub address of this project, whose only home is GitLab.
 
 OUT.zip.sha256 holds "<sha256>  PPSA83626.zip", the form the release publishes and the service reads.
 The zip is read back and compared with the folder before it is kept.
@@ -33,6 +34,9 @@ MAX_ENTRIES = 20000
 MAX_NAME = 600
 NEVER = ("test-run.txt", "test-results.txt", "screenshots", "klog", ".env", "radv-shader-cache")
 SKIPPED = (".DS_Store",)
+PRIVATE = ((re.compile(rb"/Users/[^/\x00-\x20]+/|" + re.escape(str(Path.home()).encode()) + rb"(?![^/\x00-\x20])"),
+            "a path of the computer it was built on"),
+           (re.compile(rb"github\.com[/:][^/\s\x00]+/debrid-manager-ps5", re.I), "a GitHub address of this project"))
 EXECUTABLE = (".prx", ".sprx", ".elf", ".self")
 REQUIRED = ("eboot.bin", "sce_sys/param.json", "sce_sys/snd0.at9", "assets/debrid-manager.elf", "assets/pkg-installer.elf",
             "assets/dm/release-notes.txt")
@@ -93,6 +97,11 @@ def collect(folder):
         name = f"{TITLE_ID}/{rel}"
         if not safe_name(name):
             fail(f"{rel} has a name the title update refuses")
+        if path.is_file():
+            data = path.read_bytes()
+            for pattern, what in PRIVATE:
+                if pattern.search(data):
+                    fail(f"{rel} holds {what}")
         entries.append((path, name))
     return entries
 

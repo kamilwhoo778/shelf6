@@ -39,6 +39,7 @@ from pathlib import Path
 
 PS5 = Path(__file__).resolve().parent.parent
 ROOT = PS5.parent
+STACK = Path(os.environ.get("PS5_STACK_DIR", ROOT.parent.parent)).resolve()  # debrid-manager: what the parts' paths start from
 NEVER = ("test-run.txt", "test-results.txt", "screenshots", "klog", ".env", "radv-shader-cache")
 
 
@@ -124,11 +125,11 @@ def main():
         src = p["source"]
         if src["kind"] == "git":
             name = f'{p["id"]}-{src["revision"][:12]}'
-            archive(src["path"], src["revision"], name, out / "source" / f"{name}.tar.gz")
+            archive(STACK / src["path"], src["revision"], name, out / "source" / f"{name}.tar.gz")
             sources.append((f"{name}.tar.gz", p["name"], f'{src["remote"]} at {src["revision"]}'))
             for sub, info in src.get("submodules", {}).items():
                 sname = f'{p["id"]}-{Path(sub).name}-{info["revision"][:12]}'
-                archive(Path(src["path"]) / sub, info["revision"], sname, out / "source" / f"{sname}.tar.gz")
+                archive(STACK / src["path"] / sub, info["revision"], sname, out / "source" / f"{sname}.tar.gz")
                 sources.append((f"{sname}.tar.gz", f'{sub}, a submodule of the title', f'{info["remote"]} at {info["revision"]}'))
             if src.get("built_with_sdk"):
                 sdk = ROOT.parent.parent / "PS5_PayloadSDK"  # debrid-manager: the title is in <repo>/title

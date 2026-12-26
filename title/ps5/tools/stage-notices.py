@@ -35,6 +35,13 @@ ROOT = PS5.parent
 REPO = ROOT.parent
 STACK = Path(os.environ.get("PS5_STACK_DIR", REPO.parent)).resolve()
 
+HOME = "https://gitlab.com/johninnld/debrid-manager-ps5"  # debrid-manager: the project's address, whatever the checkout's remotes are
+
+
+def in_stack(repo):
+    """debrid-manager: where a checkout is, from the folder that holds them all: a full path would name the builder."""
+    return os.path.relpath(Path(repo).resolve(), STACK)
+
 
 def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
@@ -110,7 +117,7 @@ def main():
     # The title: its own code, the foundation and the libraries in its tree
     # debrid-manager: the title is a folder (<repo>/title) of the Debrid Manager repository: its revision is that
     # repository's HEAD, and its licence texts are read from the folder.
-    rev, dirty, remote = revision(ROOT)
+    rev, dirty, _ = revision(ROOT)
     write_file(out / "title/LICENSE.md", ROOT / "LICENSE.md")
     libraries = [("external/imgui/LICENSE.txt", "imgui-LICENSE.txt"), ("external/ktx/LICENSE.md", "ktx-LICENSE.md"),
                  ("external/ktx/NOTICE.md", "ktx-NOTICE.md"), ("external/tinygltf/LICENSE", "tinygltf-LICENSE"),
@@ -130,7 +137,7 @@ def main():
         copyright=["Copyright (c) 2016-2026 Sascha Willems", "Copyright (C) 2026 Mihawk", "Copyright (c) Project Nayuki (qrcodegen)",
                    "and each library's authors"],
         artifacts=["eboot.bin", "shaders/"], texts="licenses/title/",
-        source=dict(kind="git", path=str(ROOT), remote=remote, revision=rev, dirty=dirty,
+        source=dict(kind="git", path=in_stack(ROOT), remote=HOME, revision=rev, dirty=dirty,
                     submodules={"external/glm": dict(remote="https://github.com/g-truc/glm", revision=glm)})))
 
     # The UI kit, in a title that has the module
@@ -146,7 +153,7 @@ def main():
                               "and the UI module that draws with it (ps5/ui/)",
             licence="GPL-3.0-or-later", copyright=["Copyright (C) 2026 BlackBearReloaded", "Copyright (C) 2026 Mihawk"],
             artifacts=["eboot.bin", "assets/hui/"], texts="licenses/ui-kit/",
-            source=dict(kind="git", path=str(kit), remote="https://github.com/mihawk-99/PS5_VKHomebrewUI", revision=kit_rev,
+            source=dict(kind="git", path=in_stack(kit), remote="https://github.com/mihawk-99/PS5_VKHomebrewUI", revision=kit_rev,
                         dirty=False)))
 
     # The payload SDK fork: its platform layer and headers
@@ -161,7 +168,7 @@ def main():
         licence="GPL-3.0-or-later; musl's regex MIT; dlmalloc public domain",
         copyright=["Copyright (C) John Törnblom and the ps5-payload-dev contributors", "Copyright (C) 2026 Mihawk"],
         artifacts=["eboot.bin"], texts="licenses/platform/",
-        source=dict(kind="git", path=str(sdk), remote="https://github.com/mihawk-99/PS5_PayloadSDK", revision=sdk_rev,
+        source=dict(kind="git", path=in_stack(sdk), remote="https://github.com/mihawk-99/PS5_PayloadSDK", revision=sdk_rev,
                     dirty=False)))
 
     # PS5_Vulkan: the link recipe, the CRT and its startup, the AGC imports, libc.prx
@@ -172,7 +179,7 @@ def main():
                               "sce_module/libc.prx",
         licence="GPL-3.0-or-later", copyright=["Copyright (C) 2026 Mihawk"],
         artifacts=["eboot.bin", "sce_module/libc.prx"], texts="licenses/ps5-vulkan/",
-        source=dict(kind="git", path=str(vulkan), remote=vremote, revision=vrev, dirty=vdirty)))
+        source=dict(kind="git", path=in_stack(vulkan), remote=vremote, revision=vrev, dirty=vdirty)))
 
     # RADV: Mesa's Vulkan driver, from my PS5_Mesa fork, built by PS5_Vulkan
     provenance = (archive.parent.parent / "PROVENANCE.txt").read_text()
@@ -186,7 +193,7 @@ def main():
         licence="MIT, with other licences stated per file (licenses/radv/Mesa-license.rst)",
         copyright=["Copyright the Mesa contributors (per-file notices in the source)"],
         artifacts=["eboot.bin"], texts="licenses/radv/",
-        source=dict(kind="git", path=str(mesa), remote="https://github.com/mihawk-99/PS5_Mesa", revision=mesa_rev,
+        source=dict(kind="git", path=in_stack(mesa), remote="https://github.com/mihawk-99/PS5_Mesa", revision=mesa_rev,
                     dirty=False, built_with_sdk=radv_sdk.group(1) if radv_sdk else None)))
 
     # The LLVM runtime the SDK links in

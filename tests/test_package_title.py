@@ -62,6 +62,26 @@ class PackageTest(unittest.TestCase):
             self.assertEqual(modes["PPSA83626/shaders/a.spv"], 0o644)
             self.assertEqual(modes["PPSA83626/assets/"], 0o755)
 
+    def test_what_tells_who_built_it_is_refused(self):
+        # a folder under a home folder has the builder's name in it, and the project has one home: GitLab
+        home = os.path.expanduser("~")
+        for rel, text, why in (("eboot.bin", "\0/Users/someone/src/title/kit.cpp\0", "a path of the computer it was built on"),
+                               ("licenses/GPL-3.0.txt", home + "/title", "a path of the computer it was built on"),
+                               ("assets/NOTICES.txt", "https://github.com/Someone/debrid-manager-ps5", "a GitHub address of this project")):
+            path = os.path.join(self.root, rel)
+            before = read(path)
+            put(path, before + text.encode())
+            r = self.pack()
+            self.assertNotEqual(r.returncode, 0, rel)
+            self.assertIn(f"{rel} holds {why}", r.stderr)
+            self.assertNotIn("someone", r.stderr.lower())
+            self.assertFalse(os.path.exists(self.out))
+            put(path, before)
+        put(os.path.join(self.root, "assets/NOTICES.txt"),
+            b"https://github.com/drakmor/shadowMountPlus https://gitlab.com/johninnld/debrid-manager-ps5")
+        r = self.pack()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_executables_are_0755_and_the_rest_0644_whatever_the_build_left(self):
         # the build's eboot.bin and modules have no execute bit, and a script that has one is not an executable of the console
         for rel, mode in (("eboot.bin", 0o644), ("sce_module/libvk.prx", 0o644), ("sce_module/libc.PRX", 0o600),
