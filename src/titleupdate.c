@@ -332,7 +332,7 @@ static int perform_hops(CURL *c, const char *url, char *why, size_t wlen) {
     snprintf(next, sizeof next, "%s", url);
     for (int hops = 0;; hops++) {
         curl_easy_setopt(c, CURLOPT_URL, next);
-        CURLcode rc = curl_easy_perform(c);
+        CURLcode rc = (CURLcode)net_doh_perform(c, next);
         long code = 0;
         curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
         if (rc != CURLE_OK) {

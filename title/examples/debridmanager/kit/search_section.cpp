@@ -38,6 +38,7 @@ namespace sr = dm::search;
 
 constexpr float kCardW = 648.0f, kCardH = 168.0f, kGapX = 24.0f, kGapY = 20.0f;
 constexpr float kHeaderH = 92.0f;
+constexpr float kSearchBoxH = 56.0f;
 constexpr float kFadeH = 48.0f;
 constexpr float kBannerH = 44.0f;
 constexpr Rect kArea{456.0f, 142.0f, 1368.0f, 790.0f};
@@ -254,6 +255,10 @@ public:
 				provider_ = inherit;
 		}
 		reset_focus();
+		row_ = 0;
+		cached_focus_ = false;
+		request_query_.clear();
+		request_platform_.clear();
 		was_focused_ = false;
 	}
 
@@ -343,21 +348,15 @@ private:
 		provider_ = on.front();
 	}
 
-	std::string platform_param() const {
-		if (!query_.empty())
-			return std::string();
-		if (quick_.has(lib::Quick::Ps4) && !quick_.has(lib::Quick::Ps5))
-			return "ps4";
-		return std::string();
-	}
-
 	void start_search(bool fresh) {
 		if (!started_)
 			return;
 		const uint64_t id = ++gen_;
 		loading_ = true;
+		request_query_ = sr::request_query(query_, quick_);
+		request_platform_ = sr::request_platform(query_, quick_);
 		const std::string provider = signed_in_providers_valid_ ? lib::provider_id(provider_) : "";
-		context_.results.submit(api::search(query_, platform_param(), provider, fresh),
+		context_.results.submit(api::search(request_query_, request_platform_, provider, fresh),
 		                        [this, id, fresh](const ActionResult &result) { on_search(id, fresh, result); });
 	}
 
@@ -414,7 +413,8 @@ private:
 		grid_reset_ = true;
 	}
 
-	bool cached_only_now() const { return sr::probeable(provider_) && context_.prefs.search_cached_only; }
+	bool cached_pill() const { return sr::probeable(provider_); }
+	bool cached_only_now() const { return cached_pill() && context_.prefs.search_cached_only; }
 
 	void rebuild_visible() {
 		visible_.clear();
@@ -486,10 +486,11 @@ private:
 	const char *action_label(const sr::Hit &h) const;
 	float focus_amount(int i) const;
 	float banners_height() const;
-	float grid_top() const { return kArea.y + kHeaderH + banners_height(); }
+	float grid_top() const { return kArea.y + kHeaderH + kSearchBoxH + 122.0f + banners_height(); }
 	float view_h() const { return kArea.y + kArea.h - grid_top(); }
 
 	void draw_header(const SectionDraw &d) const;
+	void draw_search_box(const SectionDraw &d) const;
 	void draw_provider_row(const SectionDraw &d) const;
 	void draw_quick_row(const SectionDraw &d) const;
 	void draw_banners(const SectionDraw &d, float top) const;
@@ -514,6 +515,8 @@ private:
 	Presence search_amount_;
 	bool search_open_ = false;
 	std::string query_;
+	std::string request_query_;
+	std::string request_platform_;
 	lib::QuickSet quick_;
 	lib::Provider provider_ = lib::Provider::TorBox;
 	bool provider_user_chosen_ = false;
@@ -538,7 +541,7 @@ private:
 	Rect focus_rect_;
 	float time_ = 0.0f;
 	float focus_age_ = 0.0f;
-	int row_ = 0;   // 0 grid, 1 quick chips, 2 provider chips / cached pill
+	int row_ = 0;   // 0 grid, 1 quick chips, 2 provider chips / cached pill, 3 search field
 	int chip_ = 0;
 	int prov_ = 0;
 	bool cached_focus_ = false;
@@ -661,6 +664,7 @@ void SearchSection::input_keyboard(const SectionFrame &f) {
 	const hui::ui::Event ev = keys_.handle(pad, f.feedback);
 	if (ev == hui::ui::Event::activated) {
 		search_open_ = false;
+		row_ = 0;
 		reset_focus();
 		start_fresh();
 	}
@@ -678,12 +682,28 @@ void SearchSection::input_grid(const SectionFrame &f) {
 		open_search(f.feedback);
 		return;
 	}
+	if (row_ == 3) {
+		if (pad.nav == Direction::down) {
+			row_ = 2;
+			cached_focus_ = false;
+			f.feedback.play(Cue::focus);
+		} else if (pad.is_pressed(Action::confirm)) {
+			open_search(f.feedback);
+		}
+		return;
+	}
 	if (row_ == 2) {
 		// provider chips on the left (when more than one account is signed in), Cached only pill on the right
 		const int n = shown_providers_.size() >= 2 ? static_cast<int>(shown_providers_.size()) : 0;
-		const bool pill = cached_only_now();
+		const bool pill = cached_pill();
 		if (!pill)
 			cached_focus_ = false;
+		if (pad.nav == Direction::up) {
+			row_ = 3;
+			cached_focus_ = false;
+			f.feedback.play(Cue::focus);
+			return;
+		}
 		if (cached_focus_) {
 			if (pad.nav == Direction::left) {
 				cached_focus_ = false;
@@ -757,6 +777,15 @@ void SearchSection::input_grid(const SectionFrame &f) {
 			quick_.toggle(static_cast<lib::Quick>(chip_));
 			reset_focus();
 			f.feedback.play(Cue::select);
+			if (started_) {
+				const std::string next_query = sr::request_query(query_, quick_);
+				const std::string next_platform = sr::request_platform(query_, quick_);
+				if (next_query != request_query_ || next_platform != request_platform_) {
+					request_query_ = next_query;
+					request_platform_ = next_platform;
+					start_search(true);
+				}
+			}
 		}
 		return;
 	}
@@ -823,6 +852,11 @@ void SearchSection::build_hints() {
 	if (viewer_.is_open()) {
 		for (const Hint &h : viewer_.hints())
 			hints_.push_back(h);
+		return;
+	}
+	if (row_ == 3) {
+		hints_.push_back({Button::cross, "Search"});
+		hints_.push_back({Button::square, "Refresh"});
 		return;
 	}
 	if (row_ == 2 && cached_focus_) {
@@ -922,10 +956,24 @@ void SearchSection::draw_header(const SectionDraw &d) const {
 		hui::ui::text(d.list, context_.fonts.regular, fitted(context_.fonts.regular, status, 24.0f, kArea.w - 380.0f), kArea.x, kArea.y + 76.0f, 24.0f, k.muted);
 }
 
+void SearchSection::draw_search_box(const SectionDraw &d) const {
+	const Tokens &k = tokens();
+	const Rect box{kArea.x, kArea.y + kHeaderH, kArea.w, kSearchBoxH};
+	Painter paint(d.list, context_.fonts, context_.theme);
+	const bool focused = row_ == 3 && !search_open_;
+	paint.field(box, query_, false, hui::ui::Look{focused ? 1.0f : 0.0f, 0.0f, false});
+	if (query_.empty())
+		hui::ui::text(d.list, context_.fonts.regular, "Search games, releases, title IDs", box.x + 24.0f,
+		              baseline(box.cy(), 26.0f), 26.0f, k.muted);
+	else
+		hui::ui::text(d.list, context_.fonts.semibold, fitted(context_.fonts.semibold, query_, 26.0f, box.w - 48.0f),
+		              box.x + 24.0f, baseline(box.cy(), 26.0f), 26.0f, k.text);
+}
+
 void SearchSection::draw_provider_row(const SectionDraw &d) const {
 	const Tokens &k = tokens();
 	const hui::ui::FontRef &font = context_.fonts.semibold;
-	const float cy = kArea.y + kHeaderH + 28.0f;
+	const float cy = kArea.y + kHeaderH + kSearchBoxH + 28.0f;
 	float x = kArea.x;
 	const bool any_signed = !shown_providers_.empty();
 	for (size_t i = 0; shown_providers_.size() >= 2 && i < shown_providers_.size(); i++) {
@@ -947,7 +995,7 @@ void SearchSection::draw_provider_row(const SectionDraw &d) const {
 	if (!any_signed)
 		hui::ui::text(d.list, context_.fonts.regular, "Sign in to TorBox, Real-Debrid or Premiumize to check cache.", x, baseline(cy, 22.0f), 22.0f, k.muted);
 	// Cached only pill on the right, for TorBox and Premiumize
-	if (cached_only_now()) {
+	if (cached_pill()) {
 		const std::string label = std::string("Cached only: ") + (context_.prefs.search_cached_only ? "On" : "Off");
 		const float w = font.measure(label, 22.0f) + 44.0f;
 		const Rect r{kArea.x + kArea.w - w, cy - 22.0f, w, 44.0f};
@@ -965,7 +1013,7 @@ void SearchSection::draw_provider_row(const SectionDraw &d) const {
 void SearchSection::draw_quick_row(const SectionDraw &d) const {
 	const Tokens &k = tokens();
 	const hui::ui::FontRef &font = context_.fonts.semibold;
-	const float cy = kArea.y + kHeaderH + 82.0f;
+	const float cy = kArea.y + kHeaderH + kSearchBoxH + 82.0f;
 	const float size = 22.0f, h = 44.0f, pad = 18.0f, gap = 8.0f;
 	float x = kArea.x;
 	for (int i = 0; i < lib::kQuickCount; i++) {
@@ -988,8 +1036,7 @@ void SearchSection::draw_quick_row(const SectionDraw &d) const {
 
 void SearchSection::draw_banners(const SectionDraw &d, float top) const {
 	const Tokens &k = tokens();
-	(void)top;
-	float y = kArea.y + kHeaderH;
+	float y = top;
 	if (offline_) {
 		const Rect r{kArea.x, y, kArea.w, kBannerH};
 		d.list.bordered_rect(r, 14.0f, k.warn.with_alpha(0.10f), 1.5f, k.warn.with_alpha(0.5f));
@@ -1085,20 +1132,18 @@ void SearchSection::draw_grid(const SectionDraw &d, float top) const {
 
 void SearchSection::draw_state(const SectionDraw &d, const std::string &headline, const std::string &body, bool warning) const {
 	const Tokens &k = tokens();
-	const float w = 860.0f;
-	const Rect card{kArea.cx() - w / 2.0f, kArea.y + kHeaderH + 90.0f, w, 320.0f};
-	Painter paint(d.list, context_.fonts, context_.theme);
-	paint.panel(card);
-	const float icon_y = card.y + 92.0f;
-	d.list.circle(card.cx(), icon_y, 50.0f, k.accent.with_alpha(0.12f));
-	d.list.ring(card.cx(), icon_y, 50.0f, 2.0f, k.accent.with_alpha(0.45f));
+	// Inline under the filters, without a panel over the results area.
+	const float cx = kArea.cx();
+	const float icon_y = grid_top() + 46.0f;
+	d.list.circle(cx, icon_y, 34.0f, k.accent.with_alpha(0.12f));
+	d.list.ring(cx, icon_y, 34.0f, 2.0f, k.accent.with_alpha(0.45f));
 	if (warning)
-		draw_warning_icon(d.list, card.cx(), icon_y, 50.0f, k.danger);
+		draw_warning_icon(d.list, cx, icon_y, 34.0f, k.danger);
 	else
-		draw_section_icon(d.list, context_.fonts, SectionId::Search, card.cx(), icon_y, 50.0f, k.accent);
-	hui::ui::text(d.list, context_.fonts.display, headline, card.cx(), card.y + 202.0f, 38.0f, k.text, Align::center);
+		draw_section_icon(d.list, context_.fonts, SectionId::Search, cx, icon_y, 34.0f, k.accent);
+	hui::ui::text(d.list, context_.fonts.display, headline, cx, icon_y + 74.0f, 34.0f, k.text, Align::center);
 	if (!body.empty())
-		hui::ui::paragraph(d.list, context_.fonts.regular, body, card.cx(), card.y + 252.0f, 26.0f, w - 120.0f, 36.0f, k.muted, 3, Align::center);
+		hui::ui::paragraph(d.list, context_.fonts.regular, body, cx, icon_y + 116.0f, 26.0f, std::min(kArea.w - 120.0f, 900.0f), 36.0f, k.muted, 3, Align::center);
 }
 
 void SearchSection::draw_search(const SectionDraw &d) const {
@@ -1124,15 +1169,16 @@ void SearchSection::draw_search(const SectionDraw &d) const {
 void SearchSection::draw(const SectionDraw &d) const {
 	const Tokens &k = tokens();
 	draw_header(d);
+	draw_search_box(d);
 	draw_provider_row(d);
 	draw_quick_row(d);
 	const float top = grid_top();
-	draw_banners(d, kArea.y + kHeaderH + 122.0f);
+	draw_banners(d, kArea.y + kHeaderH + kSearchBoxH + 122.0f);
 	if (cells_ > 0) {
 		draw_grid(d, top);
 	} else if (loading_) {
 		const std::string text = "Searching Knaben\xE2\x80\xA6";
-		const float cx = kArea.cx(), cy = kArea.y + kHeaderH + 180.0f;
+		const float cx = kArea.cx(), cy = grid_top() + 72.0f;
 		const float w = context_.fonts.semibold.measure(text, 30.0f);
 		for (int i = 0; i < 3; i++) {
 			const float pulse = context_.reduced_motion ? 0.7f : 0.45f + 0.55f * hui::ui::breathe(d.time * 1.1f + static_cast<float>(i) * 0.16f, 1.0f);

@@ -228,6 +228,25 @@ TEST(search_quick_filter_matrix_without_and_with_a_query) {
 	CHECK(matched(both_fpkg, "  ELDEN ring ", quick({lib::Quick::Ps4}))); // case-insensitive, trimmed
 }
 
+TEST(search_request_query_adds_active_quick_filters_as_search_terms) {
+	CHECK_EQ(request_query("elden ring", lib::QuickSet{}), std::string("elden ring"));
+	CHECK_EQ(request_query("elden ring", quick({lib::Quick::Ps5, lib::Quick::Pkg})), std::string("elden ring PS5 PKG"));
+	CHECK_EQ(request_query("elden ps5", quick({lib::Quick::Ps5})), std::string("elden ps5"));
+	CHECK_EQ(request_query("", lib::QuickSet{}), std::string(""));
+	CHECK_EQ(request_query("", quick({lib::Quick::Ps4})), std::string(""));
+	CHECK_EQ(request_query("", quick({lib::Quick::Ps5})), std::string(""));
+	CHECK_EQ(request_query("", quick({lib::Quick::Pkg})), std::string("PKG"));
+	CHECK_EQ(request_query("", quick({lib::Quick::Ps5, lib::Quick::Pkg})), std::string("PS5 PKG"));
+	CHECK_EQ(request_query("", quick({lib::Quick::Ps4, lib::Quick::Ps5})), std::string("PS4 PS5"));
+	CHECK_EQ(request_platform("elden ring", lib::QuickSet{}), std::string(""));
+	CHECK_EQ(request_platform("elden ring", quick({lib::Quick::Ps4})), std::string(""));
+	CHECK_EQ(request_platform("", lib::QuickSet{}), std::string(""));
+	CHECK_EQ(request_platform("", quick({lib::Quick::Ps5})), std::string(""));
+	CHECK_EQ(request_platform("", quick({lib::Quick::Ps4})), std::string("ps4"));
+	CHECK_EQ(request_platform("", quick({lib::Quick::Ps4, lib::Quick::Ps5})), std::string(""));
+	CHECK_EQ(request_platform("", quick({lib::Quick::Ps4, lib::Quick::Pkg})), std::string(""));
+}
+
 TEST(search_probe_policy_only_real_debrid_is_not_probed) {
 	CHECK(search::probeable(lib::Provider::TorBox));
 	CHECK(search::probeable(lib::Provider::Premiumize));

@@ -57,6 +57,12 @@ Reply parse_reply(const json::Value &value);
 // Query substring against the title and returned file names, then the library quick filters over the same text
 bool hit_matches(const Hit &hit, std::string_view query, const lib::QuickSet &quick);
 
+// Query sent to the search indexes: the typed query plus the active quick filters as search terms.
+std::string request_query(std::string_view query, const lib::QuickSet &quick);
+
+// Platform parameter for GET search: "ps4" only for the empty PS4 catalogue (no query or other search terms).
+std::string request_platform(std::string_view query, const lib::QuickSet &quick);
+
 // Does this provider probe cache (TorBox, Premiumize)? Real-Debrid never does.
 bool probeable(lib::Provider provider);
 

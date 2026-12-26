@@ -1,6 +1,7 @@
 #include "search.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <unordered_set>
 
 namespace dm::search {
@@ -104,6 +105,56 @@ bool hit_matches(const Hit &hit, std::string_view query, const lib::QuickSet &qu
 	if (quick.any())
 		return lib::quick_matches(hit_text(hit), quick);
 	return true;
+}
+
+std::string request_query(std::string_view query, const lib::QuickSet &quick) {
+	std::string q = trim(query);
+	if (q.empty()) {
+		const bool ps4 = quick.has(lib::Quick::Ps4), ps5 = quick.has(lib::Quick::Ps5);
+		bool extra = false;
+		for (lib::Quick k : {lib::Quick::Fpkg, lib::Quick::Pkg, lib::Quick::Ppsa})
+			extra = extra || quick.has(k);
+		if (!extra && ps4 && !ps5) return q;       // empty catalogue request uses platform=ps4
+		if (!extra && ps5 && !ps4) return q;       // empty catalogue request searches PS5
+		if (ps4 && ps5) q = "PS4 PS5";
+		else if (ps5) q = "PS5";
+		else if (ps4) q = "PS4";
+		for (lib::Quick k : {lib::Quick::Fpkg, lib::Quick::Pkg, lib::Quick::Ppsa})
+			if (quick.has(k)) {
+				if (!q.empty()) q += ' ';
+				q += lib::quick_label(k);
+			}
+		return q;
+	}
+	const std::string low = lib::lower(q);
+	auto has_token = [&](const char *token) {
+		const std::string word = lib::lower(token);
+		size_t at = low.find(word);
+		while (at != std::string::npos) {
+			const bool left = at == 0 || !std::isalnum(static_cast<unsigned char>(low[at - 1]));
+			const size_t end = at + word.size();
+			const bool right = end >= low.size() || !std::isalnum(static_cast<unsigned char>(low[end]));
+			if (left && right) return true;
+			at = low.find(word, at + 1);
+		}
+		return false;
+	};
+	auto add = [&](const char *token) {
+		if (has_token(token)) return;
+		q += ' ';
+		q += token;
+	};
+	if (quick.has(lib::Quick::Ps4)) add("PS4");
+	if (quick.has(lib::Quick::Ps5)) add("PS5");
+	for (lib::Quick k : {lib::Quick::Fpkg, lib::Quick::Pkg, lib::Quick::Ppsa})
+		if (quick.has(k)) add(lib::quick_label(k));
+	return q;
+}
+
+std::string request_platform(std::string_view query, const lib::QuickSet &quick) {
+	if (!trim(query).empty() || !request_query(query, quick).empty()) return std::string();
+	if (quick.has(lib::Quick::Ps4) && !quick.has(lib::Quick::Ps5)) return "ps4";
+	return std::string();
 }
 
 bool probeable(lib::Provider provider) { return provider != lib::Provider::RealDebrid; }

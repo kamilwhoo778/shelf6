@@ -265,7 +265,7 @@ static int64_t remote_size(const char *url, int *silent, char *err, size_t errle
     curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, probe_hdr);
     curl_easy_setopt(c, CURLOPT_HEADERDATA, &s);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, first_bytes_only);
-    CURLcode rc = curl_easy_perform(c);
+    CURLcode rc = (CURLcode)net_doh_perform(c, url);
     if (rc == CURLE_WRITE_ERROR) rc = CURLE_OK; // stopped on purpose
     long code = 0;
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
@@ -553,6 +553,7 @@ static int part_start(CURLM *m, part *pt, const char *direct) {
     net_apply_dl(c, NULL);
     if (g_share && getenv("TORBOX_STREAM_SHARE")) curl_easy_setopt(c, CURLOPT_SHARE, g_share); // off: slowed the console down
     curl_easy_setopt(c, CURLOPT_URL, direct);
+    net_doh_setup(c, direct);
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(c, CURLOPT_RANGE, range);
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1024L);
@@ -689,6 +690,7 @@ static int64_t serve_range(int fd, stream_t *s, const char *tok, int reqno, cons
             part *pt = NULL;
             curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, (char **)&pt);
             CURLcode rc = msg->data.result;
+            if (net_doh_is_resolve_error((int)rc)) net_doh_failed();
             curl_multi_remove_handle(m, msg->easy_handle);
             curl_easy_cleanup(msg->easy_handle);
             if (!pt) continue;
@@ -853,6 +855,7 @@ static int ra_begin(CURLM *m, raconn *c, const char *direct) {
     c->code = 0, c->bad = 0, c->came = 0, c->total = -1;
     net_apply_dl(c->h, &c->si);
     curl_easy_setopt(c->h, CURLOPT_URL, direct);
+    net_doh_setup(c->h, direct);
     curl_easy_setopt(c->h, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(c->h, CURLOPT_RANGE, range);
     curl_easy_setopt(c->h, CURLOPT_CONNECTTIMEOUT, NO_ANSWER_S);
@@ -1055,6 +1058,7 @@ static void *ra_thread(void *arg) {
             raconn *c = NULL;
             curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, (char **)&c);
             CURLcode rc = msg->data.result;
+            if (net_doh_is_resolve_error((int)rc)) net_doh_failed();
             curl_multi_remove_handle(m, msg->easy_handle); // the connection stays with m, for the next request
             if (!c) continue;
             if (c->k > c->end) { // all of it came
