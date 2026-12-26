@@ -720,6 +720,123 @@ TEST(real_debrid_pages_by_number_and_total) {
 	CHECK_EQ(n.items[0].key, std::string("realdebrid:rd-history:a"));
 }
 
+TEST(alldebrid_torrents_carry_their_files) {
+	json::Value reply = load("ad-magnets.json");
+	std::vector<Entry> v = parse_rows(Source::AdMagnets, reply);
+	CHECK_EQ(v.size(), size_t(6));
+	CHECK_EQ(reply_total(reply), int64_t(6));
+	const Entry &pkg = *by_id(v, "56789"), &pack = *by_id(v, "56790");
+	CHECK_EQ(pkg.key, std::string("alldebrid:ad-magnets:56789"));
+	CHECK(pkg.provider == Provider::AllDebrid && pkg.ready && library_ready(pkg));
+	CHECK_EQ(pkg.size, 3 * GB);
+	CHECK_EQ(pkg.added, int64_t(1796100000000));
+	CHECK(pkg.has_files && pkg.files.size() == 1);
+	CHECK_EQ(pkg.files[0].link, std::string("https://alldebrid.com/f/HL0"));
+	CHECK(capabilities(pkg).single_pkg && !capabilities(pkg).multiple && !capabilities(pkg).zip);
+	CHECK(capabilities(pack).multiple && !capabilities(pack).single_pkg && !capabilities(pack).zip);
+	CHECK_EQ(pack.files[1].job_name, std::string("PPSA08888_00-PAPERKINGDOMS000.pkg"));
+	const Inventory inv = inventory_of(pack);
+	CHECK(inv.known && inv.files.size() == 3);
+	CHECK(by_id(v, "56791")->state == State::Busy && by_id(v, "56791")->state_text == "downloading 43%" && !library_ready(*by_id(v, "56791")));
+	CHECK(by_id(v, "56792")->state == State::Failed && !library_ready(*by_id(v, "56792")));
+}
+
+TEST(an_alldebrid_torrent_without_files_offers_view_files) {
+	const std::vector<Entry> v = parse_rows(Source::AdMagnets, load("ad-magnets.json"));
+	const Entry &e = *by_id(v, "77001");
+	CHECK(!e.has_files && library_ready(e));
+	CHECK(capabilities(e).multiple && !capabilities(e).single_pkg);
+	CHECK(!inventory_of(e).known);
+	CHECK(!plan_download_all(e, inventory_of(e)).ok);
+}
+
+TEST(an_alldebrid_torrent_with_an_empty_file_list_is_not_listed) {
+	const std::vector<Entry> v = parse_rows(Source::AdMagnets, load("ad-magnets.json"));
+	CHECK(by_id(v, "56793")->has_files && !library_ready(*by_id(v, "56793")));
+}
+
+TEST(alldebrid_saved_links_are_one_file_each) {
+	const std::vector<Entry> v = parse_rows(Source::AdLinks, load("ad-links.json"));
+	CHECK_EQ(v.size(), size_t(2));
+	CHECK_EQ(v[0].key, std::string("alldebrid:ad-links:9f86d081884c7d65"));
+	CHECK_EQ(v[0].host, std::string("1fichier"));
+	CHECK_EQ(v[0].size, 700 * MB);
+	CHECK(library_ready(v[0]) && capabilities(v[0]).single_pkg && !capabilities(v[1]).single_pkg);
+	const Plan p = plan_download_all(v[0], inventory_of(v[0]));
+	CHECK(p.ok && p.jobs.size() == 1);
+	CHECK(p.jobs[0].kind == "ad" && p.jobs[0].url == "https://1fichier.com/?hhhh" && p.jobs[0].name == "Hosted.Harbor.Patch.pkg" && p.jobs[0].subdir.empty());
+	const Entry nolink = parse_rows(Source::AdLinks, parse("{\"data\":[{\"id\":\"z\",\"filename\":\"a\"}]}"))[0];
+	CHECK(!library_ready(nolink));
+}
+
+TEST(alldebrid_lists_are_paged_like_real_debrid) {
+	SourceList l(Source::AdMagnets);
+	std::optional<Request> r = l.begin(false, false);
+	CHECK_EQ(r->path, std::string("ad/magnets?limit=200&page=1"));
+	auto rows = [](int from, int n) {
+		std::string s = "{\"ok\":true,\"total\":201,\"data\":[";
+		for (int i = 0; i < n; i++)
+			s += std::string(i ? "," : "") + "{\"id\":\"" + std::to_string(from + i) + "\",\"filename\":\"f\",\"status\":\"downloaded\"}";
+		return s + "]}";
+	};
+	l.finish(l.version, ok(rows(0, 200)));
+	CHECK(!l.complete && l.total == 201);
+	r = l.begin(false, true);
+	CHECK_EQ(r->path, std::string("ad/magnets?limit=200&page=2"));
+	l.finish(l.version, ok(rows(200, 1)));
+	CHECK(l.complete && l.items.size() == 201);
+	// a page of big packs that is more than the title reads: the same place again, half the size
+	SourceList m(Source::AdMagnets);
+	m.begin(false, false);
+	Reply big = failed("too large");
+	big.too_large = true;
+	m.finish(m.version, big);
+	CHECK_EQ(m.retry()->path, std::string("ad/magnets?limit=100&page=1"));
+	SourceList n(Source::AdLinks);
+	CHECK_EQ(n.begin(false, false)->path, std::string("ad/links?limit=200&page=1"));
+	CHECK(newest_first(Source::AdMagnets) && newest_first(Source::AdLinks));
+	CHECK(sources_of(Provider::AllDebrid) == (std::vector<Source>{Source::AdMagnets, Source::AdLinks}));
+	CHECK(source_provider(Source::AdLinks) == Provider::AllDebrid && source_provider(Source::PmCloud) == Provider::Premiumize);
+	// a light refresh reads the first page of the same list
+	l.begin(true, false);
+	l.finish(l.version, ok("{\"ok\":true,\"total\":1,\"data\":[{\"id\":\"1\",\"filename\":\"f\",\"status\":\"downloaded\"}]}"));
+	CHECK_EQ(l.light_begin(false)->path, std::string("ad/magnets?limit=200&page=1"));
+}
+
+TEST(alldebrid_jobs_use_kind_ad) {
+	const std::vector<Entry> v = parse_rows(Source::AdMagnets, load("ad-magnets.json"));
+	const Entry &pack = *by_id(v, "56790");
+	Plan p = plan_download_all(pack, inventory_of(pack));
+	CHECK(p.ok && p.jobs.size() == 3);
+	CHECK(p.jobs[0].kind == "ad" && p.jobs[0].url == "https://alldebrid.com/f/PK0" && p.jobs[0].name == "readme.txt");
+	// what the torrent holds goes into a folder with its name
+	CHECK_EQ(p.jobs[0].subdir, std::string("Paper Kingdoms Collection"));
+	CHECK_EQ(p.jobs[2].subdir, std::string("Paper Kingdoms Collection/Extras/art"));
+	CHECK_EQ(p.size, int64_t(2048 + 9122611200 + 4192256));
+	// unless every file is in a folder of that name already
+	const Entry &later = *by_id(v, "77001");
+	const Inventory inv = inventory_from_ad_files(load("ad-files-77001.json"));
+	CHECK(inv.known && inv.files.size() == 2);
+	p = plan_download_all(later, inv);
+	CHECK(p.ok && p.jobs[0].subdir == "Quiet.Valley.PS5" && p.jobs[1].subdir == "Quiet.Valley.PS5/extras");
+	// one file goes straight into the chosen folder
+	const Entry &pkg = *by_id(v, "56789");
+	CHECK_EQ(plan_download_all(pkg, inventory_of(pkg)).jobs[0].subdir, std::string(""));
+	const Plan i = plan_install_file(pack, inventory_of(pack), 1);
+	CHECK(i.ok && i.installs.size() == 1 && i.installs[0].kind == "ad" && i.installs[0].url == "https://alldebrid.com/f/PK1");
+	CHECK(!plan_install_file(pack, inventory_of(pack), 0).ok);
+}
+
+TEST(an_alldebrid_file_without_a_link_is_refused) {
+	const std::vector<Entry> v = parse_rows(Source::AdMagnets, load("ad-magnets.json"));
+	const Entry &pack = *by_id(v, "56790");
+	Inventory inv = inventory_of(pack);
+	inv.files[1].link.clear();
+	CHECK_EQ(plan_download_file(pack, inv, 1).why, std::string("AllDebrid has no link for this file."));
+	CHECK_EQ(plan_install_file(pack, inv, 1).why, std::string("AllDebrid has no link for this file."));
+	CHECK_EQ(plan_download_all(pack, inv).jobs.size(), size_t(2));
+}
+
 TEST(premiumize_lists_load_in_one_piece) {
 	SourceList c(Source::PmCloud), t(Source::PmTransfers);
 	CHECK_EQ(c.begin(false, false)->path, std::string("pm/folder"));

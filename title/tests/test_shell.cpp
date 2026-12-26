@@ -22,19 +22,19 @@ static json::Value parse_or_die(const char *text) {
 }
 
 TEST(sections_step_on_the_rail_and_stop_at_its_ends) {
-	CHECK_EQ(kSectionCount, 6);
+	CHECK_EQ(kSectionCount, 7);
 	CHECK(step_section(SectionId::TorBox, 1) == SectionId::RealDebrid);
 	// the rail stops at its ends (L1 and R1 no longer move it: see the tabs tests)
 	CHECK(step_section(SectionId::TorBox, -1) == SectionId::TorBox);
 	CHECK(step_section(SectionId::Settings, 1) == SectionId::Settings);
 	CHECK(step_section(SectionId::Install, 1) == SectionId::Settings);
 	// order and labels are the spec's
-	const char *labels[] = {"TorBox", "Real-Debrid", "Premiumize", "Downloads", "Install", "Settings"};
+	const char *labels[] = {"TorBox", "Real-Debrid", "Premiumize", "AllDebrid", "Downloads", "Install", "Settings"};
 	for (int i = 0; i < kSectionCount; i++)
 		CHECK_EQ(std::string(section_label(static_cast<SectionId>(i))), std::string(labels[i]));
 	CHECK_EQ(std::string(provider_id(SectionId::RealDebrid)), std::string("realdebrid"));
 	CHECK(provider_id(SectionId::Downloads) == nullptr);
-	CHECK(is_provider(SectionId::Premiumize) && !is_provider(SectionId::Install));
+	CHECK(is_provider(SectionId::Premiumize) && is_provider(SectionId::AllDebrid) && !is_provider(SectionId::Install));
 }
 
 TEST(back_goes_one_level_at_a_time) {
@@ -325,7 +325,7 @@ TEST(tabs_in_settings_step_and_wrap_from_the_content_and_from_the_rail) {
 }
 
 TEST(tabs_elsewhere_l1_and_r1_change_nothing) {
-	for (SectionId id : {SectionId::TorBox, SectionId::RealDebrid, SectionId::Premiumize, SectionId::Downloads, SectionId::Install}) {
+	for (SectionId id : {SectionId::TorBox, SectionId::RealDebrid, SectionId::Premiumize, SectionId::AllDebrid, SectionId::Downloads, SectionId::Install}) {
 		for (Zone zone : {Zone::Content, Zone::Rail}) {
 			std::vector<FakeShellSection> sections = all_sections();
 			for (int delta : {1, -1}) {

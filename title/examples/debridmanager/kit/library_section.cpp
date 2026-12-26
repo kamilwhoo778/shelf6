@@ -13,6 +13,7 @@
 //   search      a glass panel along the bottom with the kit's on-screen keyboard
 #include "library_section.hpp"
 
+#include "../core/accounts.hpp"
 #include "../core/grid_nav.hpp"
 #include "core/held_step.hpp"
 #include "depth.hpp"
@@ -192,19 +193,6 @@ enum class Mode { Loading, SignedOut, Error, Empty, Grid };
 
 // What the one button of a state card does
 enum class Primary { None, SignIn, Retry, ClearSearch, Refresh };
-
-// The text of the signed-out card (the 1.x web UI's provider help texts)
-const char *help_of(lib::Provider p) {
-	switch (p) {
-	case lib::Provider::TorBox:
-		return "You get a code to enter on torbox.app, or a QR code to scan with your phone. Once you approve it there, TorBox gives this console its own key.";
-	case lib::Provider::RealDebrid:
-		return "You get a code to enter on real-debrid.com/device, or a QR code to scan with your phone. Once you approve it there, Real-Debrid gives this console its own token.";
-	case lib::Provider::Premiumize:
-		return "You get a code to enter on premiumize.me/device, or a QR code to scan with your phone. Once you approve it, Premiumize gives this console its own token.";
-	}
-	return "";
-}
 
 using Act = lib::ActSpec;   // one button of the details panel
 
@@ -1595,7 +1583,7 @@ void LibrarySection::draw_state_card(const SectionDraw &d, const Listing &l, Mod
 	if (m == Mode::SignedOut) {
 		if (hub().sign_in_available(provider_)) {
 			headline = std::string("Sign in to ") + provider;
-			body = help_of(provider_);
+			body = signin_help(lib::section_of(provider_));
 		} else {
 			headline = std::string(provider) + " is not available";
 			body = "This build of Debrid Manager cannot sign in to " + std::string(provider) + ".";

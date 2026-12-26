@@ -105,6 +105,18 @@ TEST(real_debrid_and_premiumize_accounts_say_whether_downloads_work) {
 	CHECK_EQ(free_rd.note, "Downloads need a premium account");
 }
 
+TEST(an_alldebrid_account_shows_its_plan) {
+	const Account a = account_for(with_status("status-signed-in-users.json"), SectionId::AllDebrid);
+	CHECK_EQ(a.title, "AllDebrid");
+	CHECK_EQ(a.headline, "Signed in as maya.ad");
+	CHECK_EQ(a.detail, "Premium until 2030-01-01");
+	Snapshot t = with_status("status-signed-in-users.json");
+	t.status.value = json::parse(R"({"providers":{"alldebrid":{"logged_in":true,"user":{"name":"jo","premium":true,"trial":true,"premium_until":1893456000}}}})").value;
+	CHECK_EQ(account_for(t, SectionId::AllDebrid).detail, "Free trial until 2030-01-01");
+	t.status.value = json::parse(R"({"providers":{"alldebrid":{"logged_in":true,"user":{"name":"jo","premium":false,"trial":false,"premium_until":0}}}})").value;
+	CHECK_EQ(account_for(t, SectionId::AllDebrid).detail, "Free account  \xC2\xB7  Downloads need a premium account");
+}
+
 TEST(an_account_without_user_details_still_reads_well) {
 	Snapshot s = with_status("status-signed-in.json");   // signed in, user null
 	const Account a = account_for(s, SectionId::TorBox);
@@ -121,22 +133,25 @@ TEST(before_the_first_answer_nothing_is_claimed) {
 	CHECK(!a.known);
 	CHECK(!a.signed_in);
 	CHECK_EQ(a.headline, "Checking...");
-	CHECK_EQ(accounts_of(s).size(), static_cast<size_t>(3));
+	CHECK_EQ(accounts_of(s).size(), static_cast<size_t>(4));
 	CHECK_EQ(account_for(s, SectionId::Downloads).id, "");
 }
 
-TEST(the_three_providers_come_in_rail_order) {
+TEST(the_four_providers_come_in_rail_order) {
 	const std::vector<Account> all = accounts_of(with_status("status-accounts.json"));
-	CHECK_EQ(all.size(), static_cast<size_t>(3));
+	CHECK_EQ(all.size(), static_cast<size_t>(4));
 	CHECK_EQ(all[0].id, "torbox");
 	CHECK_EQ(all[1].id, "realdebrid");
 	CHECK_EQ(all[2].id, "premiumize");
+	CHECK_EQ(all[3].id, "alldebrid");
 }
 
 TEST(sign_in_words) {
 	CHECK(signin_help(SectionId::TorBox).find("torbox.app") != std::string::npos);
 	CHECK(signin_help(SectionId::RealDebrid).find("real-debrid.com/device") != std::string::npos);
 	CHECK(signin_help(SectionId::Premiumize).find("premiumize.me/device") != std::string::npos);
+	CHECK_EQ(signin_help(SectionId::AllDebrid), "You get a code to enter on alldebrid.com/pin, or a QR code to scan with your phone. Once you approve it there, AllDebrid gives this console its own key.");
+	CHECK_EQ(device_site(SectionId::AllDebrid), "alldebrid.com/pin");
 	CHECK_EQ(signin_help(SectionId::Settings), "");
 	CHECK_EQ(device_site(SectionId::RealDebrid), "real-debrid.com/device");
 	CHECK_EQ(display_address("https://www.premiumize.me/device?user_code=X"), "premiumize.me/device?user_code=X");

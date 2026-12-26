@@ -7,6 +7,7 @@
 //   rd/torrents?page=N               -> rd-torrents.json (N = 1) or rd-torrents-N.json
 //   rd/downloads?page=N              -> rd-downloads.json (N = 1) or rd-downloads-N.json
 //   rd/info?id=X                     -> rd-info-X.json
+//   ad/magnets?page=N, ad/links?page=N, ad/files?id=X -> ad-magnets.json, ad-links.json (as Real-Debrid's), ad-files-X.json
 //   pm/folder                        -> pm-root.json;  pm/folder?id=X -> pm-folder-X.json
 //   pm/transfers                     -> pm-transfers.json
 //   settings -> settings.json, space?... -> space.json, POST download / install -> {"ok":true}
@@ -314,6 +315,13 @@ private:
 		}
 		if (starts("rd/info"))
 			return "rd-info-" + query(p, "id") + ".json";
+		if (starts("ad/magnets") || starts("ad/links")) {
+			const std::string page = query(p, "page");
+			const std::string base = starts("ad/magnets") ? "ad-magnets" : "ad-links";
+			return page.empty() || page == "1" ? base + ".json" : base + "-" + page + ".json";
+		}
+		if (starts("ad/files"))
+			return "ad-files-" + query(p, "id") + ".json";
 		if (starts("pm/folder")) {
 			const std::string id = query(p, "id");
 			return id.empty() ? "pm-root.json" : "pm-folder-" + id + ".json";

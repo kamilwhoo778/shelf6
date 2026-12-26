@@ -337,6 +337,39 @@ TEST(real_debrid_details_read_the_torrent_info_once) {
 	CHECK(!rig.hub.inventory(*e).known);
 }
 
+TEST(opening_an_alldebrid_torrent_without_files_asks_for_them) {
+	Rig rig;
+	rig.hub.ensure(Provider::AllDebrid);
+	rig.settle();
+	CHECK_EQ(rig.hub.listing(Provider::AllDebrid, false, "", Sort::NameAsc).rows.size(), size_t(5)); // 3 ready torrents and 2 saved links
+	const Entry *known = rig.hub.find("alldebrid:ad-magnets:56790");
+	CHECK(known != nullptr && rig.hub.inventory(*known).known);
+	rig.hub.load_inventory(*known);
+	rig.settle();
+	CHECK_EQ(rig.count("ad/files"), size_t(0)); // the list had its files
+	const Entry *e = rig.hub.find("alldebrid:ad-magnets:77001");
+	CHECK(e != nullptr && !rig.hub.inventory(*e).known);
+	rig.service->fail("ad/files", "AllDebrid is busy: try again in a minute");
+	rig.hub.load_inventory(*e);
+	CHECK(rig.hub.inventory(*e).loading);
+	rig.settle();
+	CHECK_EQ(rig.hub.inventory(*e).error, std::string("AllDebrid is busy: try again in a minute"));
+	rig.service->forget("ad/files");
+	rig.hub.load_inventory(*e, true);
+	rig.hub.load_inventory(*e, true); // twice: one request
+	rig.settle();
+	CHECK_EQ(rig.count("ad/files?id=77001"), size_t(2));
+	CHECK(rig.hub.inventory(*e).known && rig.hub.inventory(*e).files.size() == 2);
+	// signing out forgets it
+	rig.sign_out(Provider::AllDebrid);
+	CHECK(rig.hub.find("alldebrid:ad-magnets:77001") == nullptr);
+	rig.snap = snapshot_with("status-signed-in.json");
+	rig.hub.update(rig.snap);
+	rig.hub.ensure(Provider::AllDebrid);
+	rig.settle();
+	CHECK(!rig.hub.inventory(*rig.hub.find("alldebrid:ad-magnets:77001")).known);
+}
+
 TEST(download_all_queues_each_file_to_the_default_folder_and_tells_how_it_went) {
 	Rig rig;
 	rig.hub.ensure(Provider::TorBox);

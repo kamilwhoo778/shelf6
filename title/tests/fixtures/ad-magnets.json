@@ -1,0 +1,84 @@
+{
+ "ok": true,
+ "page": 1,
+ "total": 6,
+ "data": [
+  {
+   "id": "56790",
+   "filename": "Paper Kingdoms Collection",
+   "bytes": 9126805504,
+   "added": 1796300000,
+   "status": "downloaded",
+   "progress": 100,
+   "files": [
+    {
+     "id": 0,
+     "path": "readme.txt",
+     "bytes": 2048,
+     "link": "https://alldebrid.com/f/PK0"
+    },
+    {
+     "id": 1,
+     "path": "Base/PPSA08888_00-PAPERKINGDOMS000.pkg",
+     "bytes": 9122611200,
+     "link": "https://alldebrid.com/f/PK1"
+    },
+    {
+     "id": 2,
+     "path": "Extras/art/cover.jpg",
+     "bytes": 4192256,
+     "link": "https://alldebrid.com/f/PK2"
+    }
+   ]
+  },
+  {
+   "id": "77001",
+   "filename": "Quiet.Valley.PS5",
+   "bytes": 6442450944,
+   "added": 1796200000,
+   "status": "downloaded",
+   "progress": 100
+  },
+  {
+   "id": "56791",
+   "filename": "Still.Arriving.Torrent",
+   "bytes": 8589934592,
+   "added": 1796150000,
+   "status": "downloading",
+   "progress": 43
+  },
+  {
+   "id": "56792",
+   "filename": "Broken.Torrent",
+   "bytes": 1073741824,
+   "added": 1796140000,
+   "status": "error",
+   "progress": 0
+  },
+  {
+   "id": "56793",
+   "filename": "Nothing.Inside",
+   "bytes": 0,
+   "added": 1796130000,
+   "status": "downloaded",
+   "progress": 100,
+   "files": []
+  },
+  {
+   "id": "56789",
+   "filename": "Harbor.Lights.v1.02.PS5.pkg",
+   "bytes": 3221225472,
+   "added": 1796100000,
+   "status": "downloaded",
+   "progress": 100,
+   "files": [
+    {
+     "id": 0,
+     "path": "Harbor.Lights.v1.02.PS5.pkg",
+     "bytes": 3221225472,
+     "link": "https://alldebrid.com/f/HL0"
+    }
+   ]
+  }
+ ]
+}

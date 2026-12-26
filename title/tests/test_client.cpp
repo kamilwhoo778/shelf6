@@ -29,6 +29,10 @@ TEST(api_reads) {
 	CHECK_EQ(api::rd_torrents(2, 100).path, std::string("rd/torrents?limit=100&page=2"));
 	CHECK_EQ(api::rd_downloads(1, 50).path, std::string("rd/downloads?limit=50&page=1"));
 	CHECK_EQ(api::rd_info("AB/12 c").path, std::string("rd/info?id=AB%2F12%20c"));
+	CHECK_EQ(api::ad_magnets(2, 200).path, std::string("ad/magnets?limit=200&page=2"));
+	CHECK_EQ(api::ad_links(1, 50).path, std::string("ad/links?limit=50&page=1"));
+	CHECK_EQ(api::ad_files("56 789").path, std::string("ad/files?id=56%20789"));
+	CHECK_EQ(api::ad_magnets(1, 200).total_ms, api::rd_torrents(1, 200).total_ms);
 	CHECK_EQ(api::pm_folder().path, std::string("pm/folder"));
 	CHECK_EQ(api::pm_folder("abc DEF").path, std::string("pm/folder?id=abc%20DEF"));
 	CHECK_EQ(api::pm_transfers().path, std::string("pm/transfers"));

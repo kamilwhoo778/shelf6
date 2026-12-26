@@ -129,6 +129,10 @@ Request rd_torrents(int page, int limit) { return get_request("rd/torrents?limit
 Request rd_downloads(int page, int limit) { return get_request("rd/downloads?limit=" + number(limit) + "&page=" + number(page), kLongTotalMs); }
 Request rd_info(const std::string &id) { return get_request("rd/info?id=" + encode_component(id), kLongTotalMs); }
 
+Request ad_magnets(int page, int limit) { return get_request("ad/magnets?limit=" + number(limit) + "&page=" + number(page), kLongTotalMs); }
+Request ad_links(int page, int limit) { return get_request("ad/links?limit=" + number(limit) + "&page=" + number(page), kLongTotalMs); }
+Request ad_files(const std::string &id) { return get_request("ad/files?id=" + encode_component(id), kLongTotalMs); }
+
 Request pm_folder(const std::string &id) { return get_request(id.empty() ? "pm/folder" : "pm/folder?id=" + encode_component(id), kLongTotalMs); }
 Request pm_transfers() { return get_request("pm/transfers", kLongTotalMs); }
 Request pm_search(const std::string &query) { return get_request("pm/search?q=" + encode_component(query), kLongTotalMs); }

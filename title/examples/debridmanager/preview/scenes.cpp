@@ -145,7 +145,7 @@ SceneSetup shell_update_failed(const SceneEnv &) {
 
 // ---- the provider libraries (Task 6): a FixtureService answers from title/tests/fixtures/ ----
 
-// A connected service whose status is a fixture: signed in to all three providers, or to none
+// A connected service whose status is a fixture: signed in to every provider, or to none
 Snapshot library_snapshot(const SceneEnv &env, bool signed_in) {
 	Snapshot s = connected();
 	const std::string status = env.read_fixture(signed_in ? "status-signed-in.json" : "status-signed-out.json");
@@ -243,6 +243,7 @@ SceneSetup frametime_overlay(const SceneEnv &env) {
 }
 SceneSetup library_signed_out(const SceneEnv &env) { return library(env, SectionId::TorBox, false); }
 SceneSetup library_premiumize(const SceneEnv &env) { return library(env, SectionId::Premiumize, true); }
+SceneSetup library_alldebrid(const SceneEnv &env) { return library(env, SectionId::AllDebrid, true); }
 SceneSetup library_realdebrid(const SceneEnv &env) { return library(env, SectionId::RealDebrid, true); }
 SceneSetup library_loading(const SceneEnv &env) {
 	return library(env, SectionId::TorBox, true, [](FixtureService &s) { s.hold("list").hold("rd/").hold("pm/"); });
@@ -607,6 +608,7 @@ SceneSetup downloads_deleting(const SceneEnv &env) { return downloads_history(en
 	DM_SCENE("library-details", "TorBox details panel of the long-named entry: Download all, As one ZIP and its files", "cross,down,down,right,cross", library_torbox) \
 	DM_SCENE("library-search", "Search with the on-screen keyboard: pkg typed, matches filtered live", "cross,triangle,up,left,cross,down,left,left,cross,left,left,left,cross", library_torbox) \
 	DM_SCENE("library-signed-out", "TorBox signed out: the sign-in card that opens Settings > Accounts", "cross", library_signed_out) \
+	DM_SCENE("library-alldebrid", "AllDebrid: torrents and saved links, View files of a torrent whose files are asked for", "cross,down,cross", library_alldebrid) \
 	DM_SCENE("library-premiumize", "Premiumize: cloud folders as download groups, View files of the Aurora group", "cross,down,cross", library_premiumize) \
 	DM_SCENE("library-realdebrid", "Real-Debrid: torrents and history in one library", "cross,right", library_realdebrid) \
 	DM_SCENE("library-loading", "A library still loading: skeleton cards", "", library_loading) \

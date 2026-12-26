@@ -102,6 +102,16 @@ TEST(a_downloading_job_has_its_numbers_and_words) {
 	CHECK(items[3].look == dl::Look::Waiting && items[3].label == "Queued" && items[3].pace.empty());
 }
 
+TEST(alldebrid_downloads_are_named) {
+	Snapshot s = snapshot("jobs-active.json", "", 1000);
+	std::string text = s.jobs.value.dump();
+	const std::string rd = "\"kind\":\"rd\"";
+	CHECK(text.find(rd) != std::string::npos);
+	text.replace(text.find(rd), rd.size(), "\"kind\":\"ad\"");
+	s.jobs.value = parse(text);
+	CHECK_EQ(dl::items_of(s)[1].source, std::string("AllDebrid"));
+}
+
 TEST(the_labels_and_looks_of_every_state) {
 	const std::vector<dl::Item> items = dl::items_of(snapshot("jobs-full.json", "", 1000));
 	const auto word = [&](int id) { return find(items, id)->label; };

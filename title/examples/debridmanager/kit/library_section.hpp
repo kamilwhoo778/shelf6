@@ -1,6 +1,6 @@
-// Debrid Manager - the provider library screens (TorBox, Real-Debrid, Premiumize), behind the Section interface.
+// Debrid Manager - the provider library screens (TorBox, Real-Debrid, Premiumize, AllDebrid), behind the Section interface.
 //
-// One section class serves the three providers. What it shows and does matches the 1.x web UI
+// One section class serves every provider. What it shows and does matches the 1.x web UI
 // through core/library.hpp and core/library_hub.hpp; this file only draws and takes the pad:
 //
 //   the grid       two columns of entry cards that lift on focus (focus depth), a status line, the sort and

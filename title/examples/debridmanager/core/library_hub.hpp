@@ -2,7 +2,7 @@
 // them, one page after the other for each source: the user's whole cloud, no button to press), keeps what came back
 // (library.hpp decides what it means), reads Premiumize download groups two at a time,
 // loads a Real-Debrid torrent's files when its details open, and runs a Download all or an Install and reports
-// how it went. One hub serves all three provider sections, so a search over All providers and a section left
+// how it went. One hub serves every provider section, so a search over All providers and a section left
 // and entered again both find the data already there.
 //
 // Nothing here blocks: every call is a request on the worker's queue. An answer that arrives for a load that
@@ -121,7 +121,7 @@ public:
 	const lib::Entry *find(const std::string &key) const;
 
 	// ---- details ----
-	// Starts what the entry's file list needs (Real-Debrid reads its info, a Premiumize group its folders)
+	// Starts what the entry's file list needs (Real-Debrid reads its info, a Premiumize group its folders, an AllDebrid torrent without files asks for them)
 	void load_inventory(const lib::Entry &e, bool retry = false);
 	lib::Inventory inventory(const lib::Entry &e) const;
 	struct Files {
@@ -248,8 +248,8 @@ private:
 	ResultRouter &router_;
 	ToastQueue &toasts_;
 	std::vector<lib::SourceList> lists_;
-	bool signed_in_[lib::kProviderCount] = {false, false, false};
-	bool sign_in_available_[lib::kProviderCount] = {true, true, true};
+	bool signed_in_[lib::kProviderCount] = {};
+	bool sign_in_available_[lib::kProviderCount] = {true, true, true, true};
 	bool status_known_ = false;
 	std::string folder_;
 	bool month_first_ = false;
@@ -259,7 +259,8 @@ private:
 	std::vector<std::string> group_order_;
 	uint32_t epoch_ = 0;           // grows when files must be read again; older answers are dropped
 	int reads_ = 0;                // folder reads in flight (at most kMaxReads)
-	std::map<std::string, RdInfo> rd_info_;
+	std::map<std::string, RdInfo> rd_info_, ad_info_;   // by the torrent's id
+	std::map<std::string, RdInfo> *info_of(lib::Source s) { return s == lib::Source::RdTorrents ? &rd_info_ : s == lib::Source::AdMagnets ? &ad_info_ : nullptr; }
 	std::vector<std::shared_ptr<Run>> runs_;
 	std::deque<Offer> offers_;
 	std::shared_ptr<lib::InstallRun> install_;   // the one on screen
@@ -286,8 +287,8 @@ private:
 	Fresh fresh_[lib::kProviderCount];
 	// a whole reload in the background reads into a list of its own, which replaces the held one when it is complete
 	std::vector<std::unique_ptr<lib::SourceList>> shadows_;
-	uint32_t shadow_generation_[7] = {0, 0, 0, 0, 0, 0, 0};
-	Part parts_[7];
+	uint32_t shadow_generation_[lib::kSourceCount] = {};
+	Part parts_[lib::kSourceCount];
 	bool back_ = false;
 	bool connected_ = false;
 	bool updated_ = false;     // update() has run: a first connection is not a reconnection

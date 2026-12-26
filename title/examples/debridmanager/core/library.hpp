@@ -1,4 +1,4 @@
-// The provider libraries, without a screen: one entry model for TorBox, Real-Debrid and Premiumize, the way
+// The provider libraries, without a screen: one entry model for TorBox, Real-Debrid, Premiumize and AllDebrid, the way
 // each provider's answer becomes entries, sorting, search, paging, Premiumize download groups, and the
 // downloads a "Download all" or a single file turns into. It matches the library logic of the 1.x web UI
 // (the comments name the web UI's function each part follows), so the title and the old page agreed. No kit, no Vulkan and no network: the hub (library_hub.hpp) asks the service, this decides.
@@ -23,16 +23,17 @@ inline constexpr int64_t kUnknown = -1;
 
 // ---------- providers and their sources ----------
 
-enum class Provider { TorBox, RealDebrid, Premiumize };
-inline constexpr int kProviderCount = 3;
+enum class Provider { TorBox, RealDebrid, Premiumize, AllDebrid };
+inline constexpr int kProviderCount = 4;
 
 const char *provider_id(Provider p);     // the service's id: "torbox", "realdebrid", "premiumize"
-const char *provider_title(Provider p);  // "TorBox", "Real-Debrid", "Premiumize"
+const char *provider_title(Provider p);  // "TorBox", "Real-Debrid", "Premiumize", "AllDebrid"
 SectionId section_of(Provider p);
 bool provider_of(SectionId id, Provider &out);  // false for Downloads, Install and Settings
 
 // A provider's library is the sum of its sources (web: providerKeys).
-enum class Source { Torrents, WebDownloads, Usenet, RdTorrents, RdHistory, PmCloud, PmTransfers };
+enum class Source { Torrents, WebDownloads, Usenet, RdTorrents, RdHistory, PmCloud, PmTransfers, AdMagnets, AdLinks };
+inline constexpr int kSourceCount = 9;
 const char *source_key(Source s);    // "torrents", "webdl", "usenet", "rd-torrents", "rd-history", "pm-cloud", "pm-transfers"
 const char *source_label(Source s);  // the badge: "Torrent", "Web", "Usenet", "History", "Cloud item", "Transfer"
 const char *source_name(Source s);   // for a failure message: "torrents", "web downloads", "usenet", "torrents", "history", "cloud", "transfers"
@@ -171,11 +172,12 @@ bool matches(const Entry &e, std::string_view query, const QuickSet &on);
 // TorBox pages by offset (250 a page, done when a page comes back short), Real-Debrid by page number (1000 a page, the
 // most route_rd accepts, done when the reported total is reached), Premiumize in one piece. A TorBox torrent carries its
 // file list, so a page of big packs can be more than the title reads (16 MiB): the page that comes back too large is
-// asked for again at the same place at half the size (250, 125, 62, 31; Real-Debrid 1000, 500, ... 31) and the load goes on
+// asked for again at the same place at half the size (250, 125, 62, 31; Real-Debrid 1000, 500, ... 31; AllDebrid 200, 100, 50, 31) and the load goes on
 // at that size until it is started again. Only a page that is too large at kMinPage fails. The hub asks for every page by
 // itself (library_hub.hpp); kMaxItems bounds one source's chain.
 inline constexpr int kTorBoxPage = 250;
 inline constexpr int kRdPage = 1000;
+inline constexpr int kAdPage = 200;   // AllDebrid's torrents carry their files, as TorBox's do; the service pages the list
 inline constexpr int kMinPage = 31;
 // Pairs of dated neighbours a list needs before its order is judged by its entries (SourceList::ordered_newest_first)
 inline constexpr size_t kOrderSample = 10;
@@ -184,6 +186,8 @@ inline int page_size(Source s) {
 	switch (s) {
 	case Source::RdTorrents:
 	case Source::RdHistory: return kRdPage;
+	case Source::AdMagnets:
+	case Source::AdLinks: return kAdPage;
 	default: return kTorBoxPage;
 	}
 }
@@ -359,6 +363,8 @@ struct Inventory {
 Inventory inventory_of(const Entry &e);
 // Real-Debrid's GET rd/info as an inventory (web: rdInfo and the rows of renderRdTorrent)
 Inventory inventory_from_rd_info(const json::Value &reply);
+// AllDebrid's GET ad/files as an inventory: for a torrent whose files the list did not carry
+Inventory inventory_from_ad_files(const json::Value &reply);
 // A Premiumize group as an inventory
 Inventory inventory_from_group(const GroupInfo &info);
 

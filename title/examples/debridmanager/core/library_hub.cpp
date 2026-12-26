@@ -12,7 +12,7 @@ using lib::Provider;
 using lib::Source;
 
 LibraryHub::LibraryHub(ResultRouter &router, ToastQueue &toasts) : router_(router), toasts_(toasts), clock_([this] { return router_.source().now_ms(); }) {
-	for (int i = 0; i < 7; i++) {
+	for (int i = 0; i < lib::kSourceCount; i++) {
 		lists_.emplace_back(static_cast<Source>(i));
 		shadows_.emplace_back();
 	}
@@ -63,6 +63,8 @@ void LibraryHub::clear(Provider p) {
 	}
 	if (p == Provider::RealDebrid)
 		rd_info_.clear();
+	if (p == Provider::AllDebrid)
+		ad_info_.clear();
 	changed();
 }
 
@@ -142,6 +144,10 @@ void LibraryHub::ensure(Provider p) {
 void LibraryHub::refresh(Provider p) {
 	if (p == Provider::RealDebrid) {
 		rd_info_.clear();
+		epoch_++;
+	}
+	if (p == Provider::AllDebrid) {
+		ad_info_.clear();
 		epoch_++;
 	}
 	if (p == Provider::Premiumize) {
@@ -452,13 +458,14 @@ void LibraryHub::adopt_whole(Provider p, Source s) {
 }
 
 void LibraryHub::drop_stale_details(Source s, const lib::Refreshed &r) {
-	if (s != Source::RdTorrents)
+	std::map<std::string, RdInfo> *infos = info_of(s);
+	if (!infos)
 		return;
 	// a torrent that changed (its links appeared) has its file list read again when its details open
 	for (const std::string &id : r.changed_ids) {
-		auto it = rd_info_.find(id);
-		if (it != rd_info_.end() && !it->second.loading)
-			rd_info_.erase(it);
+		auto it = infos->find(id);
+		if (it != infos->end() && !it->second.loading)
+			infos->erase(it);
 	}
 }
 
@@ -704,21 +711,22 @@ const LibraryHub::Listing &LibraryHub::listing(Provider current, bool all, const
 // ---------- details ----------
 
 void LibraryHub::load_inventory(const Entry &e, bool retry) {
-	if (e.source == Source::RdTorrents) {
-		RdInfo &info = rd_info_[e.id];
+	if (e.source == Source::RdTorrents || (e.source == Source::AdMagnets && !e.has_files)) {
+		const Source source = e.source;
+		RdInfo &info = (*info_of(source))[e.id];
 		if (info.loading || (info.have && !retry))
 			return;
 		info.loading = true;
 		info.error.clear();
 		const std::string id = e.id;
 		const uint32_t epoch = epoch_;
-		router_.submit(api::rd_info(id), [this, id, epoch](const ActionResult &r) {
+		router_.submit(source == Source::AdMagnets ? api::ad_files(id) : api::rd_info(id), [this, source, id, epoch](const ActionResult &r) {
 			if (epoch != epoch_)
 				return;
-			RdInfo &i = rd_info_[id];
+			RdInfo &i = (*info_of(source))[id];
 			i.loading = false;
 			if (r.reply.ok) {
-				i.inventory = lib::inventory_from_rd_info(r.reply.json);
+				i.inventory = source == Source::AdMagnets ? lib::inventory_from_ad_files(r.reply.json) : lib::inventory_from_rd_info(r.reply.json);
 				i.have = true;
 			} else
 				i.error = r.reply.error;
@@ -740,10 +748,11 @@ void LibraryHub::load_inventory(const Entry &e, bool retry) {
 }
 
 lib::Inventory LibraryHub::inventory(const Entry &e) const {
-	if (e.source == Source::RdTorrents) {
-		auto it = rd_info_.find(e.id);
+	if (e.source == Source::RdTorrents || (e.source == Source::AdMagnets && !e.has_files)) {
+		const std::map<std::string, RdInfo> &infos = e.source == Source::AdMagnets ? ad_info_ : rd_info_;
+		auto it = infos.find(e.id);
 		lib::Inventory inv;
-		if (it == rd_info_.end())
+		if (it == infos.end())
 			return inv;
 		if (it->second.have)
 			return it->second.inventory;

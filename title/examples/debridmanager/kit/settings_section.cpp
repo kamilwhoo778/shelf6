@@ -9,6 +9,7 @@
 #include "settings_section.hpp"
 
 #include "../core/accounts.hpp"
+#include "../core/library.hpp"
 #include "../core/client.hpp"
 #include "../core/download_settings.hpp"
 #include "../core/installs.hpp"
@@ -67,6 +68,7 @@ enum class Id {
 	AccTorBox,
 	AccRealDebrid,
 	AccPremiumize,
+	AccAllDebrid,
 	DlFolder,
 	DlAutoRemove,
 	DlUnpack,
@@ -119,6 +121,7 @@ SectionId account_section(Id id) {
 	switch (id) {
 	case Id::AccRealDebrid: return SectionId::RealDebrid;
 	case Id::AccPremiumize: return SectionId::Premiumize;
+	case Id::AccAllDebrid: return SectionId::AllDebrid;
 	default: return SectionId::TorBox;
 	}
 }
@@ -127,6 +130,7 @@ Id account_id(SectionId s) {
 	switch (s) {
 	case SectionId::RealDebrid: return Id::AccRealDebrid;
 	case SectionId::Premiumize: return Id::AccPremiumize;
+	case SectionId::AllDebrid: return Id::AccAllDebrid;
 	default: return Id::AccTorBox;
 	}
 }
@@ -148,7 +152,7 @@ public:
 	      card_(context),
 	      picker_(context),
 	      viewer_(context) {
-		for (int i = 0; i < 3; i++)
+		for (int i = 0; i < lib::kProviderCount; i++)
 			flows_[i] = std::make_unique<SigninFlow>(context.results, provider_service_id(static_cast<SectionId>(i)));
 	}
 
@@ -283,7 +287,7 @@ private:
 	int smp_answers_ = 0;
 	bool smp_asking_ = false;
 	float smp_age_ = 0.0f;
-	std::unique_ptr<SigninFlow> flows_[3];
+	std::unique_ptr<SigninFlow> flows_[lib::kProviderCount];
 	SigninCard card_;
 	FolderPicker picker_;
 	TextViewer viewer_;
@@ -417,7 +421,7 @@ void SettingsSection::build_rows(const Snapshot &snapshot) {
 	switch (page_) {
 	case Page::Accounts: {
 		add_header("Connected accounts");
-		for (int i = 0; i < 3; i++) {
+		for (int i = 0; i < lib::kProviderCount; i++) {
 			const SectionId sec = static_cast<SectionId>(i);
 			Row r;
 			r.kind = Row::Kind::Account;
@@ -545,7 +549,7 @@ void SettingsSection::start_signin(SectionId provider, hui::ui::Feedback &fb) {
 	const int i = static_cast<int>(provider);
 	if (i < 0 || i > 2)
 		return;
-	for (int j = 0; j < 3; j++)
+	for (int j = 0; j < lib::kProviderCount; j++)
 		if (j != i && flows_[j]->active())
 			flows_[j]->cancel();
 	card_provider_ = provider;
@@ -557,7 +561,7 @@ void SettingsSection::start_signin(SectionId provider, hui::ui::Feedback &fb) {
 
 void SettingsSection::leave_card() {
 	const int i = static_cast<int>(card_provider_);
-	if (i >= 0 && i < 3) {
+	if (i >= 0 && i < lib::kProviderCount) {
 		if (flows_[i]->active())
 			flows_[i]->cancel();
 		else
@@ -655,7 +659,8 @@ void SettingsSection::activate(const Row &row, hui::ui::Feedback &fb) {
 	switch (row.id) {
 	case Id::AccTorBox:
 	case Id::AccRealDebrid:
-	case Id::AccPremiumize: {
+	case Id::AccPremiumize:
+	case Id::AccAllDebrid: {
 		const SectionId sec = account_section(row.id);
 		if (!row.account.known) {
 			fb.play(Cue::error);
@@ -813,7 +818,7 @@ void SettingsSection::update(const SectionFrame &f) {
 			toast("Downloads now go to " + folder, ToastKind::Success);
 		store_.take_saved();
 	}
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < lib::kProviderCount; i++) {
 		flows_[i]->update(f.dt);
 		if (flows_[i]->take_success()) {
 			card_provider_ = static_cast<SectionId>(i);

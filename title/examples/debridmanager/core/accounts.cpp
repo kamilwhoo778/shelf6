@@ -99,10 +99,10 @@ Account account_for(const Snapshot &snapshot, SectionId provider) {
 			a.note = "Downloads need a premium account";
 			a.expiry.clear();
 		}
-	} else if (provider == SectionId::Premiumize) {
+	} else if (provider == SectionId::Premiumize || provider == SectionId::AllDebrid) {
 		const int64_t until = u.integer("premium_until");
 		if (u.flag("premium")) {
-			a.plan = "Premium";
+			a.plan = u.flag("trial") ? "Free trial" : "Premium";   // AllDebrid: a trial downloads too
 			a.expiry = format_iso_date(until);
 		} else {
 			a.plan = "Free account";
@@ -139,6 +139,8 @@ std::string signin_help(SectionId provider) {
 		return "You get a code to enter on real-debrid.com/device, or a QR code to scan with your phone. Once you approve it there, Real-Debrid gives this console its own token.";
 	case SectionId::Premiumize:
 		return "You get a code to enter on premiumize.me/device, or a QR code to scan with your phone. Once you approve it, Premiumize gives this console its own token.";
+	case SectionId::AllDebrid:
+		return "You get a code to enter on alldebrid.com/pin, or a QR code to scan with your phone. Once you approve it there, AllDebrid gives this console its own key.";
 	default: return std::string();
 	}
 }
@@ -148,6 +150,7 @@ std::string device_site(SectionId provider) {
 	case SectionId::TorBox: return "torbox.app";
 	case SectionId::RealDebrid: return "real-debrid.com/device";
 	case SectionId::Premiumize: return "premiumize.me/device";
+	case SectionId::AllDebrid: return "alldebrid.com/pin";
 	default: return std::string();
 	}
 }

@@ -53,6 +53,9 @@ Words empty_words(SectionId id, bool signed_in, const Snapshot &snapshot) {
 	case SectionId::Premiumize:
 		return signed_in ? Words{"Premiumize is signed in", "Your Premiumize cloud will be listed here."}
 		                 : Words{"Sign in to Premiumize", "Your Premiumize cloud appears here once you sign in."};
+	case SectionId::AllDebrid:
+		return signed_in ? Words{"AllDebrid is signed in", "Your AllDebrid torrents and saved links will be listed here."}
+		                 : Words{"Sign in to AllDebrid", "Your AllDebrid torrents and saved links appear here once you sign in."};
 	case SectionId::Downloads:
 		return {"No downloads yet", "Pick something from a provider and it shows up here with its speed and progress."};
 	case SectionId::Install:
@@ -103,7 +106,7 @@ private:
 
 std::vector<std::unique_ptr<Section>> make_sections(SectionContext &context) {
 	std::vector<std::unique_ptr<Section>> sections;
-	// debrid-manager: Task 6. The three providers are the library screens; they share one hub, so what one
+	// debrid-manager: Task 6. The providers are the library screens; they share one hub, so what one
 	// loaded (and a search over All providers) is there for the others
 	std::shared_ptr<LibraryShared> library = std::make_shared<LibraryShared>(context.results, context.toasts, context.prefs);
 	for (int i = 0; i < kSectionCount; i++) {

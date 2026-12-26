@@ -18,7 +18,7 @@ std::string iso_date_of(const std::string &iso);
 
 struct Account {
 	SectionId section = SectionId::TorBox;
-	std::string id;          // "torbox", "realdebrid", "premiumize"
+	std::string id;          // "torbox", "realdebrid", "premiumize", "alldebrid"
 	std::string title;       // "TorBox", ...
 	bool known = false;      // GET status has answered
 	bool signed_in = false;
@@ -34,7 +34,7 @@ struct Account {
 };
 
 Account account_for(const Snapshot &snapshot, SectionId provider);
-std::vector<Account> accounts_of(const Snapshot &snapshot);   // the three providers, in rail order
+std::vector<Account> accounts_of(const Snapshot &snapshot);   // every provider, in rail order
 
 // A provider's own words about signing in (web PROVIDERS[...].help)
 std::string signin_help(SectionId provider);

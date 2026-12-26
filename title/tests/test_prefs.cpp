@@ -62,7 +62,7 @@ TEST(preferences_round_trip) {
 		q.sort = static_cast<lib::Sort>(i);
 		CHECK(parse_preferences(serialise_preferences(q)).value.sort == q.sort);
 	}
-	for (SectionId id : {SectionId::TorBox, SectionId::RealDebrid, SectionId::Premiumize}) {
+	for (SectionId id : {SectionId::TorBox, SectionId::RealDebrid, SectionId::Premiumize, SectionId::AllDebrid}) {
 		Preferences q;
 		q.provider = id;
 		CHECK(parse_preferences(serialise_preferences(q)).value.provider == id);

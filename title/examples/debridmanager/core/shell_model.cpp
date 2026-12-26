@@ -15,6 +15,7 @@ const char *section_label(SectionId id) {
 	case SectionId::TorBox: return "TorBox";
 	case SectionId::RealDebrid: return "Real-Debrid";
 	case SectionId::Premiumize: return "Premiumize";
+	case SectionId::AllDebrid: return "AllDebrid";
 	case SectionId::Downloads: return "Downloads";
 	case SectionId::Install: return "Install";
 	case SectionId::Settings: return "Settings";
@@ -27,6 +28,7 @@ const char *provider_id(SectionId id) {
 	case SectionId::TorBox: return "torbox";
 	case SectionId::RealDebrid: return "realdebrid";
 	case SectionId::Premiumize: return "premiumize";
+	case SectionId::AllDebrid: return "alldebrid";
 	default: return nullptr;
 	}
 }

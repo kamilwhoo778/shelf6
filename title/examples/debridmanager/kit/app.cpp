@@ -1,6 +1,7 @@
 #include "app.hpp"
 
 #include "../core/daemon.hpp"
+#include "../core/library.hpp"
 #include "../core/motion.hpp"
 #include "../core/version.hpp"
 #include "depth.hpp"
@@ -77,7 +78,7 @@ constexpr float kHintY = 996.0f;
 Rect App::rail_rect() { return {kRailX, kRailY, kRailW, kRailH}; }
 
 Rect App::rail_item_rect(int index) {
-	const float y = 166.0f + static_cast<float>(index) * 88.0f + (index >= 3 ? 20.0f : 0.0f);
+	const float y = 166.0f + static_cast<float>(index) * 88.0f + (index >= lib::kProviderCount ? 20.0f : 0.0f);
 	return {kRailX + 16.0f, y, kRailW - 32.0f, 80.0f};
 }
 
@@ -988,7 +989,7 @@ void App::draw_rail(DrawList &list, float) const {
 		}
 	}
 	// the dividers between the groups
-	list.rounded_rect({rail.x + 20.0f, rail_item_rect(2).y + 80.0f + 14.0f, rail.w - 40.0f, 1.5f}, 0.0f, k.line);
+	list.rounded_rect({rail.x + 20.0f, rail_item_rect(lib::kProviderCount - 1).y + 80.0f + 14.0f, rail.w - 40.0f, 1.5f}, 0.0f, k.line);
 	list.pop_transform();
 }
 

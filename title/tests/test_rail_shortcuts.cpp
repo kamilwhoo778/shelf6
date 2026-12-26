@@ -30,7 +30,7 @@ RailFacts everything() {
 	return f;
 }
 
-const SectionId kProviders[] = {SectionId::TorBox, SectionId::RealDebrid, SectionId::Premiumize};
+const SectionId kProviders[] = {SectionId::TorBox, SectionId::RealDebrid, SectionId::Premiumize, SectionId::AllDebrid};
 
 // A section as the shell sees it: what it offers, whether a dialog is open, and what running an action opens
 struct FakeSection {

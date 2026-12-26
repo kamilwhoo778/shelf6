@@ -76,7 +76,7 @@ struct DownloadSpec {
 	std::string folder;   // where it goes (always sent)
 	std::string subdir;
 	std::string name;
-	std::string url;      // a direct link (Real-Debrid, Premiumize, any URL)
+	std::string url;      // a direct link (Real-Debrid, Premiumize, AllDebrid, any URL)
 	int64_t size = 0;     // bytes, when known (the space check uses it)
 };
 
@@ -117,6 +117,9 @@ Request list(const std::string &kind, int limit, int offset, bool fresh);  // To
 Request rd_torrents(int page, int limit);
 Request rd_downloads(int page, int limit);
 Request rd_info(const std::string &id);
+Request ad_magnets(int page, int limit);
+Request ad_links(int page, int limit);
+Request ad_files(const std::string &id);
 Request pm_folder(const std::string &id = std::string());  // empty: the cloud's root
 Request pm_transfers();
 Request pm_search(const std::string &query);

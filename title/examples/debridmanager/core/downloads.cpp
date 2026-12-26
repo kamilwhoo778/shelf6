@@ -32,6 +32,8 @@ std::string source_of(const std::string &kind) {
 		return "Real-Debrid";
 	if (kind.compare(0, 2, "pm") == 0)
 		return "Premiumize";
+	if (kind == "ad")
+		return "AllDebrid";
 	if (kind == "url")
 		return "Direct link";
 	return "TorBox";

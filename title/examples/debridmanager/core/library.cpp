@@ -17,6 +17,7 @@ const char *provider_id(Provider p) {
 	case Provider::TorBox: return "torbox";
 	case Provider::RealDebrid: return "realdebrid";
 	case Provider::Premiumize: return "premiumize";
+	case Provider::AllDebrid: return "alldebrid";
 	}
 	return "";
 }
@@ -26,6 +27,7 @@ const char *provider_title(Provider p) {
 	case Provider::TorBox: return "TorBox";
 	case Provider::RealDebrid: return "Real-Debrid";
 	case Provider::Premiumize: return "Premiumize";
+	case Provider::AllDebrid: return "AllDebrid";
 	}
 	return "";
 }
@@ -35,6 +37,7 @@ SectionId section_of(Provider p) {
 	case Provider::TorBox: return SectionId::TorBox;
 	case Provider::RealDebrid: return SectionId::RealDebrid;
 	case Provider::Premiumize: return SectionId::Premiumize;
+	case Provider::AllDebrid: return SectionId::AllDebrid;
 	}
 	return SectionId::TorBox;
 }
@@ -44,6 +47,7 @@ bool provider_of(SectionId id, Provider &out) {
 	case SectionId::TorBox: out = Provider::TorBox; return true;
 	case SectionId::RealDebrid: out = Provider::RealDebrid; return true;
 	case SectionId::Premiumize: out = Provider::Premiumize; return true;
+	case SectionId::AllDebrid: out = Provider::AllDebrid; return true;
 	default: return false;
 	}
 }
@@ -57,6 +61,8 @@ const char *source_key(Source s) {
 	case Source::RdHistory: return "rd-history";
 	case Source::PmCloud: return "pm-cloud";
 	case Source::PmTransfers: return "pm-transfers";
+	case Source::AdMagnets: return "ad-magnets";
+	case Source::AdLinks: return "ad-links";
 	}
 	return "";
 }
@@ -70,6 +76,8 @@ const char *source_label(Source s) {
 	case Source::RdHistory: return "History";
 	case Source::PmCloud: return "Cloud item";
 	case Source::PmTransfers: return "Transfer";
+	case Source::AdMagnets: return "Torrent";
+	case Source::AdLinks: return "Saved link";
 	}
 	return "";
 }
@@ -83,6 +91,8 @@ const char *source_name(Source s) {
 	case Source::RdHistory: return "history";
 	case Source::PmCloud: return "cloud";
 	case Source::PmTransfers: return "transfers";
+	case Source::AdMagnets: return "torrents";
+	case Source::AdLinks: return "saved links";
 	}
 	return "";
 }
@@ -94,8 +104,12 @@ Provider source_provider(Source s) {
 	case Source::Usenet: return Provider::TorBox;
 	case Source::RdTorrents:
 	case Source::RdHistory: return Provider::RealDebrid;
-	default: return Provider::Premiumize;
+	case Source::PmCloud:
+	case Source::PmTransfers: return Provider::Premiumize;
+	case Source::AdMagnets:
+	case Source::AdLinks: return Provider::AllDebrid;
 	}
+	return Provider::TorBox;
 }
 
 std::vector<Source> sources_of(Provider p) {
@@ -103,6 +117,7 @@ std::vector<Source> sources_of(Provider p) {
 	case Provider::TorBox: return {Source::Torrents, Source::WebDownloads, Source::Usenet};
 	case Provider::RealDebrid: return {Source::RdTorrents, Source::RdHistory};
 	case Provider::Premiumize: return {Source::PmCloud, Source::PmTransfers};
+	case Provider::AllDebrid: return {Source::AdMagnets, Source::AdLinks};
 	}
 	return {};
 }
@@ -445,10 +460,27 @@ Entry torbox_entry(Source source, const json::Value &raw) {
 	return e;
 }
 
-Entry rd_torrent_entry(const json::Value &raw) {
+// The files of a torrent with their links, as rd/info, ad/magnets and ad/files give them
+std::vector<FileEntry> linked_files(const json::Value &files) {
+	std::vector<FileEntry> out;
+	for (const json::Value &f : files.items()) {
+		FileEntry file;
+		file.id = id_of(f["id"]);
+		file.path = strip_slashes(f.str("path"));
+		file.label = file.path;
+		file.job_name = base_of(file.path);
+		file.size = number_of(f["bytes"]);
+		file.link = f.str("link");
+		out.push_back(std::move(file));
+	}
+	return out;
+}
+
+// A torrent of Real-Debrid or AllDebrid: the service gives both in the same words
+Entry debrid_torrent_entry(Source source, const json::Value &raw) {
 	Entry e;
-	e.provider = Provider::RealDebrid;
-	e.source = Source::RdTorrents;
+	e.provider = source_provider(source);
+	e.source = source;
 	e.id = id_of(raw["id"]);
 	e.name = first_text(raw, "name", "filename");
 	if (e.name.empty())
@@ -469,20 +501,23 @@ Entry rd_torrent_entry(const json::Value &raw) {
 	for (const json::Value &l : raw["links"].items())
 		if (l.is_string())
 			e.links.push_back(l.as_string());
+	e.has_files = raw["files"].is_array();   // AllDebrid: the files are in the list, except for a torrent it gave none for
+	e.files = linked_files(raw["files"]);
 	finish_key(e);
 	return e;
 }
 
-Entry rd_history_entry(const json::Value &raw) {
+// One link that is one file: Real-Debrid's history, AllDebrid's saved links
+Entry debrid_link_entry(Source source, const json::Value &raw) {
 	Entry e;
-	e.provider = Provider::RealDebrid;
-	e.source = Source::RdHistory;
+	e.provider = source_provider(source);
+	e.source = source;
 	e.id = id_of(raw["id"]);
 	e.name = first_text(raw, "name", "filename");
 	if (e.name.empty())
 		e.name = "(no name)";
-	e.size = number_of(raw["filesize"]);
-	e.added = instant_of(raw["generated"]);
+	e.size = number_of(raw[source == Source::RdHistory ? "filesize" : "bytes"]);
+	e.added = instant_of(raw[source == Source::RdHistory ? "generated" : "added"]);
 	e.link = raw.str("link");
 	e.host = raw.str("host");
 	e.ready = !e.link.empty();
@@ -561,12 +596,14 @@ std::vector<Entry> parse_rows(Source source, const json::Value &reply) {
 		break;
 	}
 	case Source::RdTorrents:
+	case Source::AdMagnets:
 		for (const json::Value &row : reply["data"].items())
-			out.push_back(rd_torrent_entry(row));
+			out.push_back(debrid_torrent_entry(source, row));
 		break;
 	case Source::RdHistory:
+	case Source::AdLinks:
 		for (const json::Value &row : reply["data"].items())
-			out.push_back(rd_history_entry(row));
+			out.push_back(debrid_link_entry(source, row));
 		break;
 	case Source::PmCloud:
 		for (const json::Value &row : reply["folders"].items())
@@ -593,7 +630,9 @@ bool library_ready(const Entry &e) {
 	case Source::WebDownloads:
 	case Source::Usenet: return e.ready && !e.files.empty();
 	case Source::RdTorrents: return e.ready && !e.links.empty();
-	case Source::RdHistory: return !e.link.empty();
+	case Source::RdHistory:
+	case Source::AdLinks: return !e.link.empty();
+	case Source::AdMagnets: return e.ready && (!e.has_files || !e.files.empty());   // files not known yet are read when it is opened
 	case Source::PmTransfers: return e.ready;
 	case Source::PmCloud: return true;
 	}
@@ -614,7 +653,12 @@ Capabilities capabilities(const Entry &e) {
 		c.multiple = e.links.size() != 1;
 		c.single_pkg = e.links.size() == 1 && is_pkg(e.name);
 		break;
-	case Source::RdHistory: c.single_pkg = !e.link.empty() && is_pkg(e.name); break;
+	case Source::RdHistory:
+	case Source::AdLinks: c.single_pkg = !e.link.empty() && is_pkg(e.name); break;
+	case Source::AdMagnets:
+		c.multiple = !e.has_files || e.files.size() > 1;
+		c.single_pkg = e.has_files && e.files.size() == 1 && is_pkg(e.files[0].path);
+		break;
 	case Source::PmCloud:
 	case Source::PmTransfers:
 		c.multiple = e.group;
@@ -795,6 +839,13 @@ bool matches(const Entry &e, std::string_view query, const QuickSet &on) {
 
 // ---------- paging ----------
 
+namespace {
+
+// Lists asked for by page number, with the total in every answer; the others go by offset, or come in one piece
+bool by_page_number(Source s) { return s == Source::RdTorrents || s == Source::RdHistory || s == Source::AdMagnets || s == Source::AdLinks; }
+
+} // namespace
+
 bool SourceList::wants(bool fresh, bool more) const {
 	if (loading && !fresh)
 		return false;
@@ -835,6 +886,8 @@ Request SourceList::make_request() const {
 	// ones before it starts a little before it; the entries it repeats are the same entries)
 	case Source::RdTorrents: return api::rd_torrents(static_cast<int>(at_ / size_) + 1, size_);
 	case Source::RdHistory: return api::rd_downloads(static_cast<int>(at_ / size_) + 1, size_);
+	case Source::AdMagnets: return api::ad_magnets(static_cast<int>(at_ / size_) + 1, size_);
+	case Source::AdLinks: return api::ad_links(static_cast<int>(at_ / size_) + 1, size_);
 	default: return api::list(source_key(source), size_, static_cast<int>(at_), fresh_ || bypass_cache);
 	}
 }
@@ -883,7 +936,7 @@ bool SourceList::finish(uint32_t v, const Reply &reply) {
 	}
 	pages++;
 	const size_t full = static_cast<size_t>(size_);   // what this page asked for: a page short of it is the last
-	const bool numbered = source == Source::RdTorrents || source == Source::RdHistory;
+	const bool numbered = by_page_number(source);
 	page = numbered ? static_cast<int>(at_ / full) + 1 : pages;
 	offset_ = numbered ? (at_ / full + 1) * full : at_ + raw;
 	total = reply_total(reply.json);
@@ -893,6 +946,8 @@ bool SourceList::finish(uint32_t v, const Reply &reply) {
 	case Source::PmTransfers: complete = true; break;
 	case Source::RdTorrents:
 	case Source::RdHistory:
+	case Source::AdMagnets:
+	case Source::AdLinks:
 		complete = total == kUnknown && raw < full;
 		if (total != kUnknown) {
 			complete = static_cast<int64_t>(items.size()) >= total;
@@ -919,7 +974,9 @@ bool newest_first(Source s) {
 	case Source::WebDownloads:
 	case Source::Usenet:
 	case Source::RdTorrents:
-	case Source::RdHistory: return true;
+	case Source::RdHistory:
+	case Source::AdMagnets:
+	case Source::AdLinks: return true;
 	case Source::PmCloud:
 	case Source::PmTransfers: return false;
 	}
@@ -962,8 +1019,10 @@ bool same_entry(const Entry &a, const Entry &b) {
 }
 
 // What "N new" counts: an entry the library lists. A Premiumize transfer is the same thing as the cloud entry it ends in, so it is not counted
-// twice, and a Real-Debrid download is a link the user unrestricted themselves a moment ago (their own action, not news).
-bool counts_as_new(const Entry &e) { return e.source != Source::PmTransfers && e.source != Source::RdHistory && library_ready(e); }
+// twice, and a Real-Debrid download or an AllDebrid saved link is one the user made themselves (their own action, not news).
+bool counts_as_new(const Entry &e) {
+	return e.source != Source::PmTransfers && e.source != Source::RdHistory && e.source != Source::AdLinks && library_ready(e);
+}
 
 } // namespace
 
@@ -991,6 +1050,8 @@ Request SourceList::light_request(bool second) const {
 	switch (source) {
 	case Source::RdTorrents: return api::rd_torrents(static_cast<int>(at / static_cast<size_t>(size)) + 1, size);
 	case Source::RdHistory: return api::rd_downloads(static_cast<int>(at / static_cast<size_t>(size)) + 1, size);
+	case Source::AdMagnets: return api::ad_magnets(static_cast<int>(at / static_cast<size_t>(size)) + 1, size);
+	case Source::AdLinks: return api::ad_links(static_cast<int>(at / static_cast<size_t>(size)) + 1, size);
 	default: return api::list(source_key(source), size, static_cast<int>(at), true);   // the service's cache is bypassed: a light refresh asks the provider
 	}
 }
@@ -1214,11 +1275,13 @@ Inventory inventory_of(const Entry &e) {
 	case Source::Torrents:
 	case Source::WebDownloads:
 	case Source::Usenet:
+	case Source::AdMagnets:
 		inv.known = e.has_files;
 		inv.files = e.files;
 		inv.total = e.size;
 		break;
-	case Source::RdHistory: {
+	case Source::RdHistory:
+	case Source::AdLinks: {
 		FileEntry f;
 		f.id = e.id;
 		f.path = e.name;
@@ -1256,19 +1319,17 @@ Inventory inventory_from_rd_info(const json::Value &reply) {
 	inv.top = reply.str("filename");
 	inv.paired = reply.flag("paired");
 	inv.total = number_of(reply["bytes"]);
-	for (const json::Value &f : reply["files"].items()) {
-		FileEntry file;
-		file.id = id_of(f["id"]);
-		file.path = strip_slashes(f.str("path"));
-		file.label = file.path;
-		file.job_name = base_of(file.path);
-		file.size = number_of(f["bytes"]);
-		file.link = f.str("link");
-		inv.files.push_back(std::move(file));
-	}
+	inv.files = linked_files(reply["files"]);
 	for (const json::Value &l : reply["links"].items())
 		if (l.is_string())
 			inv.links.push_back(l.as_string());
+	return inv;
+}
+
+Inventory inventory_from_ad_files(const json::Value &reply) {
+	Inventory inv;
+	inv.known = true;
+	inv.files = linked_files(reply["files"]);
 	return inv;
 }
 
@@ -1301,6 +1362,9 @@ Plan refused(const Entry &e, const std::string &why) {
 	return p;
 }
 
+// Files these services hand out by link, not by a number of their own
+bool needs_link(const Entry &e) { return e.provider == Provider::RealDebrid || e.provider == Provider::AllDebrid; }
+
 std::string join_dir(const std::string &a, const std::string &b) {
 	if (a.empty())
 		return b;
@@ -1324,6 +1388,11 @@ DownloadSpec file_spec(const Entry &e, const FileEntry &f, const std::string &su
 		s.url = f.link;
 		s.name = e.source == Source::RdHistory ? e.name : f.job_name;
 		break;
+	case Provider::AllDebrid:
+		s.kind = "ad";
+		s.url = f.link;
+		s.name = f.job_name;
+		break;
 	case Provider::Premiumize:
 		s.kind = "pmfile";
 		s.url = f.id;
@@ -1331,6 +1400,21 @@ DownloadSpec file_spec(const Entry &e, const FileEntry &f, const std::string &su
 		break;
 	}
 	return s;
+}
+
+// Every file of a torrent that has a link, in the torrent's own folders: under `top`, unless they all are in a folder of that name already
+void add_linked(Plan &p, const Entry &e, const std::vector<FileEntry> &files, const std::string &top) {
+	bool in_top = true;
+	for (const FileEntry &f : files)
+		if (f.path.compare(0, top.size() + 1, top + "/") != 0)
+			in_top = false;
+	for (const FileEntry &f : files) {
+		if (f.link.empty())
+			continue;
+		const std::string d = dir_of(f.path);
+		p.jobs.push_back(file_spec(e, f, in_top || files.size() == 1 ? d : join_dir(top, d)));
+	}
+	p.size = sum_sizes(files);
 }
 
 } // namespace
@@ -1356,19 +1440,10 @@ Plan plan_download_all(const Entry &e, const Inventory &inv) {
 			}
 			p.size = e.size;
 		} else {
-			bool in_top = true;
-			for (const FileEntry &f : inv.files)
-				if (f.path.compare(0, top.size() + 1, top + "/") != 0)
-					in_top = false;
-			for (const FileEntry &f : inv.files) {
-				if (f.link.empty())
-					continue;
-				const std::string d = dir_of(f.path);
-				const std::string subdir = in_top || inv.files.size() == 1 ? d : join_dir(top, d);
-				p.jobs.push_back(file_spec(e, f, subdir));
-			}
-			p.size = sum_sizes(inv.files);
+			add_linked(p, e, inv.files, top);
 		}
+	} else if (e.source == Source::AdMagnets) {
+		add_linked(p, e, inv.files, e.name);
 	} else if (e.provider == Provider::TorBox) {
 		for (const FileEntry &f : inv.files) {
 			const std::string d = dir_of(f.path);
@@ -1395,8 +1470,8 @@ Plan plan_download_file(const Entry &e, const Inventory &inv, size_t index) {
 	if (index >= inv.files.size())
 		return refused(e, "That file is not in the list.");
 	const FileEntry &f = inv.files[index];
-	if (e.provider == Provider::RealDebrid && f.link.empty())
-		return refused(e, "Real-Debrid has no link for this file.");
+	if (needs_link(e) && f.link.empty())
+		return refused(e, std::string(provider_title(e.provider)) + " has no link for this file.");
 	Plan p;
 	p.title = f.job_name.empty() ? e.name : f.job_name;
 	p.jobs.push_back(file_spec(e, f, std::string()));
@@ -1470,9 +1545,10 @@ Plan plan_install_file(const Entry &e, const Inventory &inv, size_t index) {
 		s.file_id = f.id;
 		break;
 	case Provider::RealDebrid:
+	case Provider::AllDebrid:
 		if (f.link.empty())
-			return refused(e, "Real-Debrid has no link for this file.");
-		s.kind = "rd";
+			return refused(e, std::string(provider_title(e.provider)) + " has no link for this file.");
+		s.kind = e.provider == Provider::AllDebrid ? "ad" : "rd";
 		s.url = f.link;
 		break;
 	case Provider::Premiumize:

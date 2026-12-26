@@ -65,6 +65,7 @@ void draw_section_icon(DrawList &list, const hui::ui::Fonts &fonts, SectionId id
 	case SectionId::TorBox: monogram(list, fonts, "T", cx, cy, size, color); break;
 	case SectionId::RealDebrid: monogram(list, fonts, "R", cx, cy, size, color); break;
 	case SectionId::Premiumize: monogram(list, fonts, "P", cx, cy, size, color); break;
+	case SectionId::AllDebrid: monogram(list, fonts, "A", cx, cy, size, color); break;
 	case SectionId::Downloads: downloads(list, cx, cy, size, color); break;
 	case SectionId::Install: package(list, cx, cy, size, color); break;
 	case SectionId::Settings: gear(list, cx, cy, size, color); break;
