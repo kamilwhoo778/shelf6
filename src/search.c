@@ -79,15 +79,13 @@ static const char *pws(const char *p) {
     return p;
 }
 
-// Iterates an object at `obj`: returns the next key/value pair. cursor starts NULL.
-static int obj_next(const char *obj, const char **cursor, char *key, size_t keylen, const char **val) {
-    const char *p = *cursor ? *cursor : obj;
-    if (!p) return 0;
-    p = pws(p);
-    if (!*cursor) {
-        if (*p != '{') return 0;
-        p++;
-    } else if (*p == ',') p++;
+// Iterates the members of a JSON object. cursor starts at the object's opening brace; each successful call
+// leaves it at the member's comma or the object's closing brace, so the next call moves on and stops at the end.
+static int obj_next(const char **cursor, char *key, size_t keylen, const char **val) {
+    if (!cursor || !*cursor) return 0;
+    const char *p = pws(*cursor);
+    if (*p == '{' || *p == ',') p++;
+    else return 0;
     p = pws(p);
     if (*p != '"') return 0;
     const char *ks = p + 1;
@@ -108,12 +106,8 @@ static int obj_next(const char *obj, const char **cursor, char *key, size_t keyl
     const char *end = json_end(p);
     if (!end) return 0;
     p = pws(end);
-    if (*p == ',') *cursor = p;
-    else if (*p == '}' || !*p) *cursor = NULL;
-    else return 0;
-    if (!*cursor && *p != ',' && *p != '}') {
-        // last pair: set cursor so the next call stops (signal with empty cursor)
-    }
+    if (*p != ',' && *p != '}') return 0;
+    *cursor = p;
     return 1;
 }
 
@@ -234,13 +228,13 @@ static void verdict_load_locked(void) {
         sb_free(&b);
         return;
     }
-    const char *cursor = NULL, *val;
+    const char *cursor = b.data, *val;
     char prov[32];
-    while (obj_next(b.data, &cursor, prov, sizeof prov, &val)) {
+    while (obj_next(&cursor, prov, sizeof prov, &val)) {
         if (*val != '{') continue;
-        const char *hcursor = NULL, *hv;
+        const char *hcursor = val, *hv;
         char hash[64];
-        while (obj_next(val, &hcursor, hash, sizeof hash, &hv)) {
+        while (obj_next(&hcursor, hash, sizeof hash, &hv)) {
             if (*hv != '{') continue;
             verdict v;
             memset(&v, 0, sizeof v);
@@ -468,7 +462,7 @@ static int knaben_fetch(const char *q, int size, search_list *list) {
     sbuf body;
     sb_init(&body);
     char err[200] = "";
-    int status = net_request_json("POST", base, NULL, req.data, 10000, &body, err, sizeof err);
+    int status = net_request_json("POST", base, NULL, req.data, 8000, &body, err, sizeof err);
     sb_free(&req);
     if (!status || status >= 400) {
         sb_free(&body);
@@ -619,17 +613,22 @@ static long long parse_human_size(const char *text) {
     return (long long)(v * mult);
 }
 
-static int btdig_fetch_page(const char *query, int page, search_list *list) {
+static int btdig_fetch_page(const char *query, int page, search_list *list, int *rate_limit_hint) {
     char qenc[1024], url[1600];
     url_encode(query, qenc, sizeof qenc);
     snprintf(url, sizeof url, "%s/search?q=%s&p=%d", btdig_base(), qenc, page);
     sbuf body;
     sb_init(&body);
-    int status = net_get_within(url, 8000, &body);
+    int status = net_get_within(url, 5000, &body);
     if (status != 200 || !body.data) {
         sb_free(&body);
         return status ? status : 0;
     }
+    if (!strstr(body.data, "class=\"torrent_name\"") && strstr(body.data, "Too Many Requests")) {
+        sb_free(&body);
+        return 429; // BTDigg answers its rate-limit page with HTTP 200
+    }
+    if (rate_limit_hint) *rate_limit_hint = 0;
     int found = 0;
     const char *scan = body.data;
     for (;;) {
@@ -708,29 +707,31 @@ static int btdig_fetch(const char *q, search_list *list) {
         lower_copy(low, sizeof low, q);
         if (strstr(low, "ps5")) snprintf(queries[nq++], sizeof queries[0], "%s", q);
     }
-    int ok_status = 200, any_rows = 0, all_fail = 1;
+    int ok_status = 200, all_fail = 1;
     for (int i = 0; i < nq; i++) {
-        for (int page = 0; page < 2; page++) {
-            int st = btdig_fetch_page(queries[i], page, list);
-            if (st == 200) {
-                all_fail = 0;
-                any_rows = 1;
-                if (page == 0) plat_sleep_ms(800);
-            } else if (st == 201) {
-                all_fail = 0;
-                break;
-            } else {
-                ok_status = st;
-                break;
-            }
+        int rate_hint = 0;
+        int st = btdig_fetch_page(queries[i], 0, list, &rate_hint);
+        if (st == 200 || st == 201) {
+            all_fail = 0;
+            if (i + 1 < nq) plat_sleep_ms(600); // one request at a time: BTDigg rate-limits bursts
+            continue;
         }
+        ok_status = st;
+        // Rate limiting or a site failure applies to every variant: stop asking instead of making it worse.
+        break;
     }
     if (all_fail) return ok_status;
-    (void)any_rows;
     return 200;
 }
 
 // ---------- cache probing ----------
+
+typedef struct { const char *q; search_list *list; int status; } bt_job;
+static void *btdig_job(void *arg) {
+    bt_job *j = arg;
+    j->status = btdig_fetch(j->q, j->list);
+    return NULL;
+}
 
 static void tb_sleep_gap(int64_t *last_ms, long gap_ms) {
     int64_t wait = *last_ms + gap_ms - plat_now_ms();
@@ -745,7 +746,7 @@ static int tb_request(const char *method, const char *url, const char *key, cons
         tb_sleep_gap(last_ms, 250);
         body->len = 0;
         if (body->data) body->data[0] = 0;
-        status = net_request_json(method, url, key, json, 20000, body, err, sizeof err);
+        status = net_request_json(method, url, key, json, 8000, body, err, sizeof err);
         if (status == 0 || status >= 500) {
             if (attempt == 0) plat_sleep_ms(300);
             continue;
@@ -886,7 +887,7 @@ static void pm_probe(search_list *list, int ignore_ttl) {
             last_ms = plat_now_ms();
             body.len = 0;
             if (body.data) body.data[0] = 0;
-            status = net_form_within(url, key, form.data ? form.data : "", 20000, &body, err, sizeof err);
+            status = net_form_within(url, key, form.data ? form.data : "", 8000, &body, err, sizeof err);
             if (status == 0 || status >= 500) {
                 if (attempt == 0) plat_sleep_ms(300);
                 continue;
@@ -1023,6 +1024,7 @@ static void source_word(int status, char *out, size_t len) {
 // ---------- GET /api/search ----------
 
 int search_json(const char *q, const char *platform, const char *provider, int fresh, sbuf *out) {
+    const int64_t started_ms = plat_now_ms();
     if (!q) q = "";
     if (!platform) platform = "";
     if (!provider) provider = "";
@@ -1048,6 +1050,9 @@ int search_json(const char *q, const char *platform, const char *provider, int f
         long long now = now_s();
         response_json(out, q, platform, provider, 1, gen_at, now - gen_at > STALE_SECS, lk, lb, list);
         write_atomic(lastpath, out->data ? out->data : "{}", out->len);
+        plat_log("search: \"%.200s\" platform=%s provider=%s fresh=%d saved=1 %lld ms knaben=%s btdig=%s hits=%d",
+                 q, platform, provider[0] ? provider : "-", fresh, (long long)(plat_now_ms() - started_ms),
+                 lk[0] ? lk : "-", lb[0] ? lb : "-", list->n);
         free(list);
         return 200;
     }
@@ -1064,9 +1069,21 @@ int search_json(const char *q, const char *platform, const char *provider, int f
         kn_status = knaben_fetch(query, size, list);
         source_word(kn_status, list->knaben, sizeof list->knaben);
     } else {
-        kn_status = knaben_fetch(q, 100, list);
+        // Typed searches ask Knaben and BTDigg at the same time, so a slow index cannot hold up or hide
+        // the other one. Knaben rows are merged first, keeping its verdict when both sites list a hash.
+        search_list *kl = calloc(1, sizeof *kl), *bl = calloc(1, sizeof *bl);
+        bt_job job = {q, bl, 0};
+        pthread_t bt_thread;
+        int threaded = kl && bl && pthread_create(&bt_thread, NULL, btdig_job, &job) == 0;
+        if (kl) kn_status = knaben_fetch(q, 100, kl);
+        if (threaded) pthread_join(bt_thread, NULL);
+        else if (bl) job.status = btdig_fetch(q, bl);
+        bt_status = bl ? job.status : 0;
+        if (kl) for (int i = 0; i < kl->n; i++) add_hit(list, &kl->hits[i]);
+        if (bl) for (int i = 0; i < bl->n; i++) add_hit(list, &bl->hits[i]);
+        free(kl);
+        free(bl);
         source_word(kn_status, list->knaben, sizeof list->knaben);
-        bt_status = btdig_fetch(q, list);
         source_word(bt_status, list->btdig, sizeof list->btdig);
     }
     int kn_ok = kn_status == 200, bt_ok = bt_status == 200;
@@ -1083,10 +1100,16 @@ int search_json(const char *q, const char *platform, const char *provider, int f
             long long now = now_s();
             response_json(out, q, platform, provider, 1, old_at, now - old_at > STALE_SECS, list->knaben, list->btdig,
                           old);
+            plat_log("search: \"%.200s\" platform=%s provider=%s fresh=%d failed, using saved %lld ms knaben=%s btdig=%s hits=%d",
+                     q, platform, provider[0] ? provider : "-", fresh, (long long)(plat_now_ms() - started_ms),
+                     list->knaben, list->btdig, old->n);
             free(old);
             free(list);
             return 200;
         }
+        plat_log("search: \"%.200s\" platform=%s provider=%s fresh=%d failed %lld ms knaben=%s/%d btdig=%s/%d",
+                 q, platform, provider[0] ? provider : "-", fresh, (long long)(plat_now_ms() - started_ms),
+                 list->knaben, kn_status, list->btdig, bt_status);
         free(old);
         free(list);
         sb_puts(out, "{\"ok\":false,\"error\":");
@@ -1112,6 +1135,9 @@ int search_json(const char *q, const char *platform, const char *provider, int f
     apply_verdicts(list, provider);
     response_json(out, q, platform, provider, 0, list->generated_at, 0, list->knaben, list->btdig, list);
     write_atomic(lastpath, out->data ? out->data : "{}", out->len);
+    plat_log("search: \"%.200s\" platform=%s provider=%s fresh=%d %lld ms knaben=%s btdig=%s hits=%d",
+             q, platform, provider[0] ? provider : "-", fresh, (long long)(plat_now_ms() - started_ms),
+             list->knaben, list->btdig, list->n);
     free(list);
     return 200;
 }

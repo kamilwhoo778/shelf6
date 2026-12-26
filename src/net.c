@@ -125,7 +125,15 @@ static int g_doh_enabled = -1; // -1 untested, 0 disabled/cooldown, 1 enabled
 static int g_doh_probing;
 static int64_t g_doh_next_probe_ms;
 static char g_doh_url[64];
-static const char *const kDohEndpoints[] = {"https://1.1.1.1/dns-query", "https://1.0.0.1/dns-query"};
+static const struct {
+    const char *url;
+    const char *probe_url;
+} kDohEndpoints[] = {
+    {"https://1.1.1.1/dns-query", "https://1.1.1.1/dns-query?name=example.com&type=A"},
+    {"https://1.0.0.1/dns-query", "https://1.0.0.1/dns-query?name=example.com&type=A"},
+    {"https://8.8.8.8/dns-query", "https://8.8.8.8/resolve?name=example.com&type=A"},
+    {"https://8.8.4.4/dns-query", "https://8.8.4.4/resolve?name=example.com&type=A"},
+};
 #define DOH_PROBE_TIMEOUT_MS 1500
 #define DOH_RETRY_COOLDOWN_MS (60 * 1000)
 
@@ -158,13 +166,12 @@ static int doh_status_zero(const char *body) {
 }
 
 // One probe request to a numeric DoH endpoint. No DNS and no DoH are used by this request itself.
-static int doh_probe_endpoint(const char *endpoint) {
+static int doh_probe_endpoint(const char *probe_url) {
     CURL *c = curl_easy_init();
     if (!c) return 0;
     sbuf body;
     sb_init(&body);
-    char url[128];
-    snprintf(url, sizeof url, "%s?name=example.com&type=A", endpoint);
+    const char *url = probe_url;
     struct curl_blob blob = {(void *)cacert_pem, cacert_pem_len, CURL_BLOB_NOCOPY};
     struct curl_slist *hdr = curl_slist_append(NULL, "Accept: application/dns-json");
     curl_easy_setopt(c, CURLOPT_URL, url);
@@ -211,8 +218,9 @@ static int doh_url_for_request(const char *url, char *out, size_t len) {
     pthread_mutex_unlock(&g_doh_lock);
 
     const char *chosen = NULL;
-    for (unsigned i = 0; i < sizeof kDohEndpoints / sizeof *kDohEndpoints && !chosen; i++)
-        if (doh_probe_endpoint(kDohEndpoints[i])) chosen = kDohEndpoints[i];
+    for (unsigned i = 0; i < sizeof kDohEndpoints / sizeof *kDohEndpoints && !chosen; i++) {
+        if (doh_probe_endpoint(kDohEndpoints[i].probe_url)) chosen = kDohEndpoints[i].url;
+    }
 
     pthread_mutex_lock(&g_doh_lock);
     g_doh_probing = 0;

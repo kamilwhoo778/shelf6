@@ -3585,6 +3585,15 @@ ctl pm_create_status=429
 code=$(post search/add --data-urlencode provider=premiumize --data-urlencode hash=$(printf 'a%.0s' {1..40}) --data-urlencode magnet=magnet:?xt=urn:btih:$(printf 'a%.0s' {1..40}) --data-urlencode action=add -o "$work/sadd.json" -w '%{http_code}')
 ctl pm_create_status=0
 check "search/add: Premiumize transfer/create failure is 502 JSON error" bash -c "[[ $code == 502 ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d[\"ok\"] is False and d[\"error\"]' $work/sadd.json"
+
+# --- after a restart the saved list and verdicts.json load (no spin on the last verdict member) and cached hits keep their verdict
+kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
+start_app
+r=$(curl -s --max-time 10 "$base/api/search?q=mafia%20ps5&provider=torbox&fresh=0")
+check "search: saved results and verdicts load after a restart without hanging" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); h={x[\"hash\"][0]:x for x in r[\"hits\"]}
+assert r[\"cached_from_cache\"] is True and len(r[\"hits\"])==4
+assert h[\"a\"][\"checked\"] is True and h[\"a\"][\"cached\"] is True and h[\"b\"][\"checked\"] is True and h[\"b\"][\"cached\"] is False' '$r'"
 fi
 
 post quit -X POST > /dev/null

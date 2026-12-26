@@ -238,7 +238,6 @@ public:
 		reply_ = sr::Reply{};
 		error_.clear();
 		refresh_error_.clear();
-		offline_ = false;
 		loading_ = false;
 		busy_hash_.clear();
 		quick_ = lib::QuickSet{};
@@ -259,6 +258,7 @@ public:
 		cached_focus_ = false;
 		request_query_.clear();
 		request_platform_.clear();
+		search_requested_ = false;
 		was_focused_ = false;
 	}
 
@@ -288,7 +288,8 @@ public:
 			return viewer_.back();
 		if (search_open_) {
 			search_open_ = false;
-			start_fresh();
+			if (search_requested_ || !sr::request_query(query_, quick_).empty() || !sr::request_platform(query_, quick_).empty())
+				start_fresh();
 			return true;
 		}
 		return false;
@@ -348,10 +349,23 @@ private:
 		provider_ = on.front();
 	}
 
+	std::string search_target() const {
+		if (!request_query_.empty())
+			return "\"" + request_query_ + "\"";
+		return request_platform_ == "ps4" ? std::string("PS4 PKG") : std::string("PS5 games");
+	}
+
+	std::string searching_text() const {
+		if (request_query_.empty())
+			return "Searching Knaben for " + search_target() + "\xE2\x80\xA6";
+		return "Searching Knaben and BTDigg for " + search_target() + "\xE2\x80\xA6";
+	}
+
 	void start_search(bool fresh) {
 		if (!started_)
 			return;
 		const uint64_t id = ++gen_;
+		search_requested_ = true;
 		loading_ = true;
 		request_query_ = sr::request_query(query_, quick_);
 		request_platform_ = sr::request_platform(query_, quick_);
@@ -362,7 +376,6 @@ private:
 
 	void start_fresh() {
 		refresh_error_.clear();
-		offline_ = false;
 		start_search(true);
 	}
 
@@ -379,20 +392,17 @@ private:
 		const Reply &r = result.reply;
 		if (!r.ok) {
 			loading_ = false;
-			if (fresh && have_reply_) {
-				refresh_error_ = r.unreachable ? "offline, showing saved results" : (r.error.empty() ? "refresh failed" : r.error);
-				offline_ = r.unreachable;
-			} else if (!have_reply_) {
-				offline_ = r.unreachable;
-				error_ = r.error.empty() ? "Search is unavailable." : r.error;
-			}
+			const std::string message = r.error.empty() ? std::string("Search failed.") : r.error;
+			if (fresh && have_reply_)
+				refresh_error_ = message;
+			else if (!have_reply_)
+				error_ = message;
 			return;
 		}
 		sr::Reply parsed = sr::parse_reply(r.json);
 		have_reply_ = true;
 		reply_ = std::move(parsed);
 		loading_ = false;
-		offline_ = false;
 		refresh_error_.clear();
 		error_.clear();
 		if (!fresh && reply_.cached_from_cache)
@@ -514,6 +524,7 @@ private:
 	FocusDepth chip_depth_;
 	Presence search_amount_;
 	bool search_open_ = false;
+	bool search_requested_ = false; // a search has been asked for in this visit; opening the screen alone does not search
 	std::string query_;
 	std::string request_query_;
 	std::string request_platform_;
@@ -524,7 +535,6 @@ private:
 	bool started_ = false;
 	bool have_reply_ = false;
 	bool loading_ = false;
-	bool offline_ = false;
 	std::string refresh_error_;
 	std::string error_;
 	sr::Reply reply_;
@@ -562,7 +572,6 @@ void SearchSection::update(const SectionFrame &f) {
 			provider_user_chosen_ = false;
 			choose_provider(f.snapshot);
 			started_ = true;
-			start_search(false);
 		} else {
 			choose_provider(f.snapshot);
 		}
@@ -666,7 +675,8 @@ void SearchSection::input_keyboard(const SectionFrame &f) {
 		search_open_ = false;
 		row_ = 0;
 		reset_focus();
-		start_fresh();
+		if (search_requested_ || !sr::request_query(query_, quick_).empty() || !sr::request_platform(query_, quick_).empty())
+			start_fresh();
 	}
 }
 
@@ -746,7 +756,8 @@ void SearchSection::input_grid(const SectionFrame &f) {
 					context_.prefs.search_provider = lib::provider_id(next);
 					reset_focus();
 					f.feedback.play(Cue::select);
-					start_search(true);
+					if (search_requested_)
+						start_search(true);
 				}
 			}
 		}
@@ -780,7 +791,7 @@ void SearchSection::input_grid(const SectionFrame &f) {
 			if (started_) {
 				const std::string next_query = sr::request_query(query_, quick_);
 				const std::string next_platform = sr::request_platform(query_, quick_);
-				if (next_query != request_query_ || next_platform != request_platform_) {
+				if (!search_requested_ || next_query != request_query_ || next_platform != request_platform_) {
 					request_query_ = next_query;
 					request_platform_ = next_platform;
 					start_search(true);
@@ -876,7 +887,7 @@ void SearchSection::build_hints() {
 }
 
 float SearchSection::banners_height() const {
-	float h = offline_ ? kBannerH + 8.0f : 0.0f;
+	float h = 0.0f;
 	for (const auto &src : reply_.sources)
 		if (src.second != "ok" && src.second != "skipped")
 			h += kBannerH + 8.0f;
@@ -932,11 +943,9 @@ void SearchSection::draw_header(const SectionDraw &d) const {
 	draw_pills(d);
 	std::string status;
 	if (loading_) {
-		status = "Searching Knaben\xE2\x80\xA6";
+		status = searching_text();
 	} else if (!error_.empty() && !have_reply_) {
 		status = error_;
-	} else if (offline_) {
-		status = "Offline \xC2\xB7 showing saved results";
 	} else if (!refresh_error_.empty()) {
 		status = refresh_error_;
 	} else if (provider_ == lib::Provider::RealDebrid) {
@@ -1037,12 +1046,6 @@ void SearchSection::draw_quick_row(const SectionDraw &d) const {
 void SearchSection::draw_banners(const SectionDraw &d, float top) const {
 	const Tokens &k = tokens();
 	float y = top;
-	if (offline_) {
-		const Rect r{kArea.x, y, kArea.w, kBannerH};
-		d.list.bordered_rect(r, 14.0f, k.warn.with_alpha(0.10f), 1.5f, k.warn.with_alpha(0.5f));
-		hui::ui::text(d.list, context_.fonts.semibold, "Offline: showing results saved on this console.", r.x + 20.0f, baseline(r.cy(), 24.0f), 24.0f, k.warn);
-		y += kBannerH + 8.0f;
-	}
 	for (const auto &src : reply_.sources) {
 		if (src.second == "ok" || src.second == "skipped")
 			continue;
@@ -1177,7 +1180,8 @@ void SearchSection::draw(const SectionDraw &d) const {
 	if (cells_ > 0) {
 		draw_grid(d, top);
 	} else if (loading_) {
-		const std::string text = "Searching Knaben\xE2\x80\xA6";
+		const std::string full = searching_text();
+		const std::string text = fitted(context_.fonts.semibold, full, 30.0f, kArea.w - 140.0f);
 		const float cx = kArea.cx(), cy = grid_top() + 72.0f;
 		const float w = context_.fonts.semibold.measure(text, 30.0f);
 		for (int i = 0; i < 3; i++) {
@@ -1186,14 +1190,14 @@ void SearchSection::draw(const SectionDraw &d) const {
 		}
 		hui::ui::text(d.list, context_.fonts.semibold, text, cx + 10.0f, baseline(cy, 30.0f), 30.0f, k.muted, Align::center);
 	} else if (!error_.empty() && !have_reply_) {
-		draw_state(d, offline_ ? "Search needs a network connection" : "Search is unavailable", error_, true);
+		draw_state(d, "Search is unavailable", error_, true);
 	} else if (have_reply_) {
 		if (!query_.empty() || quick_.any())
 			draw_state(d, "No matches for these filters", query_.empty() ? std::string("No results match the filters that are on.") : "No results match \"" + query_ + "\".", false);
 		else
 			draw_state(d, "No results", "Nothing was found on Knaben or BTDigg for this search.", false);
 	} else {
-		draw_state(d, "Search games", "", false);
+		draw_state(d, "Search games", "Type a game name or choose a quick filter to search.", false);
 	}
 	if (search_amount_ > 0.005f)
 		draw_search(d);
