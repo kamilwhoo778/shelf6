@@ -9,7 +9,7 @@
 # the health endpoint, the title header, the 404 at / (no page) and the release package (tools/package_title.py).
 # Installing packages straight from their links is in tests/test_direct_install.sh.
 #
-#   tests/test_host.sh [PART...]    PART: accounts, updates, files, space, installs, records, nosmp, delete (all of them without one)
+#   tests/test_host.sh [PART...]    PART: accounts, updates, files, space, installs, records, nosmp, delete, search (all of them without one)
 #
 # The parts do not depend on each other: they run at the same time, each with its own services, folders and ports.
 set -euo pipefail
@@ -17,7 +17,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 bin=$here/build/host/debrid-manager
 [[ -x $bin ]] || "$here/build.sh" host
 if [[ ${DM_PART:-} == '' ]]; then
-    (($#)) || set -- accounts updates files space installs records nosmp delete
+    (($#)) || set -- accounts updates files space installs records nosmp delete search
     out=$(mktemp -d "${TMPDIR:-/tmp}/torbox-test.XXXXXX")
     jobs=() failed=0
     for p; do DM_PART=$p bash "${BASH_SOURCE[0]}" > "$out/$p.log" 2>&1 & jobs+=($!); done
@@ -29,7 +29,7 @@ if [[ ${DM_PART:-} == '' ]]; then
     echo "all host checks passed"
     exit 0
 fi
-case $DM_PART in accounts) off=0;; updates) off=1000;; files) off=2000;; space) off=3000;; installs) off=4000;; records) off=5000;; delete) off=6000;; nosmp) off=7000;; *) echo "no part $DM_PART" >&2; exit 1;; esac
+case $DM_PART in accounts) off=0;; updates) off=1000;; files) off=2000;; space) off=3000;; installs) off=4000;; records) off=5000;; delete) off=6000;; nosmp) off=7000;; search) off=8000;; *) echo "no part $DM_PART" >&2; exit 1;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/torbox-test.XXXXXX")
 mport=$((18765 + off)) port=$((18080 + off))
 base=http://127.0.0.1:$port
@@ -52,6 +52,7 @@ cp "$here/build/host/pkg-installer" "$work/inst/brew/PPSA83626/assets/pkg-instal
 for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:$mport/ && break; sleep 0.1; done
 app_env=(TORBOX_API_BASE=http://127.0.0.1:$mport/v1/api RD_API_BASE=http://127.0.0.1:$mport/rest/1.0 RD_OAUTH_BASE=http://127.0.0.1:$mport/oauth/v2
     PM_API_BASE=http://127.0.0.1:$mport PM_CLIENT_ID=pm-client-1 DEBRID_SIGNIN_INTERVAL_MS=200
+    KNABEN_API_BASE=http://127.0.0.1:$mport/knaben/v1 BTDIG_BASE=http://127.0.0.1:$mport/btdig
     TORBOX_UPDATE_URL=http://127.0.0.1:$mport/gitlab/api/v4/projects/90242554/releases?per_page=5 TORBOX_APP_DIR=$work/app TORBOX_DOWNLOADS=$work/dl
     TORBOX_ROOTS=$work TORBOX_PORT=$port TORBOX_LOW_SPEED_TIME=2 TORBOX_STALL_MS=4000 TORBOX_RETRY_MAX_MS=500 TORBOX_LEGACY_PORT=0
     DEBRID_LOADER_PORT=$lport DEBRID_INSTALL_CONFIRM_MS=2500 TORBOX_INSTALL_QUIET_MS=1500 TORBOX_INSTALL_STALL_MS=6000 TORBOX_INSTALL_CANCEL_MS=2000 TORBOX_INSTALL_SAVE_MS=300
@@ -1166,6 +1167,7 @@ post settings -d auto_remove_completed=0 > /dev/null
 check "logout removes key" bash -c "curl -s -H 'X-Debrid-Manager: 1' -X POST $base/api/logout -d provider=torbox | grep -q ok && test ! -e $work/app/torbox-key.txt"
 check "list after logout refused" bash -c "curl -s '$base/api/list?kind=torrents' | grep -q 'not logged in'"
 check "key not in log" bash -c "! grep -rq test-key-0000 $work/app/log.txt $work/app.log"
+
 post quit -X POST > /dev/null
 sleep 1
 check "quit stops server" bash -c "! curl -s -m 2 $base/api/status > /dev/null"
@@ -3354,6 +3356,234 @@ check "no uninstall: ShadowMountPlus was never asked to delete, uninstall or eje
 check "the app is still running" kill -0 "$cpid"
 kill "$cpid" 2>/dev/null || true
 wait "$cpid" 2>/dev/null || true
+fi
+
+if [[ $DM_PART == search ]]; then
+# ---------- live game search (Knaben, BTDigg, cache probes, search/add) ----------
+kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
+mkdir -p "$work/app"
+(
+    umask 077
+    echo test-key-0000 > "$work/app/torbox-key.txt"
+    echo pm-test-token > "$work/app/premiumize-token.txt"
+    echo rd-test-token > "$work/app/realdebrid-token.txt"
+)
+start_app
+scalls() { curl -s "http://127.0.0.1:$mport/control/search"; }
+sreset() { curl -s "http://127.0.0.1:$mport/control/search_reset" > /dev/null; }
+export -f scalls sreset
+sfield() { scalls | jq_ "[c for c in d['calls'] if c.get('src')=='$1']"; }
+count_src() { scalls | jq_ "len([c for c in d['calls'] if c.get('src')=='$1'])"; }
+ctl knaben_status=0 btdig_status=0 tb_post_status=0 pm_status=0 rd_status=0 pm_invalid=0 tb_reject_create=0 many_hits=0 pm_create_status=0
+
+# --- empty query browse (TorBox probe)
+sreset
+r=$(get "search?q=&platform=&provider=torbox&fresh=1")
+check "search: empty query browses Knaben for PS5 (size 300), not BTDigg" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); calls=json.loads(sys.argv[2])[\"calls\"]
+kn=[c for c in calls if c.get(\"src\")==\"knaben\"]; bt=[c for c in calls if c.get(\"src\")==\"btdig\"]
+assert len(kn)==1 and kn[0][\"body\"][\"query\"]==\"PS5\" and kn[0][\"body\"][\"size\"]==300
+assert kn[0][\"body\"][\"categories\"]==[7000000,7015000] and kn[0][\"body\"][\"order_by\"]==\"seeders\" and kn[0][\"body\"][\"order_direction\"]==\"desc\"
+assert bt==[] and r[\"cached_from_cache\"] is False and r[\"sources\"]=={\"knaben\":\"ok\",\"btdig\":\"skipped\"}' '$r' \"\$(scalls)\""
+check "search: empty query returns normalised hits with hashes, sizes, source and magnet" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); h={x[\"hash\"][0]:x for x in r[\"hits\"]}
+assert len(r[\"hits\"])==3 and h[\"a\"][\"title\"]==\"[PS5] Test Game One (PPSA00001) (ffpfsc)\"
+assert h[\"a\"][\"source\"]==\"knaben\" and h[\"a\"][\"origin\"]==\"RuTracker.org\" and h[\"a\"][\"seeders\"]==12
+assert h[\"a\"][\"details\"].startswith(\"https://rutracker.org/forum/viewtopic.php?t=1\") and h[\"a\"][\"magnet\"].startswith(\"magnet:?\")
+assert h[\"b\"][\"size_bytes\"]==70*1048576 and h[\"b\"][\"date\"]==\"2026-06-01\"' '$r'"
+check "search: TorBox probe sends one POST batch of hashes" bash -c "python3 -I -c 'import json,sys
+c=json.loads(sys.argv[1])[\"calls\"]; tb=[x for x in c if x.get(\"src\")==\"tb_check_post\"]
+assert len(tb)==1 and tb[0][\"hashes\"]==[\"a\"*40,\"c\"*40,\"b\"*40]
+assert not any(x.get(\"src\")==\"tb_check_get\" for x in c)' \"\$(scalls)\""
+check "search: TorBox probe marks cached hits from its object reply incl. files and size" bash -c "python3 -I -c 'import json,sys
+h={x[\"hash\"][0]:x for x in json.loads(sys.argv[1])[\"hits\"]}
+assert h[\"a\"][\"cached\"] is True and h[\"a\"][\"checked\"] is True
+assert h[\"a\"][\"files\"]==[\"PPSA00001-app.ffpfsc\"] and h[\"a\"][\"size_bytes\"]==61*1048576
+assert h[\"c\"][\"cached\"] is True and h[\"c\"][\"checked\"] is True
+assert h[\"b\"][\"cached\"] is False and h[\"b\"][\"checked\"] is True
+assert h[\"c\"][\"files\"]==[\"game.pkg\"] and h[\"c\"][\"size_bytes\"]==81*1048576' '$r'"
+
+# --- empty query for PS4
+sreset
+r=$(get "search?q=&platform=ps4&provider=&fresh=1")
+check "search: platform=ps4 empty query asks Knaben for PS4 PKG (size 300), no probe when no provider" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); c=json.loads(sys.argv[2])[\"calls\"]
+kn=[x for x in c if x.get(\"src\")==\"knaben\"]
+assert len(kn)==1 and kn[0][\"body\"][\"query\"]==\"PS4 PKG\" and kn[0][\"body\"][\"size\"]==300
+assert not any(x.get(\"src\",\"\").startswith(\"tb_check\") or x.get(\"src\",\"\").startswith(\"pm_check\") for x in c)
+assert all(h[\"checked\"] is False and h[\"cached\"] is None for h in r[\"hits\"])' '$r' \"\$(scalls)\""
+
+# --- typed query across Knaben and BTDigg with dedupe
+sreset
+r=$(get "search?q=mafia%20ps5&provider=torbox&fresh=1")
+check "search: typed query asks Knaben size 100 and BTDigg for ffpfsc, ffpkg and plain q (because PS5 is named)" bash -c "python3 -I -c 'import json,sys
+c=json.loads(sys.argv[1])[\"calls\"]
+kn=[x for x in c if x.get(\"src\")==\"knaben\"]
+assert len(kn)==1 and kn[0][\"body\"][\"query\"]==\"mafia ps5\" and kn[0][\"body\"][\"size\"]==100
+bq=[x[\"q\"] for x in c if x.get(\"src\")==\"btdig\"]
+assert sorted(set(bq))==[\"mafia ps5\",\"mafia ps5 ffpfsc\",\"mafia ps5 ffpkg\"]
+assert all(x[\"p\"] in (0,1) for x in c if x.get(\"src\")==\"btdig\")' \"\$(scalls)\""
+check "search: BTDigg HTML parsed: entity-decoded title, hash from href, derived magnet, size and age" bash -c "python3 -I -c 'import json,sys
+h={x[\"hash\"][0]:x for x in json.loads(sys.argv[1])[\"hits\"]}
+d=h[\"d\"]; assert d[\"source\"]==\"btdig\" and d[\"title\"]==\"PS4 & PS5 BT Only (ffpfsc)\"
+assert d[\"size_bytes\"]==512*1048576 and d[\"age_text\"]==\"5 days\" and d[\"magnet\"].startswith(\"magnet:?xt=urn:btih:\"+\"d\"*40)
+assert d[\"origin\"]==\"BTDigg\" and (d[\"date\"] is None or d[\"date\"]==\"\") and d[\"details\"].endswith(\"/btdig-only\")' '$r'"
+check "search: duplicate hash keeps Knaben row (title, origin, seeders)" bash -c "python3 -I -c 'import json,sys
+h=json.loads(sys.argv[1])[\"hits\"]; cs=[x for x in h if x[\"hash\"]==\"c\"*40]
+assert len(cs)==1 and cs[0][\"source\"]==\"knaben\" and cs[0][\"origin\"]==\"1337x\" and cs[0][\"title\"].startswith(\"[PS5] Shared Title\") and cs[0][\"seeders\"]==5
+assert len(h)==4' '$r'"
+sreset
+r=$(get "search?q=mafia&provider=&fresh=1")
+check "search: typed query without PS5 does not ask BTDigg for plain q" bash -c "python3 -I -c 'import json,sys
+c=json.loads(sys.argv[1])[\"calls\"]; bq=[x[\"q\"] for x in c if x.get(\"src\")==\"btdig\"]
+assert sorted(set(bq))==[\"mafia ffpfsc\",\"mafia ffpkg\"], sorted(set(bq))' \"\$(scalls)\""
+
+# --- disk cache: fresh=0 answers from disk without upstream calls
+sreset
+r=$(get "search?q=mafia%20ps5&provider=torbox&fresh=0")
+check "search: fresh=0 second call answers from disk cache without upstream requests" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); c=json.loads(sys.argv[2])[\"calls\"]
+assert r[\"cached_from_cache\"] is True and len(r[\"hits\"])==4
+assert {x[\"hash\"][0]:x[\"cached\"] for x in r[\"hits\"]}[\"a\"] is True
+assert c==[]' '$r' \"\$(scalls)\""
+check "search: disk cache stores lists/, verdicts.json and last.json under search/" bash -c "test -f $work/app/search/last.json && test -f $work/app/search/verdicts.json && ls $work/app/search/lists/*.json > /dev/null"
+sreset
+r=$(get "search?q=mafia%20ps5&provider=torbox&fresh=1")
+check "search: fresh=1 hits upstream again" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); c=json.loads(sys.argv[2])[\"calls\"]
+assert r[\"cached_from_cache\"] is False
+assert any(x.get(\"src\")==\"knaben\" for x in c) and any(x.get(\"src\")==\"btdig\" for x in c)' '$r' \"\$(scalls)\""
+
+# --- TorBox POST rejection falls back to GET chunks of 100
+ctl many_hits=1
+sreset
+r=$(get "search?q=many-hits&provider=torbox&fresh=1")
+check "search: results capped at 300 hits (305 offered)" bash -c "python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); assert len(r[\"hits\"])==300 and all(h[\"hash\"][:4]==\"0000\" for h in r[\"hits\"])' '$r'"
+ctl tb_post_status=405
+sreset
+r=$(get "search?q=many-hits&provider=torbox&fresh=1")
+ctl tb_post_status=0
+check "search: TorBox POST rejected 405 falls back to GET hash chunks of at most 100" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); c=json.loads(sys.argv[2])[\"calls\"]
+assert any(x.get(\"src\")==\"tb_check_post\" for x in c)
+gets=[x[\"hashes\"] for x in c if x.get(\"src\")==\"tb_check_get\"]
+assert [len(g) for g in gets]==[100,100,100], [len(g) for g in gets]
+assert all(h==h.lower() and len(h)==40 for g in gets for h in g)
+assert len(r[\"hits\"])==300 and all(h[\"checked\"] for h in r[\"hits\"])' '$r' \"\$(scalls)\""
+ctl many_hits=0
+
+# --- Premiumize probe
+ctl pm_invalid=1
+sreset
+r=$(get "search?q=invalid-pm-reply&provider=premiumize&fresh=1")
+ctl pm_invalid=0
+check "search: Premiumize misaligned reply leaves hits unchecked rather than guessing" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); c=json.loads(sys.argv[2])[\"calls\"]
+assert any(x.get(\"src\")==\"pm_check\" for x in c)
+assert r[\"hits\"] and all(h[\"checked\"] is False and h[\"cached\"] is None for h in r[\"hits\"])' '$r' \"\$(scalls)\""
+sreset
+r=$(get "search?q=mafia%20ps5&provider=premiumize&fresh=1")
+check "search: Premiumize probe sends items[] form with lowercase hashes, no TorBox probe" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); c=json.loads(sys.argv[2])[\"calls\"]
+pm=[x for x in c if x.get(\"src\")==\"pm_check\"]
+assert len(pm)==1 and pm[0][\"items\"]==[\"a\"*40,\"c\"*40,\"b\"*40,\"d\"*40]
+assert not any(x.get(\"src\",\"\").startswith(\"tb_check\") for x in c)' '$r' \"\$(scalls)\""
+check "search: Premiumize parallel arrays parsed (cached flag, filename as files, filesize as size)" bash -c "python3 -I -c 'import json,sys
+h={x[\"hash\"][0]:x for x in json.loads(sys.argv[1])[\"hits\"]}
+assert h[\"a\"][\"cached\"] is True and h[\"a\"][\"checked\"] is True and h[\"a\"][\"files\"]==[\"PPSA00001-app.ffpfsc\"] and h[\"a\"][\"size_bytes\"]==61*1048576
+assert h[\"c\"][\"cached\"] is False and h[\"c\"][\"checked\"] is True
+assert h[\"d\"][\"cached\"] is True and h[\"d\"][\"files\"]==[\"game.pkg\"] and h[\"d\"][\"size_bytes\"]==512*1048576
+assert h[\"b\"][\"cached\"] is False and h[\"b\"][\"checked\"] is True' '$r'"
+
+# --- Real-Debrid never probes
+sreset
+r=$(get "search?q=rd-no-probe&provider=realdebrid&fresh=1")
+check "search: Real-Debrid sends no cache probe; hits stay unchecked" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); c=json.loads(sys.argv[2])[\"calls\"]
+assert not any(x.get(\"src\",\"\").startswith(\"tb_check\") or x.get(\"src\",\"\").startswith(\"pm_check\") for x in c)
+assert r[\"hits\"] and all(h[\"checked\"] is False and h[\"cached\"] is None for h in r[\"hits\"])' '$r' \"\$(scalls)\""
+
+# --- source failures
+ctl knaben_status=503
+sreset
+r=$(get "search?q=btdig-only-q&provider=torbox&fresh=1")
+check "search: one failing source keeps the other source's hits, failure reported per source" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); assert r[\"ok\"] is True
+assert r[\"sources\"][\"knaben\"]!=\"ok\" and r[\"sources\"][\"btdig\"]==\"ok\"
+assert r[\"hits\"] and all(h[\"source\"]==\"btdig\" for h in r[\"hits\"])' '$r'"
+ctl btdig_status=503
+r=$(curl -s -o "$work/searchfail.json" -w '%{http_code}' "$base/api/search?q=all-down-q&provider=torbox&fresh=1")
+check "search: all sources failing with no cache answers 502 JSON error" bash -c "[[ $r == 502 ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d[\"ok\"] is False and d[\"error\"]' $work/searchfail.json"
+ctl knaben_status=0 btdig_status=0
+
+# --- search/add
+sreset
+r=$(post search/add --data-urlencode provider=torbox --data-urlencode hash=$(printf 'a%.0s' {1..40}) --data-urlencode name=PPSA00001-app.ffpfsc --data-urlencode magnet=magnet:?xt=urn:btih:$(printf 'a%.0s' {1..40}) --data-urlencode cached=true --data-urlencode action=add)
+check "search/add: TorBox add creates torrent with multipart magnet and add_only_if_cached=true" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); c=json.loads(sys.argv[2])[\"calls\"]
+cr=[x for x in c if x.get(\"src\")==\"tb_create\"]
+assert r[\"ok\"] is True and r[\"added\"] is True and r[\"provider\"]==\"torbox\" and r[\"id\"]
+assert len(cr)==1 and cr[0][\"form\"][\"magnet\"].endswith(\"a\"*40) and cr[0][\"form\"][\"add_only_if_cached\"]==\"true\"
+assert cr[0][\"form\"][\"name\"]==\"PPSA00001-app.ffpfsc\" and cr[0][\"form\"][\"details\"]==\"false\"' '$r' \"\$(scalls)\""
+r=$(post search/add --data-urlencode provider=torbox --data-urlencode hash=$(printf 'b%.0s' {1..40}) --data-urlencode name='Uncached Title' --data-urlencode magnet=magnet:?xt=urn:btih:$(printf 'b%.0s' {1..40}) --data-urlencode cached=false --data-urlencode action=add)
+check "search/add: TorBox uncached add does not pass add_only_if_cached=true" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); c=json.loads(sys.argv[2])[\"calls\"]
+cr=[x for x in c if x.get(\"src\")==\"tb_create\"]
+assert r[\"ok\"] is True and r[\"added\"] is True
+assert cr[-1][\"form\"][\"add_only_if_cached\"]==\"false\"' '$r' \"\$(scalls)\""
+sreset
+r=$(post search/add --data-urlencode provider=torbox --data-urlencode hash=$(printf 'c%.0s' {1..40}) --data-urlencode name='Shared Title' --data-urlencode magnet=magnet:?xt=urn:btih:$(printf 'c%.0s' {1..40}) --data-urlencode cached=true --data-urlencode action=download)
+check "search/add: TorBox cached hit download queues the resolved file through existing download path" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); c=json.loads(sys.argv[2])[\"calls\"]
+cr=[x for x in c if x.get(\"src\")==\"tb_create\"]
+assert r[\"ok\"] is True and r[\"queued\"] is True and isinstance(r[\"job_id\"], int) and r[\"job_id\"]>=0
+assert len(cr)==1 and cr[0][\"form\"][\"add_only_if_cached\"]==\"true\"' '$r' \"\$(scalls)\""
+r=$(get jobs)
+check "search/add: queued TorBox download is listed in jobs" bash -c "python3 -I -c 'import json,sys
+j=json.loads(sys.argv[1])[\"jobs\"]; assert any(x.get(\"kind\")==\"torrents\" for x in j)' '$r'"
+
+sreset
+r=$(post search/add --data-urlencode provider=premiumize --data-urlencode hash=$(printf 'a%.0s' {1..40}) --data-urlencode name='Test Game' --data-urlencode magnet=magnet:?xt=urn:btih:$(printf 'a%.0s' {1..40}) --data-urlencode cached=true --data-urlencode action=add)
+check "search/add: Premiumize add calls transfer/create with src=magnet form" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); c=json.loads(sys.argv[2])[\"calls\"]
+cr=[x for x in c if x.get(\"kind\")==\"pm_create\"]
+assert r[\"ok\"] is True and r[\"added\"] is True and r[\"provider\"]==\"premiumize\" and r[\"id\"].startswith(\"p\")
+assert len(cr)==1 and cr[0][\"src\"].endswith(\"a\"*40)' '$r' \"\$(scalls)\""
+r=$(post search/add --data-urlencode provider=premiumize --data-urlencode hash=$(printf 'a%.0s' {1..40}) --data-urlencode name='Test Game' --data-urlencode magnet=magnet:?xt=urn:btih:$(printf 'a%.0s' {1..40}) --data-urlencode cached=true --data-urlencode action=download)
+check "search/add: Premiumize cached hit download resolves its transfer file and queues it" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); assert r[\"ok\"] is True and r[\"queued\"] is True and r[\"job_id\"]>=0' '$r'"
+
+sreset
+r=$(post search/add --data-urlencode provider=realdebrid --data-urlencode hash=$(printf 'b%.0s' {1..40}) --data-urlencode name='RD Game' --data-urlencode magnet=magnet:?xt=urn:btih:$(printf 'b%.0s' {1..40}) --data-urlencode action=add)
+check "search/add: Real-Debrid adds magnet then selects files=all in two requests" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); c=json.loads(sys.argv[2])[\"calls\"]
+add=[x for x in c if x.get(\"src\")==\"rd_add\"]; sel=[x for x in c if x.get(\"src\")==\"rd_select\"]
+assert r[\"ok\"] is True and r[\"added\"] is True and r[\"provider\"]==\"realdebrid\" and r[\"id\"].startswith(\"rd\")
+assert len(add)==1 and add[0][\"magnet\"].endswith(\"b\"*40)
+assert len(sel)==1 and sel[0][\"id\"]==r[\"id\"] and sel[0][\"files\"]==\"all\"' '$r' \"\$(scalls)\""
+r=$(get rd/torrents)
+check "search/add: Real-Debrid item appears in RD library listing" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); assert any(x.get(\"id\",\"\").startswith(\"rd\") for x in r[\"data\"])' '$r'"
+
+# --- search/add error statuses
+code=$(post search/add --data-urlencode provider=nope --data-urlencode hash=$(printf 'a%.0s' {1..40}) --data-urlencode action=add -o "$work/sadd.json" -w '%{http_code}')
+check "search/add: unknown provider is 400 JSON error" bash -c "[[ $code == 400 ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d[\"ok\"] is False and d[\"error\"]' $work/sadd.json"
+code=$(post search/add --data-urlencode provider=torbox --data-urlencode hash=$(printf 'a%.0s' {1..40}) --data-urlencode action=bogus -o "$work/sadd.json" -w '%{http_code}')
+check "search/add: invalid action is 400 JSON error" bash -c "[[ $code == 400 ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d[\"ok\"] is False and d[\"error\"]' $work/sadd.json"
+code=$(post search/add --data-urlencode provider=torbox --data-urlencode action=add -o "$work/sadd.json" -w '%{http_code}')
+check "search/add: neither magnet nor hash is 400 JSON error" bash -c "[[ $code == 400 ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d[\"ok\"] is False and d[\"error\"]' $work/sadd.json"
+mv "$work/app/premiumize-token.txt" "$work/app/premiumize-token.txt.bak"
+code=$(post search/add --data-urlencode provider=premiumize --data-urlencode hash=$(printf 'a%.0s' {1..40}) --data-urlencode action=add -o "$work/sadd.json" -w '%{http_code}')
+mv "$work/app/premiumize-token.txt.bak" "$work/app/premiumize-token.txt"
+check "search/add: signed-out provider is 401 JSON error" bash -c "[[ $code == 401 ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d[\"ok\"] is False and d[\"error\"]' $work/sadd.json"
+ctl tb_reject_create=1
+code=$(post search/add --data-urlencode provider=torbox --data-urlencode hash=$(printf 'b%.0s' {1..40}) --data-urlencode magnet=magnet:?xt=urn:btih:$(printf 'b%.0s' {1..40}) --data-urlencode cached=true --data-urlencode action=download -o "$work/sadd.json" -w '%{http_code}')
+ctl tb_reject_create=0
+check "search/add: TorBox refusing creation (e.g. not cached) is 502 JSON error with its detail" bash -c "[[ $code == 502 ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d[\"ok\"] is False and \"Not cached\" in d[\"error\"]' $work/sadd.json"
+ctl pm_create_status=429
+code=$(post search/add --data-urlencode provider=premiumize --data-urlencode hash=$(printf 'a%.0s' {1..40}) --data-urlencode magnet=magnet:?xt=urn:btih:$(printf 'a%.0s' {1..40}) --data-urlencode action=add -o "$work/sadd.json" -w '%{http_code}')
+ctl pm_create_status=0
+check "search/add: Premiumize transfer/create failure is 502 JSON error" bash -c "[[ $code == 502 ]] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d[\"ok\"] is False and d[\"error\"]' $work/sadd.json"
 fi
 
 post quit -X POST > /dev/null

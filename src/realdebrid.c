@@ -501,3 +501,47 @@ int rd_unrestrict(const char *link, char *url, size_t urllen, char *name, size_t
     sb_free(&b);
     return rc;
 }
+
+// ---------- search: add a magnet and select all files ----------
+int rd_search_add(const char *magnet, char *id, size_t idlen, char *select_err, size_t sellen, char *err, size_t errlen) {
+    id[0] = 0;
+    select_err[0] = 0;
+    err[0] = 0;
+    size_t n = strlen(magnet) * 3 + 16;
+    char *form = malloc(n);
+    if (!form) {
+        snprintf(err, errlen, "out of memory");
+        return -1;
+    }
+    memcpy(form, "magnet=", 7);
+    url_encode(magnet, form + 7, n - 7);
+    sbuf b;
+    sb_init(&b);
+    long code = 0;
+    int status = rd_call("POST", "torrents/addMagnet", NULL, form, &b, NULL, &code, err, errlen);
+    free(form);
+    if (status != 200 && status != 201 && status != 204) {
+        sb_free(&b);
+        if (!err[0]) snprintf(err, errlen, "Real-Debrid refused the magnet");
+        return -1;
+    }
+    int rc = -1;
+    if (b.data && !json_string(json_find(b.data, "id"), id, idlen) && id[0]) rc = 0;
+    sb_free(&b);
+    if (rc) {
+        snprintf(err, errlen, "Real-Debrid did not give the torrent's id");
+        return -1;
+    }
+    char path[128];
+    snprintf(path, sizeof path, "torrents/selectFiles/%s", id);
+    sbuf sb;
+    sb_init(&sb);
+    long scode = 0;
+    char serr[300] = "";
+    int sstatus = rd_call("POST", path, NULL, "files=all", &sb, NULL, &scode, serr, sizeof serr);
+    if (sstatus != 200 && sstatus != 204 && sstatus != 201) {
+        snprintf(select_err, sellen, "%s", serr[0] ? serr : "Real-Debrid could not select its files");
+    }
+    sb_free(&sb);
+    return 0;
+}

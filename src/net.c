@@ -281,3 +281,113 @@ int net_json(const char *url, const char *json, sbuf *body, char *err, size_t er
     curl_easy_cleanup(c);
     return (int)status;
 }
+
+int net_request_json(const char *method, const char *url, const char *bearer, const char *json, long timeout_ms, sbuf *body,
+                     char *err, size_t errlen) {
+    CURL *c = curl_easy_init();
+    if (!c) {
+        snprintf(err, errlen, "curl init failed");
+        return 0;
+    }
+    struct curl_slist *hdr = curl_slist_append(NULL, "Content-Type: application/json");
+    hdr = curl_slist_append(hdr, "Accept: application/json");
+    char auth[600];
+    if (bearer) {
+        snprintf(auth, sizeof auth, "Authorization: Bearer %s", bearer);
+        hdr = curl_slist_append(hdr, auth);
+    }
+    net_apply(c);
+    curl_easy_setopt(c, CURLOPT_URL, url);
+    curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdr);
+    if (!strcmp(method, "POST")) curl_easy_setopt(c, CURLOPT_COPYPOSTFIELDS, json ? json : "{}");
+    curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, timeout_ms > 0 ? timeout_ms : 10000L);
+    curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, to_sbuf);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, body);
+    CURLcode rc = curl_easy_perform(c);
+    long status = 0;
+    if (rc == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+    else snprintf(err, errlen, "%s", curl_easy_strerror(rc));
+    if (bearer) memset(auth, 0, sizeof auth);
+    curl_slist_free_all(hdr);
+    curl_easy_cleanup(c);
+    return (int)status;
+}
+
+int net_form_within(const char *url, const char *bearer, const char *form, long timeout_ms, sbuf *body, char *err,
+                    size_t errlen) {
+    CURL *c = curl_easy_init();
+    if (!c) {
+        snprintf(err, errlen, "curl init failed");
+        return 0;
+    }
+    struct curl_slist *hdr = curl_slist_append(NULL, "Content-Type: application/x-www-form-urlencoded");
+    char auth[600];
+    if (bearer) {
+        snprintf(auth, sizeof auth, "Authorization: Bearer %s", bearer);
+        hdr = curl_slist_append(hdr, auth);
+    }
+    net_apply(c);
+    curl_easy_setopt(c, CURLOPT_URL, url);
+    curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdr);
+    curl_easy_setopt(c, CURLOPT_COPYPOSTFIELDS, form ? form : "");
+    curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, timeout_ms > 0 ? timeout_ms : 10000L);
+    curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, to_sbuf);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, body);
+    CURLcode rc = curl_easy_perform(c);
+    long status = 0;
+    if (rc == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+    else snprintf(err, errlen, "%s", curl_easy_strerror(rc));
+    if (bearer) memset(auth, 0, sizeof auth);
+    curl_slist_free_all(hdr);
+    curl_easy_cleanup(c);
+    return (int)status;
+}
+
+int net_multipart(const char *url, const char *bearer, const char *fields[][2], int n, long timeout_ms, sbuf *body,
+                  char *err, size_t errlen) {
+    static const char *const boundary = "----DebridManagerBoundary7d93";
+    sbuf payload;
+    sb_init(&payload);
+    for (int i = 0; i < n; i++) {
+        sb_printf(&payload, "--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n", boundary, fields[i][0],
+                  fields[i][1] ? fields[i][1] : "");
+    }
+    sb_printf(&payload, "--%s--\r\n", boundary);
+    if (!payload.data) {
+        snprintf(err, errlen, "out of memory");
+        return 0;
+    }
+    CURL *c = curl_easy_init();
+    if (!c) {
+        sb_free(&payload);
+        snprintf(err, errlen, "curl init failed");
+        return 0;
+    }
+    char ctype[128], auth[600];
+    snprintf(ctype, sizeof ctype, "Content-Type: multipart/form-data; boundary=%s", boundary);
+    struct curl_slist *hdr = curl_slist_append(NULL, ctype);
+    if (bearer) {
+        snprintf(auth, sizeof auth, "Authorization: Bearer %s", bearer);
+        hdr = curl_slist_append(hdr, auth);
+    }
+    net_apply(c);
+    curl_easy_setopt(c, CURLOPT_URL, url);
+    curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdr);
+    curl_easy_setopt(c, CURLOPT_POSTFIELDS, payload.data);
+    curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)payload.len);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, timeout_ms > 0 ? timeout_ms : 20000L);
+    curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, to_sbuf);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, body);
+    CURLcode rc = curl_easy_perform(c);
+    long status = 0;
+    if (rc == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+    else snprintf(err, errlen, "%s", curl_easy_strerror(rc));
+    if (bearer) memset(auth, 0, sizeof auth);
+    curl_slist_free_all(hdr);
+    curl_easy_cleanup(c);
+    sb_free(&payload);
+    return (int)status;
+}

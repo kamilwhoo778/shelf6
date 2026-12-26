@@ -193,6 +193,41 @@ static void route_list(http_req *r) {
     sb_free(&b);
 }
 
+// Live search: GET /api/search?q=&platform=&provider=&fresh=
+static void route_search(http_req *r) {
+    char q[768] = "", platform[16] = "", provider[16] = "", fresh[8] = "";
+    form_get(r->query, "q", q, sizeof q);
+    form_get(r->query, "platform", platform, sizeof platform);
+    form_get(r->query, "provider", provider, sizeof provider);
+    form_get(r->query, "fresh", fresh, sizeof fresh);
+    sbuf b;
+    sb_init(&b);
+    int status = search_json(q, platform, provider, fresh[0] == '1', &b);
+    http_send(r->fd, status, "application/json; charset=utf-8", b.data ? b.data : "{}", b.data ? b.len : 2, NULL);
+    sb_free(&b);
+}
+
+// POST /api/search/add: provider, hash, magnet, name, cached, action
+static void route_search_add(http_req *r) {
+    char provider[16] = "", hash[64] = "", name[512] = "", action[16] = "", cached[8] = "";
+    char *magnet = malloc(8192);
+    if (!magnet) return;
+    const char *body = r->body ? r->body : "";
+    form_get(body, "provider", provider, sizeof provider);
+    form_get(body, "hash", hash, sizeof hash);
+    form_get(body, "magnet", magnet, 8192);
+    form_get(body, "name", name, sizeof name);
+    form_get(body, "cached", cached, sizeof cached);
+    form_get(body, "action", action, sizeof action);
+    sbuf b;
+    sb_init(&b);
+    int status = search_add(provider, hash, magnet, name, !strcmp(cached, "true") || !strcmp(cached, "1"), action, &b);
+    memset(magnet, 0, 8192);
+    free(magnet);
+    http_send(r->fd, status, "application/json; charset=utf-8", b.data ? b.data : "{}", b.data ? b.len : 2, NULL);
+    sb_free(&b);
+}
+
 // Real-Debrid: /api/rd/torrents?page=&limit=, /api/rd/downloads?page=&limit=, /api/rd/info?id=
 static void route_rd(http_req *r, const char *what) {
     char page[16], limit[16], id[64], err[300] = "", tok[256];
@@ -866,6 +901,8 @@ void api_handle(http_req *r) {
     if (get && !strcmp(p, "health")) route_health(r);
     else if (get && !strcmp(p, "status")) route_status(r);
     else if (get && !strcmp(p, "list")) route_list(r);
+    else if (get && !strcmp(p, "search")) route_search(r);
+    else if (post && !strcmp(p, "search/add")) route_search_add(r);
     else if (get && !strncmp(p, "rd/", 3)) route_rd(r, p + 3);
     else if (get && !strncmp(p, "pm/", 3)) route_pm(r, p + 3);
     else if (get && !strcmp(p, "signin")) route_signin(r, 0);

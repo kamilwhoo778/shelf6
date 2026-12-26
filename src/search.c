@@ -1,0 +1,1517 @@
+// Live game search: Knaben API v1 (JSON) and BTDigg (HTML scan), batch cache probes for TorBox and
+// Premiumize, an on-disk result/verdict cache under plat_app_dir()/search/, and adding hits to an account.
+#include "search.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#define HASH_LEN 41
+#define HTITLE 512
+#define HURL 1024
+#define HORIGIN 128
+#define HFILES 8
+#define HFILELEN 256
+#define MAX_HITS 300
+#define VERDICT_TTL 300
+#define STALE_SECS 900
+
+typedef struct {
+    char hash[HASH_LEN];
+    char title[HTITLE];
+    char source[16];
+    char origin[HORIGIN];
+    char details[HURL];
+    char magnet[HURL];
+    char date[32];
+    char age_text[32];
+    long long size_bytes; // -1 unknown
+    int seeders;           // -1 unknown
+    int cached;            // -1 unknown, 0 no, 1 yes
+    int checked;
+    char files[HFILES][HFILELEN];
+    int nfiles;
+} hit;
+
+typedef struct {
+    hit hits[MAX_HITS];
+    int n;
+    char knaben[24], btdig[24];
+    long long generated_at;
+} search_list;
+
+static const char *env_or(const char *name, const char *fallback) {
+    const char *v = getenv(name);
+    return v && *v ? v : fallback;
+}
+
+static const char *tb_base(void) { return env_or("TORBOX_API_BASE", "https://api.torbox.app/v1/api"); }
+static const char *pm_base(void) { return env_or("PM_API_BASE", "https://www.premiumize.me"); }
+static const char *knaben_base(void) { return env_or("KNABEN_API_BASE", "https://api.knaben.org/v1"); }
+static const char *btdig_base(void) { return env_or("BTDIG_BASE", "https://btdig.com"); }
+
+static long long now_s(void) { return (long long)time(NULL); }
+
+static int valid_hash(const char *h) {
+    if (strlen(h) != 40) return 0;
+    for (const char *p = h; *p; p++)
+        if (!isdigit((unsigned char)*p) && !(*p >= 'a' && *p <= 'f')) return 0;
+    return 1;
+}
+
+static void lower_copy(char *dst, size_t len, const char *src) {
+    size_t i = 0;
+    for (; src && src[i] && i + 1 < len; i++) dst[i] = (char)tolower((unsigned char)src[i]);
+    dst[i] = 0;
+}
+
+// ---------- small JSON walking helpers (json.c is pointer based) ----------
+
+static const char *pws(const char *p) {
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    return p;
+}
+
+// Iterates an object at `obj`: returns the next key/value pair. cursor starts NULL.
+static int obj_next(const char *obj, const char **cursor, char *key, size_t keylen, const char **val) {
+    const char *p = *cursor ? *cursor : obj;
+    if (!p) return 0;
+    p = pws(p);
+    if (!*cursor) {
+        if (*p != '{') return 0;
+        p++;
+    } else if (*p == ',') p++;
+    p = pws(p);
+    if (*p != '"') return 0;
+    const char *ks = p + 1;
+    const char *ke = ks;
+    while (*ke && *ke != '"') {
+        if (*ke == '\\' && ke[1]) ke++;
+        ke++;
+    }
+    if (*ke != '"') return 0;
+    size_t n = (size_t)(ke - ks);
+    if (n >= keylen) n = keylen - 1;
+    memcpy(key, ks, n);
+    key[n] = 0;
+    p = pws(ke + 1);
+    if (*p != ':') return 0;
+    p = pws(p + 1);
+    *val = p;
+    const char *end = json_end(p);
+    if (!end) return 0;
+    p = pws(end);
+    if (*p == ',') *cursor = p;
+    else if (*p == '}' || !*p) *cursor = NULL;
+    else return 0;
+    if (!*cursor && *p != ',' && *p != '}') {
+        // last pair: set cursor so the next call stops (signal with empty cursor)
+    }
+    return 1;
+}
+
+static int json_str_or_num(const char *val, char *out, size_t len) {
+    out[0] = 0;
+    if (!val) return 0;
+    if (*val == '"') return !json_string(val, out, len) && out[0];
+    if (!strncmp(val, "null", 4)) return 0;
+    const char *end = json_end(val);
+    if (!end || end <= val) return 0;
+    size_t n = (size_t)(end - val);
+    if (n >= len) n = len - 1;
+    memcpy(out, val, n);
+    out[n] = 0;
+    return out[0] != 0;
+}
+
+static int json_valid_hash_field(const char *row, const char *key, char *out) {
+    char raw[HASH_LEN];
+    if (json_string(json_find(row, key), raw, sizeof raw)) return 0;
+    lower_copy(out, HASH_LEN, raw);
+    return valid_hash(out);
+}
+
+// ---------- disk cache ----------
+
+static void search_dir(char *out, size_t len) { snprintf(out, len, "%s/search", plat_app_dir()); }
+
+static void list_path(const char *q, const char *platform, char *out, size_t len) {
+    char keytext[2048], hex[65];
+    snprintf(keytext, sizeof keytext, "%s\n%s", q ? q : "", platform ? platform : "");
+    sha256_buf(keytext, strlen(keytext), hex);
+    hex[16] = 0;
+    char dir[600];
+    search_dir(dir, sizeof dir);
+    snprintf(out, len, "%s/lists/%s.json", dir, hex);
+}
+
+static int read_file(const char *path, sbuf *out) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    char buf[8192];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) sb_add(out, buf, n);
+    fclose(f);
+    return 0;
+}
+
+static void write_atomic(const char *path, const char *data, size_t len) {
+    char tmp[700];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    fwrite(data, 1, len, f);
+    fclose(f);
+    rename(tmp, path);
+}
+
+static void search_dirs(void) {
+    char dir[600];
+    search_dir(dir, sizeof dir);
+    mkdir_p(dir);
+    char lists[700];
+    snprintf(lists, sizeof lists, "%s/lists", dir);
+    mkdir_p(lists);
+}
+
+// ---------- verdict cache (memory + verdicts.json) ----------
+
+typedef struct {
+    char provider[16];
+    char hash[HASH_LEN];
+    long long checked_at;
+    int cached;
+    long long size_bytes;
+    char files[HFILES][HFILELEN];
+    int nfiles;
+} verdict;
+
+static verdict g_v[4000];
+static int g_nv;
+static int g_vloaded;
+static pthread_mutex_t g_vlock = PTHREAD_MUTEX_INITIALIZER;
+
+static void verdict_file(char *out, size_t len) {
+    char dir[600];
+    search_dir(dir, sizeof dir);
+    snprintf(out, len, "%s/verdicts.json", dir);
+}
+
+static void verdict_add_locked(const verdict *v) {
+    for (int i = 0; i < g_nv; i++) {
+        if (!strcmp(g_v[i].provider, v->provider) && !strcmp(g_v[i].hash, v->hash)) {
+            g_v[i] = *v;
+            return;
+        }
+    }
+    if (g_nv >= (int)(sizeof g_v / sizeof g_v[0])) {
+        memmove(&g_v[0], &g_v[1], sizeof(g_v[0]) * (g_nv - 1));
+        g_nv--;
+    }
+    g_v[g_nv++] = *v;
+}
+
+static void verdict_load_locked(void) {
+    if (g_vloaded) return;
+    g_vloaded = 1;
+    char path[700], dir[600];
+    search_dir(dir, sizeof dir);
+    mkdir_p(dir);
+    char lists[700];
+    snprintf(lists, sizeof lists, "%s/lists", dir);
+    mkdir_p(lists);
+    verdict_file(path, sizeof path);
+    sbuf b;
+    sb_init(&b);
+    if (read_file(path, &b) || !b.data) {
+        sb_free(&b);
+        return;
+    }
+    const char *cursor = NULL, *val;
+    char prov[32];
+    while (obj_next(b.data, &cursor, prov, sizeof prov, &val)) {
+        if (*val != '{') continue;
+        const char *hcursor = NULL, *hv;
+        char hash[64];
+        while (obj_next(val, &hcursor, hash, sizeof hash, &hv)) {
+            if (*hv != '{') continue;
+            verdict v;
+            memset(&v, 0, sizeof v);
+            snprintf(v.provider, sizeof v.provider, "%s", prov);
+            lower_copy(v.hash, sizeof v.hash, hash);
+            v.checked_at = json_int(json_find(hv, "checked_at"), 0);
+            v.cached = json_bool(json_find(hv, "cached")) == 1;
+            v.size_bytes = json_num(json_find(hv, "size_bytes"), -1);
+            for (const char *fe = json_array_first(json_find(hv, "files")); fe && v.nfiles < HFILES;
+                 fe = json_array_next(fe)) {
+                if (!json_string(fe, v.files[v.nfiles], HFILELEN) && v.files[v.nfiles][0]) v.nfiles++;
+            }
+            verdict_add_locked(&v);
+        }
+    }
+    sb_free(&b);
+}
+
+static void verdict_save_locked(void) {
+    search_dirs();
+    sbuf out;
+    sb_init(&out);
+    sb_puts(&out, "{");
+    int first_prov = 1;
+    for (int i = 0; i < g_nv; i++) {
+        int lead = 1;
+        for (int j = 0; j < i; j++)
+            if (!strcmp(g_v[j].provider, g_v[i].provider)) lead = 0;
+        if (!lead) continue;
+        if (!first_prov) sb_puts(&out, ",");
+        first_prov = 0;
+        sb_json_str(&out, g_v[i].provider);
+        sb_puts(&out, ":{");
+        int first_h = 1;
+        for (int k = i; k < g_nv; k++) {
+            if (strcmp(g_v[k].provider, g_v[i].provider)) continue;
+            if (!first_h) sb_puts(&out, ",");
+            first_h = 0;
+            sb_json_str(&out, g_v[k].hash);
+            sb_printf(&out, ":{\"checked_at\":%lld,\"cached\":%s,\"size_bytes\":%lld,\"files\":[",
+                      g_v[k].checked_at, g_v[k].cached ? "true" : "false", g_v[k].size_bytes);
+            for (int f = 0; f < g_v[k].nfiles; f++) {
+                if (f) sb_puts(&out, ",");
+                sb_json_str(&out, g_v[k].files[f]);
+            }
+            sb_puts(&out, "]}");
+        }
+        sb_puts(&out, "}");
+    }
+    sb_puts(&out, "}");
+    char path[700];
+    verdict_file(path, sizeof path);
+    write_atomic(path, out.data ? out.data : "{}", out.len);
+    sb_free(&out);
+}
+
+static int verdict_get(const char *provider, const char *hash, verdict *out) {
+    pthread_mutex_lock(&g_vlock);
+    verdict_load_locked();
+    for (int i = 0; i < g_nv; i++)
+        if (!strcmp(g_v[i].provider, provider) && !strcmp(g_v[i].hash, hash)) {
+            *out = g_v[i];
+            pthread_mutex_unlock(&g_vlock);
+            return 1;
+        }
+    pthread_mutex_unlock(&g_vlock);
+    return 0;
+}
+
+static void verdict_store(const char *provider, const char *hash, int cached, long long size_bytes, char files[][HFILELEN],
+                          int nfiles) {
+    verdict v;
+    memset(&v, 0, sizeof v);
+    snprintf(v.provider, sizeof v.provider, "%s", provider);
+    snprintf(v.hash, sizeof v.hash, "%s", hash);
+    v.checked_at = now_s();
+    v.cached = cached;
+    v.size_bytes = size_bytes;
+    v.nfiles = nfiles < HFILES ? nfiles : HFILES;
+    for (int i = 0; i < v.nfiles; i++) snprintf(v.files[i], HFILELEN, "%s", files[i]);
+    pthread_mutex_lock(&g_vlock);
+    verdict_load_locked();
+    verdict_add_locked(&v);
+    pthread_mutex_unlock(&g_vlock);
+}
+
+static void verdict_flush(void) {
+    pthread_mutex_lock(&g_vlock);
+    verdict_load_locked();
+    verdict_save_locked();
+    pthread_mutex_unlock(&g_vlock);
+}
+
+// ---------- hit parsing and serialisation ----------
+
+static void hit_reset(hit *h) {
+    memset(h, 0, sizeof *h);
+    h->size_bytes = -1;
+    h->seeders = -1;
+    h->cached = -1;
+}
+
+static void hit_add_file(hit *h, const char *name) {
+    if (!name || !name[0] || h->nfiles >= HFILES) return;
+    snprintf(h->files[h->nfiles], HFILELEN, "%s", name);
+    h->nfiles++;
+}
+
+static void add_hit(search_list *list, const hit *h) {
+    if (list->n >= MAX_HITS) return;
+    for (int i = 0; i < list->n; i++)
+        if (!strcmp(list->hits[i].hash, h->hash)) return; // dedupe by hash, earlier (Knaben) wins
+    list->hits[list->n++] = *h;
+}
+
+static void hit_json(sbuf *b, const hit *h) {
+    sb_puts(b, "{");
+    sb_puts(b, "\"hash\":"); sb_json_str(b, h->hash);
+    sb_puts(b, ",\"title\":"); sb_json_str(b, h->title);
+    sb_puts(b, ",\"source\":"); sb_json_str(b, h->source);
+    sb_puts(b, ",\"origin\":"); sb_json_str(b, h->origin[0] ? h->origin : h->source);
+    sb_printf(b, ",\"size_bytes\":%lld", h->size_bytes >= 0 ? h->size_bytes : (long long)-1);
+    if (h->size_bytes < 0) {
+        // replace "-1" with null
+        b->len -= 2;
+        b->data[b->len] = 0;
+        sb_puts(b, "null");
+    }
+    sb_printf(b, ",\"seeders\":%d", h->seeders >= 0 ? h->seeders : -1);
+    if (h->seeders < 0) {
+        b->len -= 2;
+        b->data[b->len] = 0;
+        sb_puts(b, "null");
+    }
+    sb_puts(b, ",\"date\":");
+    if (h->date[0]) sb_json_str(b, h->date); else sb_puts(b, "null");
+    sb_puts(b, ",\"details\":");
+    if (h->details[0]) sb_json_str(b, h->details); else sb_puts(b, "null");
+    sb_puts(b, ",\"magnet\":");
+    if (h->magnet[0]) sb_json_str(b, h->magnet); else sb_puts(b, "null");
+    sb_puts(b, ",\"cached\":");
+    if (h->checked) sb_puts(b, h->cached > 0 ? "true" : "false"); else sb_puts(b, "null");
+    sb_printf(b, ",\"checked\":%s", h->checked ? "true" : "false");
+    if (h->nfiles > 0) {
+        sb_puts(b, ",\"files\":[");
+        for (int i = 0; i < h->nfiles; i++) {
+            if (i) sb_puts(b, ",");
+            sb_json_str(b, h->files[i]);
+        }
+        sb_puts(b, "]");
+    }
+    if (h->age_text[0]) {
+        sb_puts(b, ",\"age_text\":");
+        sb_json_str(b, h->age_text);
+    }
+    sb_puts(b, "}");
+}
+
+static void parse_hit_row(const char *row, hit *h) {
+    hit_reset(h);
+    if (json_valid_hash_field(row, "hash", h->hash)) {
+        json_string(json_find(row, "title"), h->title, sizeof h->title);
+        json_string(json_find(row, "source"), h->source, sizeof h->source);
+        json_string(json_find(row, "origin"), h->origin, sizeof h->origin);
+        json_string(json_find(row, "details"), h->details, sizeof h->details);
+        json_string(json_find(row, "magnet"), h->magnet, sizeof h->magnet);
+        json_string(json_find(row, "date"), h->date, sizeof h->date);
+        json_string(json_find(row, "age_text"), h->age_text, sizeof h->age_text);
+        h->size_bytes = json_num(json_find(row, "size_bytes"), -1);
+        h->seeders = (int)json_num(json_find(row, "seeders"), -1);
+        h->checked = json_bool(json_find(row, "checked")) == 1;
+        int cb = json_bool(json_find(row, "cached"));
+        h->cached = cb >= 0 ? cb : -1;
+        for (const char *fe = json_array_first(json_find(row, "files")); fe && h->nfiles < HFILES;
+             fe = json_array_next(fe)) {
+            char name[HFILELEN];
+            if (!json_string(fe, name, sizeof name)) hit_add_file(h, name);
+        }
+    } else {
+        h->hash[0] = 0;
+    }
+}
+
+static void response_json(sbuf *out, const char *query, const char *platform, const char *provider, int cached_from_cache,
+                          long long generated_at, int stale, const char *knaben, const char *btdig, const search_list *list) {
+    sb_puts(out, "{\"ok\":true,\"query\":");
+    sb_json_str(out, query ? query : "");
+    sb_puts(out, ",\"platform\":");
+    sb_json_str(out, platform ? platform : "");
+    sb_puts(out, ",\"provider\":");
+    sb_json_str(out, provider ? provider : "");
+    sb_printf(out, ",\"cached_from_cache\":%s,\"generated_at\":%lld,\"stale\":%s,\"sources\":{\"knaben\":",
+              cached_from_cache ? "true" : "false", generated_at, stale ? "true" : "false");
+    sb_json_str(out, knaben && knaben[0] ? knaben : "skipped");
+    sb_puts(out, ",\"btdig\":");
+    sb_json_str(out, btdig && btdig[0] ? btdig : "skipped");
+    sb_puts(out, "},\"hits\":[");
+    for (int i = 0; i < list->n; i++) {
+        if (i) sb_puts(out, ",");
+        hit_json(out, &list->hits[i]);
+    }
+    sb_puts(out, "]}");
+}
+
+// ---------- Knaben ----------
+
+static void knaben_query(char *url, size_t urlen, const char *q, int size) {
+    snprintf(url, urlen, "%s", knaben_base());
+    (void)q;
+    (void)size;
+}
+
+static int knaben_fetch(const char *q, int size, search_list *list) {
+    sbuf req;
+    sb_init(&req);
+    sb_puts(&req, "{\"query\":");
+    sb_json_str(&req, q);
+    sb_printf(&req,
+              ",\"search_field\":\"title\",\"search_type\":\"100%%\",\"categories\":[7000000,7015000],"
+              "\"order_by\":\"seeders\",\"order_direction\":\"desc\",\"from\":0,\"size\":%d,"
+              "\"hide_unsafe\":false,\"hide_xxx\":true}",
+              size);
+    char base[512];
+    knaben_query(base, sizeof base, q, size);
+    sbuf body;
+    sb_init(&body);
+    char err[200] = "";
+    int status = net_request_json("POST", base, NULL, req.data, 10000, &body, err, sizeof err);
+    sb_free(&req);
+    if (!status || status >= 400) {
+        sb_free(&body);
+        return status == 0 ? 0 : status;
+    }
+    int before = list->n;
+    const char *hits = body.data ? json_find(body.data, "hits") : NULL;
+    for (const char *row = json_array_first(hits); row; row = json_array_next(row)) {
+        hit h;
+        hit_reset(&h);
+        if (json_valid_hash_field(row, "hash", h.hash)) {
+            json_string(json_find(row, "title"), h.title, sizeof h.title);
+            snprintf(h.source, sizeof h.source, "knaben");
+            char origin[HORIGIN] = "";
+            json_string(json_find(row, "tracker"), origin, sizeof origin);
+            if (!origin[0]) json_string(json_find(row, "origin"), origin, sizeof origin);
+            snprintf(h.origin, sizeof h.origin, "%s", origin);
+            h.size_bytes = json_num(json_find(row, "bytes"), json_num(json_find(row, "size"), -1));
+            h.seeders = (int)json_num(json_find(row, "seeders"), -1);
+            json_string(json_find(row, "date"), h.date, sizeof h.date);
+            json_string(json_find(row, "details"), h.details, sizeof h.details);
+            if (json_string(json_find(row, "magnetUrl"), h.magnet, sizeof h.magnet)) {
+                // some rows keep the magnet under links[]
+                for (const char *l = json_array_first(json_find(row, "links")); l; l = json_array_next(l)) {
+                    char link[512];
+                    if (!json_string(l, link, sizeof link) && !strncmp(link, "magnet:", 7)) {
+                        snprintf(h.magnet, sizeof h.magnet, "%s", link);
+                        break;
+                    }
+                }
+            }
+            add_hit(list, &h);
+        }
+    }
+    sb_free(&body);
+    (void)before;
+    return 200;
+}
+
+// ---------- BTDigg ----------
+
+static void entity_decode(const char *in, size_t len, char *out, size_t outlen) {
+    size_t o = 0;
+    for (size_t i = 0; i < len && o + 1 < outlen;) {
+        if (in[i] == '&') {
+            size_t semi = i + 1;
+            while (semi < len && in[semi] != ';' && semi - i < 10) semi++;
+            if (semi < len && in[semi] == ';') {
+                char ent[16];
+                size_t n = semi - i - 1;
+                if (n < sizeof ent) {
+                    memcpy(ent, in + i + 1, n);
+                    ent[n] = 0;
+                    int ch = -1;
+                    if (!strcmp(ent, "amp")) ch = '&';
+                    else if (!strcmp(ent, "lt")) ch = '<';
+                    else if (!strcmp(ent, "gt")) ch = '>';
+                    else if (!strcmp(ent, "quot")) ch = '"';
+                    else if (!strcmp(ent, "apos") || !strcmp(ent, "#39")) ch = '\'';
+                    else if (!strcmp(ent, "nbsp")) ch = ' ';
+                    else if (ent[0] == '#') {
+                        if (ent[1] == 'x' || ent[1] == 'X') ch = (int)strtol(ent + 2, NULL, 16);
+                        else ch = atoi(ent + 1);
+                    }
+                    if (ch >= 0) {
+                        if (ch < 0x80) {
+                            if (o + 1 < outlen) out[o++] = (char)ch;
+                        } else if (ch < 0x800) {
+                            if (o + 2 < outlen) out[o++] = (char)(0xc0 | (ch >> 6)), out[o++] = (char)(0x80 | (ch & 63));
+                        } else {
+                            if (o + 3 < outlen)
+                                out[o++] = (char)(0xe0 | (ch >> 12)), out[o++] = (char)(0x80 | ((ch >> 6) & 63)),
+                                out[o++] = (char)(0x80 | (ch & 63));
+                        }
+                        i = semi + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        if (outlen > 1) out[o++] = in[i];
+        i++;
+    }
+    out[o] = 0;
+}
+
+static void strip_tags(const char *in, size_t len, char *out, size_t outlen) {
+    size_t o = 0;
+    int in_tag = 0;
+    for (size_t i = 0; i < len && o + 1 < outlen; i++) {
+        if (in[i] == '<') {
+            in_tag = 1;
+            continue;
+        }
+        if (in[i] == '>' && in_tag) {
+            in_tag = 0;
+            continue;
+        }
+        if (!in_tag) out[o++] = in[i];
+    }
+    out[o] = 0;
+}
+
+static const char *current_class_match(const char *p, const char *end, const char *cls, size_t clen);
+static void find_class_text(const char *start, const char *end, const char *cls, char *out, size_t outlen) {
+    out[0] = 0;
+    size_t clen = strlen(cls);
+    for (const char *p = start; p < end && p != NULL; p++) {
+        if (*p != 'c') continue;
+        const char *hitp = current_class_match(p, end, cls, clen);
+        if (hitp) {
+            const char *gt = memchr(hitp, '>', (size_t)(end - hitp));
+            if (!gt) return;
+            const char *lt = memchr(gt + 1, '<', (size_t)(end - gt - 1));
+            if (!lt) return;
+            char raw[128];
+            strip_tags(gt + 1, (size_t)(lt - gt - 1), raw, sizeof raw);
+            strip_tags(raw, strlen(raw), out, outlen);
+            char dec[128];
+            entity_decode(out, strlen(out), dec, sizeof dec);
+            snprintf(out, outlen, "%s", dec);
+            return;
+        }
+    }
+}
+
+// helper avoided in C: find `class="cls"` in [p,end)
+static const char *current_class_match(const char *p, const char *end, const char *cls, size_t clen) {
+    if ((size_t)(end - p) < 8 + clen) return NULL;
+    if (memcmp(p, "class=\"", 7)) return NULL;
+    if (memcmp(p + 7, cls, clen)) return NULL;
+    if (p[7 + clen] != '"') return NULL;
+    return p;
+}
+
+static long long parse_human_size(const char *text) {
+    if (!text || !text[0]) return -1;
+    char *end;
+    double v = strtod(text, &end);
+    if (end == text || v <= 0) return -1;
+    while (*end == ' ') end++;
+    double mult = 1;
+    if (!strncasecmp(end, "tb", 2)) mult = 1024.0 * 1024 * 1024 * 1024;
+    else if (!strncasecmp(end, "gb", 2)) mult = 1024.0 * 1024 * 1024;
+    else if (!strncasecmp(end, "mb", 2)) mult = 1024.0 * 1024;
+    else if (!strncasecmp(end, "kb", 2)) mult = 1024.0;
+    else if (*end && !strncasecmp(end, "b", 1)) mult = 1;
+    return (long long)(v * mult);
+}
+
+static int btdig_fetch_page(const char *query, int page, search_list *list) {
+    char qenc[1024], url[1600];
+    url_encode(query, qenc, sizeof qenc);
+    snprintf(url, sizeof url, "%s/search?q=%s&p=%d", btdig_base(), qenc, page);
+    sbuf body;
+    sb_init(&body);
+    int status = net_get_within(url, 8000, &body);
+    if (status != 200 || !body.data) {
+        sb_free(&body);
+        return status ? status : 0;
+    }
+    int found = 0;
+    const char *scan = body.data;
+    for (;;) {
+        const char *m = strstr(scan, "class=\"torrent_name\"");
+        if (!m) break;
+        const char *a = strstr(m, "<a");
+        if (!a) break;
+        const char *href = strstr(a, "href=\"");
+        if (!href || href > m + 600) {
+            scan = m + 1;
+            continue;
+        }
+        href += 6;
+        const char *hend = strchr(href, '"');
+        if (!hend) break;
+        const char *gt = strchr(hend, '>');
+        if (!gt) break;
+        const char *aend = strstr(gt, "</a>");
+        if (!aend) break;
+        char hrefbuf[HURL];
+        size_t hn = (size_t)(hend - href);
+        if (hn >= sizeof hrefbuf) hn = sizeof hrefbuf - 1;
+        memcpy(hrefbuf, href, hn);
+        hrefbuf[hn] = 0;
+        // hash is the 40-hex segment in the href
+        hit h;
+        hit_reset(&h);
+        for (const char *p = hrefbuf; *p && !h.hash[0]; p++) {
+            if ((p == hrefbuf || p[-1] == '/' || p[-1] == '-' || p[-1] == '_') && isxdigit((unsigned char)p[0])) {
+                char cand[HASH_LEN];
+                size_t i = 0;
+                for (; i < 40 && p[i] && isxdigit((unsigned char)p[i]); i++) cand[i] = (char)tolower((unsigned char)p[i]);
+                cand[i] = 0;
+                if (valid_hash(cand)) snprintf(h.hash, sizeof h.hash, "%s", cand);
+            }
+        }
+        if (!h.hash[0]) {
+            scan = aend + 4;
+            continue;
+        }
+        char rawtitle[HTITLE], notags[HTITLE];
+        size_t tn = (size_t)(aend - gt - 1);
+        strip_tags(gt + 1, tn, notags, sizeof notags);
+        entity_decode(notags, strlen(notags), rawtitle, sizeof rawtitle);
+        snprintf(h.title, sizeof h.title, "%s", rawtitle);
+        snprintf(h.source, sizeof h.source, "btdig");
+        snprintf(h.origin, sizeof h.origin, "BTDigg");
+        if (hrefbuf[0] == '/') snprintf(h.details, sizeof h.details, "%s%s", btdig_base(), hrefbuf);
+        else snprintf(h.details, sizeof h.details, "%s", hrefbuf);
+        char dn[HTITLE * 2];
+        url_encode(h.title, dn, sizeof dn);
+        snprintf(h.magnet, sizeof h.magnet, "magnet:?xt=urn:btih:%s&dn=%s", h.hash, dn);
+        const char *nextrow = strstr(aend, "class=\"torrent_name\"");
+        const char *rowend = nextrow ? nextrow : aend + strlen(aend);
+        if ((size_t)(rowend - aend) > 4000) rowend = aend + 4000;
+        char sztext[64], agetext[64];
+        find_class_text(aend, rowend, "torrent_size", sztext, sizeof sztext);
+        if (sztext[0]) h.size_bytes = parse_human_size(sztext);
+        find_class_text(aend, rowend, "torrent_age", agetext, sizeof agetext);
+        if (agetext[0]) snprintf(h.age_text, sizeof h.age_text, "%s", agetext);
+        add_hit(list, &h);
+        found++;
+        scan = aend + 4;
+    }
+    sb_free(&body);
+    return found ? 200 : 201; // 201 = ok, no rows (stop paging)
+}
+
+static int btdig_fetch(const char *q, search_list *list) {
+    char queries[3][1024];
+    int nq = 0;
+    if (strlen(q) < 900) {
+        snprintf(queries[nq++], sizeof queries[0], "%s ffpfsc", q);
+        snprintf(queries[nq++], sizeof queries[0], "%s ffpkg", q);
+        char low[1024];
+        lower_copy(low, sizeof low, q);
+        if (strstr(low, "ps5")) snprintf(queries[nq++], sizeof queries[0], "%s", q);
+    }
+    int ok_status = 200, any_rows = 0, all_fail = 1;
+    for (int i = 0; i < nq; i++) {
+        for (int page = 0; page < 2; page++) {
+            int st = btdig_fetch_page(queries[i], page, list);
+            if (st == 200) {
+                all_fail = 0;
+                any_rows = 1;
+                if (page == 0) plat_sleep_ms(800);
+            } else if (st == 201) {
+                all_fail = 0;
+                break;
+            } else {
+                ok_status = st;
+                break;
+            }
+        }
+    }
+    if (all_fail) return ok_status;
+    (void)any_rows;
+    return 200;
+}
+
+// ---------- cache probing ----------
+
+static void tb_sleep_gap(int64_t *last_ms, long gap_ms) {
+    int64_t wait = *last_ms + gap_ms - plat_now_ms();
+    if (*last_ms && wait > 0) plat_sleep_ms((int)wait);
+    *last_ms = plat_now_ms();
+}
+
+static int tb_request(const char *method, const char *url, const char *key, const char *json, sbuf *body, int64_t *last_ms) {
+    int status = 0;
+    char err[200] = "";
+    for (int attempt = 0; attempt < 2; attempt++) {
+        tb_sleep_gap(last_ms, 250);
+        body->len = 0;
+        if (body->data) body->data[0] = 0;
+        status = net_request_json(method, url, key, json, 20000, body, err, sizeof err);
+        if (status == 0 || status >= 500) {
+            if (attempt == 0) plat_sleep_ms(300);
+            continue;
+        }
+        break;
+    }
+    return status;
+}
+
+static void parse_tb_reply(int status, const char *body, char hashes[][HASH_LEN], int nh, const char *provider,
+                           int *changed) {
+    if (status != 200 || !body) return;
+    if (json_bool(json_find(body, "success")) != 1) return;
+    const char *data = json_find(body, "data");
+    if (!data) return;
+    if (*data != '{' && strncmp(data, "null", 4)) return;
+    int is_obj = *data == '{';
+    for (int i = 0; i < nh; i++) {
+        int cached = 0;
+        long long size = -1;
+        char files[HFILES][HFILELEN];
+        memset(files, 0, sizeof files);
+        int nfiles = 0;
+        if (is_obj) {
+            const char *row = json_find(data, hashes[i]);
+            if (row && *row == '{') {
+                if (json_bool(json_find(row, "cached")) == 1) cached = 1;
+                size = json_num(json_find(row, "size"), json_num(json_find(row, "size_bytes"), -1));
+                for (const char *fe = json_array_first(json_find(row, "files")); fe && nfiles < HFILES;
+                     fe = json_array_next(fe)) {
+                    char name[HFILELEN] = "";
+                    if (*fe == '{') {
+                        if (!json_string(json_find(fe, "name"), name, sizeof name)) {
+                        } else if (!json_string(json_find(fe, "short_name"), name, sizeof name)) {
+                        }
+                    } else if (!json_string(fe, name, sizeof name)) {
+                    }
+                    if (name[0]) snprintf(files[nfiles++], HFILELEN, "%s", name);
+                }
+            }
+        }
+        verdict_store(provider, hashes[i], cached, size, files, nfiles);
+        *changed = 1;
+    }
+}
+
+static void tb_probe(const char *key, search_list *list, int ignore_ttl) {
+    static int64_t last_ms;
+    int pending[MAX_HITS], np = 0;
+    for (int i = 0; i < list->n; i++) {
+        if (!strcmp(list->hits[i].source, "") || !valid_hash(list->hits[i].hash)) continue;
+        verdict v;
+        if (!ignore_ttl && verdict_get("torbox", list->hits[i].hash, &v) && now_s() - v.checked_at < VERDICT_TTL) continue;
+        pending[np++] = i;
+    }
+    int changed = 0;
+    for (int at = 0; at < np; at += 1000) {
+        int nh = np - at < 1000 ? np - at : 1000;
+        char hashes[MAX_HITS][HASH_LEN];
+        sbuf json;
+        sb_init(&json);
+        sb_puts(&json, "{\"hashes\":[");
+        for (int i = 0; i < nh; i++) {
+            snprintf(hashes[i], HASH_LEN, "%s", list->hits[pending[at + i]].hash);
+            if (i) sb_puts(&json, ",");
+            sb_json_str(&json, hashes[i]);
+        }
+        sb_puts(&json, "]}");
+        char url[512], base[256];
+        snprintf(base, sizeof base, "%s", tb_base());
+        snprintf(url, sizeof url, "%s/torrents/checkcached?format=object&list_files=true", base);
+        sbuf body;
+        sb_init(&body);
+        int status = tb_request("POST", url, key, json.data, &body, &last_ms);
+        sb_free(&json);
+        static const int fallback[] = {400, 404, 405, 413, 415, 422, 501};
+        int use_get = 0;
+        for (unsigned f = 0; f < sizeof fallback / sizeof *fallback; f++)
+            if (status == fallback[f]) use_get = 1;
+        if (use_get) {
+            sb_free(&body);
+            for (int c = 0; c < nh; c += 100) {
+                int cn = nh - c < 100 ? nh - c : 100;
+                sbuf q;
+                sb_init(&q);
+                for (int i = 0; i < cn; i++) {
+                    if (i) sb_puts(&q, "%2C");
+                    sb_puts(&q, hashes[c + i]);
+                }
+                char gurl[8192];
+                snprintf(gurl, sizeof gurl, "%s/torrents/checkcached?hash=%s&format=object&list_files=true", base,
+                         q.data ? q.data : "");
+                sb_free(&q);
+                sb_init(&body);
+                int gs = tb_request("GET", gurl, key, NULL, &body, &last_ms);
+                parse_tb_reply(gs, body.data, hashes + c, cn, "torbox", &changed);
+                sb_free(&body);
+            }
+        } else {
+            parse_tb_reply(status, body.data, hashes, nh, "torbox", &changed);
+            sb_free(&body);
+        }
+    }
+    if (changed) verdict_flush();
+}
+
+static void pm_probe(search_list *list, int ignore_ttl) {
+    char key[256];
+    if (cred_get(PROV_PM, key, sizeof key)) return;
+    static int64_t last_ms;
+    int stop = 0;
+    int changed = 0;
+    int pending[MAX_HITS], np = 0;
+    for (int i = 0; i < list->n; i++) {
+        verdict v;
+        if (!ignore_ttl && verdict_get("premiumize", list->hits[i].hash, &v) && now_s() - v.checked_at < VERDICT_TTL) continue;
+        pending[np++] = i;
+    }
+    for (int at = 0; at < np && !stop; at += 1000) {
+        int nh = np - at < 1000 ? np - at : 1000;
+        char hashes[MAX_HITS][HASH_LEN];
+        sbuf form;
+        sb_init(&form);
+        for (int i = 0; i < nh; i++) {
+            snprintf(hashes[i], HASH_LEN, "%s", list->hits[pending[at + i]].hash);
+            if (i) sb_puts(&form, "&");
+            sb_printf(&form, "items%%5B%%5D=%s", hashes[i]);
+        }
+        char url[512];
+        snprintf(url, sizeof url, "%s/api/cache/check", pm_base());
+        sbuf body;
+        sb_init(&body);
+        int status = 0;
+        char err[200];
+        for (int attempt = 0; attempt < 2; attempt++) {
+            int64_t wait = last_ms + 150 - plat_now_ms();
+            if (last_ms && wait > 0) plat_sleep_ms((int)wait);
+            last_ms = plat_now_ms();
+            body.len = 0;
+            if (body.data) body.data[0] = 0;
+            status = net_form_within(url, key, form.data ? form.data : "", 20000, &body, err, sizeof err);
+            if (status == 0 || status >= 500) {
+                if (attempt == 0) plat_sleep_ms(300);
+                continue;
+            }
+            break;
+        }
+        sb_free(&form);
+        if (status == 429 || status == 401 || status == 403) {
+            sb_free(&body);
+            stop = 1;
+            break;
+        }
+        if (status == 200 && body.data) {
+            char st[24] = "";
+            json_string(json_find(body.data, "status"), st, sizeof st);
+            const char *resp = json_find(body.data, "response");
+            const char *filesz = json_find(body.data, "filesize");
+            const char *fname = json_find(body.data, "filename");
+            int count = 0;
+            for (const char *e = json_array_first(resp); e; e = json_array_next(e)) count++;
+            if (!strcmp(st, "success") && count == nh) {
+                int valid = 1;
+                for (const char *e = json_array_first(resp); e; e = json_array_next(e))
+                    if (json_bool(e) < 0) valid = 0;
+                if (valid) {
+                    const char *fe = json_array_first(filesz);
+                    const char *ne = json_array_first(fname);
+                    const char *re = json_array_first(resp);
+                    for (int i = 0; i < nh; i++) {
+                        int cached = re && json_bool(re) == 1;
+                        long long size = -1;
+                        char files[HFILES][HFILELEN];
+                        memset(files, 0, sizeof files);
+                        int nfiles = 0;
+                        if (cached && fe) size = json_num(fe, -1);
+                        if (cached && ne) {
+                            char nm[HFILELEN];
+                            if (!json_string(ne, nm, sizeof nm) && nm[0]) snprintf(files[nfiles++], HFILELEN, "%s", nm);
+                        }
+                        verdict_store("premiumize", hashes[i], cached, size, files, nfiles);
+                        changed = 1;
+                        if (re) re = json_array_next(re);
+                        if (fe) fe = json_array_next(fe);
+                        if (ne) ne = json_array_next(ne);
+                    }
+                }
+            }
+        }
+        sb_free(&body);
+    }
+    memset(key, 0, sizeof key);
+    if (changed) verdict_flush();
+}
+
+static void apply_verdicts(search_list *list, const char *provider) {
+    for (int i = 0; i < list->n; i++) {
+        list->hits[i].checked = 0;
+        list->hits[i].cached = -1;
+        if (!provider || !provider[0] || !strcmp(provider, "realdebrid")) continue;
+        verdict v;
+        if (!verdict_get(provider, list->hits[i].hash, &v)) continue;
+        if (now_s() - v.checked_at >= VERDICT_TTL) continue;
+        list->hits[i].checked = 1;
+        list->hits[i].cached = v.cached ? 1 : 0;
+        if (v.size_bytes > 0) list->hits[i].size_bytes = v.size_bytes;
+        if (v.nfiles > 0) {
+            list->hits[i].nfiles = v.nfiles < HFILES ? v.nfiles : HFILES;
+            for (int f = 0; f < list->hits[i].nfiles; f++)
+                snprintf(list->hits[i].files[f], HFILELEN, "%s", v.files[f]);
+        }
+    }
+}
+
+// ---------- saved list files ----------
+
+static int load_list_file(const char *path, search_list *list, char *query, size_t qlen, char *platform, size_t plen,
+                          char *knaben, size_t klen, char *btdig, size_t blen, long long *generated_at) {
+    sbuf b;
+    sb_init(&b);
+    if (read_file(path, &b) || !b.data) {
+        sb_free(&b);
+        return 0;
+    }
+    json_string(json_find(b.data, "query"), query, qlen);
+    json_string(json_find(b.data, "platform"), platform, plen);
+    const char *src = json_find(b.data, "sources");
+    json_string(json_find(src, "knaben"), knaben, klen);
+    json_string(json_find(src, "btdig"), btdig, blen);
+    *generated_at = json_num(json_find(b.data, "generated_at"), 0);
+    list->n = 0;
+    for (const char *row = json_array_first(json_find(b.data, "hits")); row; row = json_array_next(row)) {
+        if (list->n >= MAX_HITS) break;
+        hit h;
+        parse_hit_row(row, &h);
+        if (h.hash[0]) list->hits[list->n++] = h;
+    }
+    sb_free(&b);
+    return 1;
+}
+
+static void save_list_file(const char *path, const char *query, const char *platform, const search_list *list) {
+    search_dirs();
+    sbuf out;
+    sb_init(&out);
+    sb_puts(&out, "{\"ok\":true,\"query\":");
+    sb_json_str(&out, query);
+    sb_puts(&out, ",\"platform\":");
+    sb_json_str(&out, platform);
+    sb_printf(&out, ",\"generated_at\":%lld,\"sources\":{\"knaben\":", list->generated_at);
+    sb_json_str(&out, list->knaben[0] ? list->knaben : "skipped");
+    sb_puts(&out, ",\"btdig\":");
+    sb_json_str(&out, list->btdig[0] ? list->btdig : "skipped");
+    sb_puts(&out, "},\"hits\":[");
+    for (int i = 0; i < list->n; i++) {
+        hit h = list->hits[i];
+        h.checked = 0;
+        h.cached = -1;
+        h.nfiles = list->hits[i].nfiles;
+        if (i) sb_puts(&out, ",");
+        hit_json(&out, &h);
+    }
+    sb_puts(&out, "]}");
+    write_atomic(path, out.data ? out.data : "{}", out.len);
+    sb_free(&out);
+}
+
+static void source_word(int status, char *out, size_t len) {
+    if (status == 200 || status == 201) snprintf(out, len, "ok");
+    else if (status == 0) snprintf(out, len, "timeout");
+    else if (status == 429) snprintf(out, len, "rate-limited");
+    else snprintf(out, len, "error");
+}
+
+// ---------- GET /api/search ----------
+
+int search_json(const char *q, const char *platform, const char *provider, int fresh, sbuf *out) {
+    if (!q) q = "";
+    if (!platform) platform = "";
+    if (!provider) provider = "";
+    if (strcmp(platform, "ps5") && strcmp(platform, "ps4")) platform = "";
+    int known_provider = prov_find(provider);
+    if (known_provider < 0) provider = "";
+    char listfile[800];
+    list_path(q, platform, listfile, sizeof listfile);
+    search_dirs();
+    char lastpath[700], ldir[600];
+    search_dir(ldir, sizeof ldir);
+    snprintf(lastpath, sizeof lastpath, "%s/last.json", ldir);
+
+    search_list *list = calloc(1, sizeof *list);
+    if (!list) {
+        sb_puts(out, "{\"ok\":false,\"error\":\"out of memory\"}");
+        return 502;
+    }
+    char lq[1024] = "", lp[16] = "", lk[24] = "", lb[24] = "";
+    long long gen_at = 0;
+    if (!fresh && load_list_file(listfile, list, lq, sizeof lq, lp, sizeof lp, lk, sizeof lk, lb, sizeof lb, &gen_at)) {
+        apply_verdicts(list, provider);
+        long long now = now_s();
+        response_json(out, q, platform, provider, 1, gen_at, now - gen_at > STALE_SECS, lk, lb, list);
+        write_atomic(lastpath, out->data ? out->data : "{}", out->len);
+        free(list);
+        return 200;
+    }
+
+    list->generated_at = now_s();
+    snprintf(list->knaben, sizeof list->knaben, "skipped");
+    snprintf(list->btdig, sizeof list->btdig, "skipped");
+    int kn_status = 202, bt_status = 202;
+    if (!q[0]) {
+        char query[128];
+        int size = 300;
+        if (!strcmp(platform, "ps4")) snprintf(query, sizeof query, "PS4 PKG");
+        else snprintf(query, sizeof query, "PS5");
+        kn_status = knaben_fetch(query, size, list);
+        source_word(kn_status, list->knaben, sizeof list->knaben);
+    } else {
+        kn_status = knaben_fetch(q, 100, list);
+        source_word(kn_status, list->knaben, sizeof list->knaben);
+        bt_status = btdig_fetch(q, list);
+        source_word(bt_status, list->btdig, sizeof list->btdig);
+    }
+    int kn_ok = kn_status == 200, bt_ok = bt_status == 200;
+    if (!q[0]) bt_ok = 1; // not attempted
+    if (!kn_ok && !bt_ok) {
+        char okn[24] = "", obt[24] = "";
+        snprintf(okn, sizeof okn, "%s", list->knaben);
+        snprintf(obt, sizeof obt, "%s", list->btdig);
+        search_list *old = calloc(1, sizeof *old);
+        long long old_at = 0;
+        char oq[1024], op[16];
+        if (old && load_list_file(listfile, old, oq, sizeof oq, op, sizeof op, okn, sizeof okn, obt, sizeof obt, &old_at)) {
+            apply_verdicts(old, provider);
+            long long now = now_s();
+            response_json(out, q, platform, provider, 1, old_at, now - old_at > STALE_SECS, list->knaben, list->btdig,
+                          old);
+            free(old);
+            free(list);
+            return 200;
+        }
+        free(old);
+        free(list);
+        sb_puts(out, "{\"ok\":false,\"error\":");
+        char msg[200];
+        snprintf(msg, sizeof msg, "%s did not answer",
+                 !q[0] || kn_status == 0 || kn_status == 429 || kn_status >= 500 ? "Knaben" : "search sources");
+        sb_json_str(out, msg);
+        sb_puts(out, "}");
+        return 502;
+    }
+    save_list_file(listfile, q, platform, list);
+
+    // Probe missing verdicts for this provider
+    if (known_provider == PROV_TORBOX) {
+        char key[256];
+        if (!cred_get(PROV_TORBOX, key, sizeof key)) {
+            tb_probe(key, list, fresh);
+            memset(key, 0, sizeof key);
+        }
+    } else if (known_provider == PROV_PM) {
+        pm_probe(list, fresh);
+    }
+    apply_verdicts(list, provider);
+    response_json(out, q, platform, provider, 0, list->generated_at, 0, list->knaben, list->btdig, list);
+    write_atomic(lastpath, out->data ? out->data : "{}", out->len);
+    free(list);
+    return 200;
+}
+
+// ---------- POST /api/search/add ----------
+
+static void err_json(sbuf *out, int status, const char *msg) {
+    sb_puts(out, "{\"ok\":false,\"error\":");
+    sb_json_str(out, msg);
+    sb_puts(out, "}");
+    (void)status;
+}
+
+static void basename_of(const char *path, char *out, size_t len) {
+    const char *slash = strrchr(path, '/');
+    snprintf(out, len, "%s", slash ? slash + 1 : path);
+}
+
+static int ends_pkg(const char *name) {
+    size_t n = strlen(name);
+    return n >= 4 && !strcasecmp(name + n - 4, ".pkg");
+}
+
+static int tb_queue_added(const char *key, const char *id, const char *title, int cached, int install, sbuf *out,
+                          char *err, size_t errlen) {
+    char path[256];
+    snprintf(path, sizeof path, "torrents/mylist?id=%s&bypass_cache=true", id);
+    sbuf b;
+    sb_init(&b);
+    int status = tb_get(path, key, &b, err, errlen);
+    if (status != 200 || !b.data || json_bool(json_find(b.data, "success")) != 1) {
+        sb_free(&b);
+        if (!err[0]) snprintf(err, errlen, "TorBox could not list the added item");
+        return 502;
+    }
+    const char *d = json_find(b.data, "data");
+    const char *item = NULL;
+    if (d && *d == '{') item = d;
+    else {
+        for (const char *it = json_array_first(d); it; it = json_array_next(it)) {
+            char iid[32];
+            if (json_str_or_num(json_find(it, "id"), iid, sizeof iid) && !strcmp(iid, id)) {
+                item = it;
+                break;
+            }
+            if (!item) item = it;
+        }
+    }
+    if (!item) {
+        sb_free(&b);
+        snprintf(err, errlen, "TorBox did not list the added item");
+        return 502;
+    }
+    long long item_id = atoll(id);
+    char itemname[256] = "";
+    json_string(json_find(item, "name"), itemname, sizeof itemname);
+    if (!itemname[0]) snprintf(itemname, sizeof itemname, "%s", title && title[0] ? title : "download");
+    sanitize_name(itemname);
+    const char *files = json_find(item, "files");
+    long long pkg_fid = -1;
+    char pkg_name[256] = "";
+    char folder[1024], subdir[512];
+    dl_default_folder(folder, sizeof folder);
+    snprintf(subdir, sizeof subdir, "%s", itemname);
+    long long need = 0, left = 0;
+    int job_id = 0;
+    for (const char *f = json_array_first(files); f; f = json_array_next(f)) {
+        char fname[512] = "", shortname[256] = "";
+        long long fid = json_num(json_find(f, "id"), -1);
+        long long fsize = json_num(json_find(f, "size"), 0);
+        json_string(json_find(f, "name"), fname, sizeof fname);
+        json_string(json_find(f, "short_name"), shortname, sizeof shortname);
+        if (!shortname[0]) basename_of(fname, shortname, sizeof shortname);
+        if (fid < 0) continue;
+        if (install && pkg_fid < 0 && ends_pkg(shortname)) {
+            pkg_fid = fid;
+            snprintf(pkg_name, sizeof pkg_name, "%s", shortname);
+        }
+        if (!install) {
+            char jerr[300] = "";
+            int jid = dl_add("torrents", item_id, fid, "", folder, subdir, shortname, fsize, &need, &left, jerr,
+                             sizeof jerr);
+            if (jid < 0) {
+                sb_free(&b);
+                snprintf(err, errlen, "%s", jerr);
+                return jid == -2 ? 507 : 409;
+            }
+            if (!job_id) job_id = jid;
+        }
+    }
+    sb_free(&b);
+    if (install) {
+        if (pkg_fid < 0) {
+            snprintf(err, errlen, "No .pkg file in this torrent to install");
+            return 409;
+        }
+        inst_source src;
+        memset(&src, 0, sizeof src);
+        src.link = calloc(1, 64);
+        if (!src.link) {
+            snprintf(err, errlen, "Out of memory.");
+            return 500;
+        }
+        snprintf(src.kind, sizeof src.kind, "torrents");
+        snprintf(src.link, 64, "%lld:%lld", item_id, pkg_fid);
+        snprintf(src.name, sizeof src.name, "%s", pkg_name);
+        char token[33];
+        sbuf ib;
+        sb_init(&ib);
+        int istatus = iq_add(&src, "", token, &ib);
+        free(src.link);
+        if (istatus != 200) {
+            char msg[300] = "";
+            json_string(json_find(ib.data, "error"), msg, sizeof msg);
+            sb_free(&ib);
+            snprintf(err, errlen, "%s", msg[0] ? msg : "This package could not be installed.");
+            return istatus == 409 ? 409 : 409;
+        }
+        sb_free(&ib);
+        sb_printf(out, "{\"ok\":true,\"provider\":\"torbox\",\"id\":");
+        sb_json_str(out, id);
+        sb_puts(out, ",\"added\":true,\"queued\":true,\"install\":true,\"token\":");
+        sb_json_str(out, token);
+        sb_puts(out, "}");
+        return 200;
+    }
+    sb_printf(out, "{\"ok\":true,\"provider\":\"torbox\",\"id\":");
+    sb_json_str(out, id);
+    sb_printf(out, ",\"added\":true,\"queued\":true,\"job_id\":%d}", job_id);
+    return 200;
+}
+
+static int pm_queue_added(const char *transfer_id, const char *title, int install, sbuf *out, char *err, size_t errlen) {
+    sbuf tb;
+    sb_init(&tb);
+    char perr[300] = "";
+    int st = pm_list("transfers", "", &tb, perr, sizeof perr);
+    if (st != 200) {
+        sb_free(&tb);
+        snprintf(err, errlen, "%s", perr[0] ? perr : "Premiumize could not list its transfers");
+        return 502;
+    }
+    char file_id[128] = "", folder_id[128] = "";
+    for (const char *t = json_array_first(json_find(tb.data, "transfers")); t; t = json_array_next(t)) {
+        char tid[128] = "";
+        json_string(json_find(t, "id"), tid, sizeof tid);
+        if (strcmp(tid, transfer_id)) continue;
+        json_string(json_find(t, "file_id"), file_id, sizeof file_id);
+        json_string(json_find(t, "folder_id"), folder_id, sizeof folder_id);
+        break;
+    }
+    sb_free(&tb);
+    char folder[1024];
+    dl_default_folder(folder, sizeof folder);
+    char subdir[512];
+    snprintf(subdir, sizeof subdir, "%s", title && title[0] ? title : "download");
+    sanitize_name(subdir);
+    if (file_id[0]) {
+        if (install) {
+            inst_source src;
+            memset(&src, 0, sizeof src);
+            src.link = calloc(1, 160);
+            if (!src.link) {
+                snprintf(err, errlen, "Out of memory.");
+                return 500;
+            }
+            snprintf(src.kind, sizeof src.kind, "pmfile");
+            snprintf(src.link, 160, "%s", file_id);
+            snprintf(src.name, sizeof src.name, "%s", subdir);
+            char token[33];
+            sbuf ib;
+            sb_init(&ib);
+            int is = iq_add(&src, "", token, &ib);
+            free(src.link);
+            if (is != 200) {
+                char msg[300] = "";
+                json_string(json_find(ib.data, "error"), msg, sizeof msg);
+                sb_free(&ib);
+                snprintf(err, errlen, "%s", msg[0] ? msg : "This package could not be installed.");
+                return 409;
+            }
+            sb_free(&ib);
+            sb_printf(out, "{\"ok\":true,\"provider\":\"premiumize\",\"id\":");
+            sb_json_str(out, transfer_id);
+            sb_puts(out, ",\"added\":true,\"queued\":true,\"install\":true,\"token\":");
+            sb_json_str(out, token);
+            sb_puts(out, "}");
+            return 200;
+        }
+        long long need = 0, left = 0;
+        int jid = dl_add("pmfile", 0, 0, file_id, folder, subdir, subdir, 0, &need, &left, err, errlen);
+        if (jid < 0) return jid == -2 ? 507 : 409;
+        sb_printf(out, "{\"ok\":true,\"provider\":\"premiumize\",\"id\":");
+        sb_json_str(out, transfer_id);
+        sb_puts(out, ",\"added\":true,\"queued\":true,\"job_id\":");
+        sb_printf(out, "%d}", jid);
+        return 200;
+    }
+    if (folder_id[0]) {
+        sbuf fb;
+        sb_init(&fb);
+        char ferr[300] = "";
+        int fs = pm_list("folder", folder_id, &fb, ferr, sizeof ferr);
+        if (fs != 200) {
+            sb_free(&fb);
+            snprintf(err, errlen, "%s", ferr[0] ? ferr : "Premiumize could not list that folder");
+            return 502;
+        }
+        for (const char *f = json_array_first(json_find(fb.data, "files")); f; f = json_array_next(f)) {
+            char fid[128] = "", fname[256] = "";
+            long long fsize = json_num(json_find(f, "size"), 0);
+            json_string(json_find(f, "id"), fid, sizeof fid);
+            json_string(json_find(f, "name"), fname, sizeof fname);
+            if (!fid[0]) continue;
+            if (install && !ends_pkg(fname)) continue;
+            if (install) {
+                inst_source src;
+                memset(&src, 0, sizeof src);
+                src.link = calloc(1, 160);
+                if (!src.link) {
+                    sb_free(&fb);
+                    snprintf(err, errlen, "Out of memory.");
+                    return 500;
+                }
+                snprintf(src.kind, sizeof src.kind, "pmfile");
+                snprintf(src.link, 160, "%s", fid);
+                snprintf(src.name, sizeof src.name, "%s", fname);
+                char token[33];
+                sbuf ib;
+                sb_init(&ib);
+                int is = iq_add(&src, "", token, &ib);
+                free(src.link);
+                sb_free(&fb);
+                if (is != 200) {
+                    sb_free(&ib);
+                    snprintf(err, errlen, "This package could not be installed.");
+                    return 409;
+                }
+                sb_free(&ib);
+                sb_printf(out, "{\"ok\":true,\"provider\":\"premiumize\",\"id\":");
+                sb_json_str(out, transfer_id);
+                sb_puts(out, ",\"added\":true,\"queued\":true,\"install\":true,\"token\":");
+                sb_json_str(out, token);
+                sb_puts(out, "}");
+                return 200;
+            }
+            long long need = 0, left = 0;
+            char jerr[300] = "";
+            int jid = dl_add("pmfile", 0, 0, fid, folder, subdir, fname, fsize, &need, &left, jerr, sizeof jerr);
+            if (jid < 0) {
+                sb_free(&fb);
+                snprintf(err, errlen, "%s", jerr);
+                return jid == -2 ? 507 : 409;
+            }
+        }
+        sb_free(&fb);
+        sb_printf(out, "{\"ok\":true,\"provider\":\"premiumize\",\"id\":");
+        sb_json_str(out, transfer_id);
+        sb_puts(out, ",\"added\":true,\"queued\":true,\"job_id\":0}");
+        return 200;
+    }
+    snprintf(err, errlen, "Premiumize is still preparing this transfer: it will appear in your library when ready");
+    return 409;
+}
+
+int search_add(const char *provider, const char *hash, const char *magnet, const char *name, int cached, const char *action,
+               sbuf *out) {
+    int p = prov_find(provider ? provider : "");
+    if (p < 0) {
+        err_json(out, 400, "unknown provider");
+        return 400;
+    }
+    if (!action || !action[0]) action = "add";
+    if (strcmp(action, "add") && strcmp(action, "download") && strcmp(action, "install")) {
+        err_json(out, 400, "action must be add, download or install");
+        return 400;
+    }
+    char mag[HURL];
+    if (magnet && magnet[0]) {
+        snprintf(mag, sizeof mag, "%s", magnet);
+    } else if (hash && valid_hash(hash)) {
+        snprintf(mag, sizeof mag, "magnet:?xt=urn:btih:%s", hash);
+    } else {
+        err_json(out, 400, "need a magnet link or a hash");
+        return 400;
+    }
+    char key[256];
+    if (cred_get(p, key, sizeof key)) {
+        err_json(out, 401, "not logged in");
+        return 401;
+    }
+    char id[128] = "", err[300] = "", selerr[300] = "";
+    if (p == PROV_TORBOX) {
+        char base[256], url[512];
+        snprintf(base, sizeof base, "%s", tb_base());
+        snprintf(url, sizeof url, "%s/torrents/createtorrent", base);
+        char cbuf[16];
+        snprintf(cbuf, sizeof cbuf, "%s", cached ? "true" : "false");
+        const char *fields[6][2];
+        int nf = 0;
+        fields[nf][0] = "magnet", fields[nf][1] = mag, nf++;
+        fields[nf][0] = "add_only_if_cached", fields[nf][1] = cbuf, nf++;
+        fields[nf][0] = "details", fields[nf][1] = "false", nf++;
+        if (name && name[0]) fields[nf][0] = "name", fields[nf][1] = name, nf++;
+        sbuf b;
+        sb_init(&b);
+        char cerr[200] = "";
+        int status = 0;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            b.len = 0;
+            if (b.data) b.data[0] = 0;
+            status = net_multipart(url, key, fields, nf, 20000, &b, cerr, sizeof cerr);
+            if (status == 0 || status >= 500) {
+                if (attempt == 0) plat_sleep_ms(300);
+                continue;
+            }
+            break;
+        }
+        if (status == 200 && b.data && json_bool(json_find(b.data, "success")) == 1) {
+            const char *d = json_find(b.data, "data");
+            if (d && !json_str_or_num(json_find(d, "torrent_id"), id, sizeof id)) {
+            } else if (d) {
+                json_str_or_num(json_find(d, "queued_id"), id, sizeof id);
+            }
+            if (!id[0]) snprintf(err, sizeof err, "TorBox did not give the item's id");
+        } else {
+            char detail[200] = "";
+            if (b.data) json_string(json_find(b.data, "detail"), detail, sizeof detail);
+            snprintf(err, sizeof err, "%s", detail[0] ? detail
+                                                 : status == 0 ? "could not reach TorBox"
+                                                               : status == 401 ? "TorBox refused the stored key"
+                                                                               : "TorBox refused this magnet");
+            status = status == 0 ? 502 : status == 401 || status == 403 ? 401 : 502;
+        }
+        sb_free(&b);
+        if (!id[0]) {
+            memset(key, 0, sizeof key);
+            err_json(out, status ? status : 502, err);
+            return status ? status : 502;
+        }
+    } else if (p == PROV_PM) {
+        if (pm_search_add(mag, id, sizeof id, err, sizeof err)) {
+            memset(key, 0, sizeof key);
+            err_json(out, !strcmp(err, "") ? 502 : 502, err);
+            return 502;
+        }
+    } else if (p == PROV_RD) {
+        if (rd_search_add(mag, id, sizeof id, selerr, sizeof selerr, err, sizeof err)) {
+            memset(key, 0, sizeof key);
+            err_json(out, 502, err);
+            return 502;
+        }
+        sb_printf(out, "{\"ok\":true,\"provider\":\"realdebrid\",\"id\":");
+        sb_json_str(out, id);
+        sb_puts(out, ",\"added\":true");
+        if (selerr[0]) {
+            sb_puts(out, ",\"select_error\":");
+            sb_json_str(out, selerr);
+        }
+        if (strcmp(action, "add")) sb_puts(out, ",\"next\":\"library\"");
+        sb_puts(out, "}");
+        memset(key, 0, sizeof key);
+        return 200;
+    }
+    memset(key, 0, sizeof key);
+    if (!strcmp(action, "add")) {
+        sb_printf(out, "{\"ok\":true,\"provider\":");
+        sb_json_str(out, provider);
+        sb_puts(out, ",\"id\":");
+        sb_json_str(out, id);
+        sb_puts(out, ",\"added\":true}");
+        return 200;
+    }
+    int install = !strcmp(action, "install");
+    if (p == PROV_RD) {
+        sb_printf(out, "{\"ok\":true,\"provider\":\"realdebrid\",\"id\":");
+        sb_json_str(out, id);
+        sb_puts(out, ",\"added\":true,\"next\":\"library\"}");
+        return 200;
+    }
+    char key2[256];
+    cred_get(p, key2, sizeof key2);
+    int status;
+    if (p == PROV_TORBOX) status = tb_queue_added(key2, id, name, cached, install, out, err, sizeof err);
+    else status = pm_queue_added(id, name, install, out, err, sizeof err);
+    memset(key2, 0, sizeof key2);
+    if (status != 200) {
+        sbuf tmp;
+        sb_init(&tmp);
+        sb_printf(&tmp, "{\"ok\":false,\"added\":true,\"provider\":");
+        sb_json_str(&tmp, provider);
+        sb_puts(&tmp, ",\"id\":");
+        sb_json_str(&tmp, id);
+        sb_puts(&tmp, ",\"error\":");
+        sb_json_str(&tmp, err[0] ? err : "It is in your library, but it was not queued.");
+        sb_puts(&tmp, "}");
+        sb_free(out);
+        sb_add(out, tmp.data ? tmp.data : "", tmp.len);
+        sb_free(&tmp);
+        return status == 507 ? 507 : 409;
+    }
+    return 200;
+}

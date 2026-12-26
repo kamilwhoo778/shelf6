@@ -63,6 +63,20 @@ static void update(sha256_ctx *c, const unsigned char *p, size_t n) {
     }
 }
 
+int sha256_buf(const void *data, size_t len, char hex[65]) {
+    sha256_ctx c = {{0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19}, 0, {0}, 0};
+    update(&c, data, len);
+    uint64_t bits = c.len * 8;
+    unsigned char pad[72] = {0x80};
+    size_t padlen = (c.used < 56 ? 56 : 120) - c.used;
+    unsigned char lenb[8];
+    for (int i = 0; i < 8; i++) lenb[i] = (unsigned char)(bits >> (56 - 8 * i));
+    update(&c, pad, padlen);
+    update(&c, lenb, 8);
+    for (int i = 0; i < 8; i++) snprintf(hex + i * 8, 9, "%08x", c.h[i]);
+    return 0;
+}
+
 int sha256_file(const char *path, char hex[65], long long *size) {
     int fd = open(path, O_RDONLY);
     if (fd < 0) return -1;
