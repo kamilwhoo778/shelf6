@@ -2069,6 +2069,7 @@ static int add_checked(const char *path, const char *dest_arg, int confirm, int 
     caps_copy(&caps);
     char real[PATH_MAX], root[1800];
     if (locate(path, real, sizeof real, root, sizeof root, r)) return -1;
+    const int cut = !confirm && ends_with(real, ".pkg") && pkg_end_missing(real);
     pthread_mutex_lock(&g_lock);
     item *it = find_item_locked(path);
     if (!it || strcmp(it->root, root)) {
@@ -2092,9 +2093,9 @@ static int add_checked(const char *path, const char *dest_arg, int confirm, int 
     else if (!confirm && (it->rel || it->state == IS_INSTALLED)) {
         r->needs_confirmation = 1;
         if (it->rel == 2)
-            refuse(r, 409, "older", "A newer version%s%s is already installed. Installing this older one needs your confirmation.",
-                   it->installed_version[0] ? " " : "", it->installed_version);
-        else refuse(r, 409, "already_installed", "Already installed.");
+            refuse(r, 409, "older", "A newer version%s%s is already installed. Installing this older one needs your confirmation.%s",
+                   it->installed_version[0] ? " " : "", it->installed_version, cut ? " " PKG_END_CUT : "");
+        else refuse(r, 409, "already_installed", "Already installed.%s", cut ? " " PKG_END_CUT : "");
     } else {
         int base = -1, bs = base_status_locked(it, &base);
         if (bs == 2) refuse(r, 409, "base_missing", "The base game is not installed.");
@@ -2102,6 +2103,9 @@ static int add_checked(const char *path, const char *dest_arg, int confirm, int 
             refuse(r, 409, "base_missing", "The base game is not installed.");
             r->offer_base = 1;
             snprintf(r->base_path, sizeof r->base_path, "%s", g_items[base].path);
+        } else if (cut) {
+            r->needs_confirmation = 1;
+            refuse(r, 409, "incomplete", "%s", PKG_END_CUT);
         } else rc = 0;
         if (rc == 0 && bs == 1) snprintf(r->base_path, sizeof r->base_path, "%s", g_items[base].path);
     }

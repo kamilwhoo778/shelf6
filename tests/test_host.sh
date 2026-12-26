@@ -2212,6 +2212,23 @@ mkrec install "$iu" PPSA85007 base 01.000
 check "no ShadowMountPlus: a confirmed install is cleaned up (nothing to ask about a queue)" wait_field r9.pkg cleanup deleted 30
 check "no ShadowMountPlus: ... confirmed, its package gone, the other one still there" bash -c "[[ \$(ifield r9.pkg confirmed) == True ]] && test ! -e $r9 && test -s $s9"
 
+# a package that misses its last bytes: the PS5 would refuse it after all the work, so this is asked first
+mkrec pkg5 "$work/served/cutend.pkg" PPSA85021 base 01.000 cut
+mkrec pkg5 "$work/served/wholeend.pkg" PPSA85022 base 01.000 table
+mkrec pkg5 "$work/served/cutagain.pkg" PPSA85023 base 01.000 cut
+mkrec install "$iu" PPSA85023 base 01.000
+mkrec db "$work/inst/app.db" "PPSA85007=$iu/appmeta/PPSA85007/sce_sys" "PPSA85023=$iu/appmeta/PPSA85023/sce_sys"
+for f in cutend wholeend cutagain; do ifetch $f.pkg $f > /dev/null; done
+ipost installs/rescan -X POST > /dev/null
+wait_item cutend.pkg 15 || true; wait_item wholeend.pkg 15 || true; wait_field cutagain.pkg already_installed True 15 || true
+asked() { python3 -I -c 'import json,sys; b,c=sys.argv[1].rsplit(" ",1); d=json.loads(b); print(c, d.get("code"), d.get("needs_confirmation"), d.get("error"))' "$1"; }
+missing='The end of this package is missing, so the PS5 will probably refuse it.'
+check "no end: a downloaded package that misses its end asks for a confirmation" test "$(asked "$(ireq cutend.pkg)")" = "409 incomplete True $missing"
+check "no end: ... also when it is installed already" test "$(asked "$(ireq cutagain.pkg)")" = "409 already_installed True Already installed. $missing"
+check "no end: a whole one asks nothing" test "$(icode wholeend.pkg)" = 200
+check "no end: ... and the player can install it all the same" test "$(icode cutend.pkg -d confirm=1)" = 200
+ipost installs/cancel -d path= > /dev/null
+
 # ---------- the final review's fixes, without ShadowMountPlus ----------
 mkrow() { # TITLE_ID: a row for it in the app database of the install tests
     python3 -I - "$work/inst/app.db" "$1" "$iu" <<'PY'

@@ -180,7 +180,8 @@ with the title closed.
   ask. Refused: `not_a_package` (not a whole package, such as one part of a split one: for a first part, the header names a
   size larger than the file) and `base_missing` (an update or DLC without its game; not when the game is waiting or
   installing in the list). Questions, which the player may say yes to:
-  `already_installed`, `older`, `replaces`, `unknown_installed`, `unreadable` and `space`.
+  `already_installed`, `older`, `replaces`, `unknown_installed`, `unreadable`, `incomplete` (a package for the PS5 without the
+  zip that such a package ends in, see *Checksums* below) and `space`.
 - `src/instqueue.c` keeps the list and installs one package at a time. At its turn a package's link is asked for again and,
   unless it was just checked, the package too; a new question makes it `needs_answer`, and the next one goes. The list
   is in `install-queue.tsv` and survives a restart of the service.
@@ -254,6 +255,15 @@ One whole install on the same console and line: a game of 43,963,366,359 bytes f
 after it was added. That is 99 MB/s from start to finish, with 117 MB/s in the fastest 10 seconds. The app was closed for most
 of it, and no request was refused. That run could still try 24 connections: it did so twice, neither was faster, and it went
 back to 16, which is now the most it uses.
+
+**Checksums.** A package for the PS5 (it starts with `7F 46 49 48`) ends in a zip of files that are stored as they are. Its last
+file, `config/<content id>/playgo-chunk.crc`, has four bytes for each 64 KiB before the zip, and the installer reads the whole
+zip in one request before it takes the package. When it has no table after that, it asks for `<content id>.crc` in the folder of
+the package's address. `src/pkgend.c` finds the table and `src/stream.c` answers with it, with `404` when the package has none, or with
+`502` when it could not be read. Up to 2.2.2 the answer was the first bytes of the package itself, and the console then refused the
+package with `80B211CD`. The log has a line for each such request (`checksums asked for`), and the name of any other file
+that is asked for beside the package. That a console installs after the `404` has not been seen on a console yet. Error `80B211CD` is
+shown in words: the data is wrong, so the file is probably damaged or incomplete.
 
 **Routes.** `POST install/check` (what it is, what it would do), `POST install` (kind `rd`, `pm`, `pmfile`, `url`, or a TorBox
 kind with `id=` and `file_id=`; `accept=` lists the codes of the questions that were said yes to; `409` with a `code`
@@ -518,6 +528,7 @@ status and `{"ok":false,"error":"<sentence>","code":"...","needs_confirmation":f
 | `needs_smp` | 409 | Installing game folders and images needs ShadowMountPlus. (When it runs but is too old for this, it adds "The version that runs cannot do it: update it.") |
 | `already_installed` | 409 | Already installed. (`needs_confirmation`: send `confirm=1` to install it again) |
 | `older` | 409 | A newer version 01.010.000 is already installed. Installing this older one needs your confirmation. (`needs_confirmation`) |
+| `incomplete` | 409 | The end of this package is missing, so the PS5 will probably refuse it. (`needs_confirmation`; the sentence is added to the two above when both are true) |
 | `base_missing` | 409 | The base game is not installed. (`offer_base_first` and `base_path` when a finished download has the base: send `base_first=1` to add the base first, then this) |
 | `space` | 507 | There is not enough room on the console (or "on USB drive 1") to install this. It needs about 3.0 GB and 2.1 GB is free. |
 | `destination` | 400 | Choose one of the listed drives. |

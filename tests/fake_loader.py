@@ -16,8 +16,12 @@ A package's name picks what happens: refuse (the call fails with 80B2116F), hang
 dies part-way), partial (the console stops pulling for good), pause (it stops for 9 s), cancel (it hangs up part-way),
 comeback (it hangs up part-way and goes on 5 s later), error (it reports 80990015), early (says
 playable long before the end), stale (first says what the installed copy says), gone (the task is gone once it is done),
-norecord (finishes without a record). Anything else installs. The words and their order (transferring, promoting, playable)
+norecord (finishes without a record), badsums (the call fails with 80B211CD). Anything else installs. The words and their order (transferring, promoting, playable)
 are what a PS5 on 13.60 said during a real install.
+
+A package in an outer container, as those for the PS5 are, has its checksums read before the call answers: from the zip at its
+end, or, when they are not there (or its name holds asks), from CONTENT-ID.crc beside the package. A 404 is fine: the console
+installs without them. Anything that is not the package's own table is refused with 80B211CD.
 
 A package without a file of its name in SERVED is installed too, from what the service gives: its content id comes from its
 header, as on the console, and nothing is written in the records (tests/test_host.sh writes them itself). Without a package
@@ -31,6 +35,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -118,6 +123,23 @@ class Task:
                 last = e
                 time.sleep(0.3)
         raise last
+
+    def sums_wrong(self):
+        """What the console does with the checksums, as the requests of a PS5 on 9.60 show it (ps5upload's issue 319)."""
+        if self.data is None or self.data[:4] != bytes.fromhex("7f464948"):
+            return False
+        table = self.meta.get("table")
+        if table and "asks" not in self.name:
+            return False
+        asked = urllib.parse.urljoin(self.url, self.cid + ".crc")
+        blocks = len(self.data) // 65536  # those before the zip, which is smaller than one
+        note("console.log", "asked for " + self.cid + ".crc")
+        try:
+            rq = urllib.request.Request(asked, headers={"Range": "bytes=0-%d" % (4 * blocks - 1)})
+            with urllib.request.urlopen(rq, timeout=60) as r:
+                return r.read().hex() != table
+        except urllib.error.HTTPError as e:
+            return e.code != 404
 
     def run(self):
         note("console.log", "begin " + self.name)
@@ -222,6 +244,8 @@ class Console(socketserver.StreamRequestHandler):
                 time.sleep(600)
             if "refuse" in task.name:
                 return self.wfile.write(b"80b2116f\n")
+            if "badsums" in task.name or task.sums_wrong():
+                return self.wfile.write(b"80b211cd\n")
             TASKS[task.cid] = task
             threading.Thread(target=task.run, daemon=True).start()
             self.wfile.write(("00000000\t%s\t%d\n" % (task.cid, task.type)).encode())

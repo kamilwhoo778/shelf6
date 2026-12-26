@@ -3,7 +3,7 @@
 # and the result. tests/fake_loader.py plays the loader and the console, tests/mock_torbox.py serves the packages. It uses
 # its own ports and folders, so it can run beside tests/test_host.sh.
 #
-#   tests/test_direct_install.sh [PART...]    PART: start, queue, result, reads, away, speed, servers, stall, tune, outage, held (all of them without one)
+#   tests/test_direct_install.sh [PART...]    PART: start, queue, result, reads, away, speed, servers, stall, tune, outage, held, sums (all of them without one)
 #
 # The parts do not depend on each other: they run at the same time, each with its own service, console and ports.
 set -euo pipefail
@@ -11,7 +11,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 bin=$here/build/host/debrid-manager
 [[ -x $bin && -x $here/build/host/pkg-installer ]] || "$here/build.sh" host
 if [[ ${DM_PART:-} == '' ]]; then
-    (($#)) || set -- start queue result reads away speed servers stall tune outage held
+    (($#)) || set -- start queue result reads away speed servers stall tune outage held sums
     out=$(mktemp -d "${TMPDIR:-/tmp}/direct-install.XXXXXX")
     jobs=() failed=0
     for p; do DM_PART=$p bash "${BASH_SOURCE[0]}" > "$out/$p.log" 2>&1 & jobs+=($!); done
@@ -23,7 +23,7 @@ if [[ ${DM_PART:-} == '' ]]; then
     echo "all direct-install checks passed"
     exit 0
 fi
-case $DM_PART in start) n=0;; queue) n=1;; result) n=2;; reads) n=3;; away) n=4;; speed) n=5;; servers) n=6;; outage) n=7;; held) n=8;; tune) n=9;; stall) n=10;; *) echo "no part $DM_PART" >&2; exit 1;; esac
+case $DM_PART in start) n=0;; queue) n=1;; result) n=2;; reads) n=3;; away) n=4;; speed) n=5;; servers) n=6;; outage) n=7;; held) n=8;; tune) n=9;; stall) n=10;; sums) n=11;; *) echo "no part $DM_PART" >&2; exit 1;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/direct-install.XXXXXX")
 [[ $DM_PART != tune ]] || tune_ms=1000
 n=$((n + ${DM_PORT_SHIFT:-0})) # a second checkout that runs its tests at the same time takes other ports
@@ -53,6 +53,18 @@ data += (bytes(range(256)) * (size // 256 + 1))[: max(0, size - len(data))]
 data = data[: r.FULL_SIZE] + len(data).to_bytes(8, "big") + data[r.FULL_SIZE + 8:]
 open(os.path.join(folder, name), "wb").write(data)
 json.dump({"title_id": title, "kind": kind, "version": version, "content_id": cid}, open(os.path.join(folder, name + ".json"), "w"))
+EOF
+}
+mkpkg5() { # NAME TITLE KIND VERSION END [SIZE]: one for the PS5, with a zip at its end (END: table, plain, huge or cut); its table in NAME.table
+    python3 -I - "$here/tests" "$served" "$@" <<'EOF'
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import make_console_records as r
+folder, name, title, kind, version, end = sys.argv[2:8]
+data, cid, table = r.ps5_pkg(title, kind, version, int(sys.argv[8]) if len(sys.argv) > 8 else 200000, end)
+open(os.path.join(folder, name), "wb").write(data)
+open(os.path.join(folder, name + ".table"), "wb").write(table or b"")
+json.dump({"title_id": title, "kind": kind, "version": version, "content_id": cid, "table": table and table.hex()}, open(os.path.join(folder, name + ".json"), "w"))
 EOF
 }
 RDP=https://real-debrid.com/d/PKG-
@@ -194,10 +206,13 @@ check "check: a later part of a split package is refused" test "$(codes "$r")" =
 head -c 100000 "$served/new.pkg" > "$served/new_0.pkg"; r=$(chk new_0.pkg)
 check "check: the first part of a split package is refused" test "$(codes "$r") $(words "$r")" = '|not_a_package This file is not a whole package.'
 python3 -I - "$served" <<'EOF'
-import os, struct, sys
+import io, os, struct, sys, zipfile
 data = open(os.path.join(sys.argv[1], "new.pkg"), "rb").read()
 outer = bytearray(0x200); outer[0:4] = bytes.fromhex("7f464948"); struct.pack_into("<Q", outer, 0x58, 0x200 + 300000)
-whole = bytes(outer) + bytes(300000) + data # as packages for the PS5 are: the part with the names comes last
+whole = bytes(outer) + bytes(300000) + data # as packages for the PS5 are: the part with the names comes last ...
+end = io.BytesIO() # ... but for a zip
+with zipfile.ZipFile(end, "w") as z: z.writestr("config/X/playgo-chunk.crc", bytes(400))
+whole += end.getvalue()
 open(os.path.join(sys.argv[1], "five.pkg"), "wb").write(whole)
 open(os.path.join(sys.argv[1], "five_0.pkg"), "wb").write(whole[:250000])
 EOF
@@ -205,6 +220,10 @@ r=$(chk five.pkg)
 check "check: a whole package for the PS5 asks nothing" test "$(codes "$r")" = ""
 r=$(chk five_0.pkg)
 check "check: ... and its first part is refused" test "$(codes "$r")" = '|not_a_package'
+mkpkg5 fiveplain.pkg PPSA70011 base 01.000 plain; r=$(chk fiveplain.pkg)
+check "check: one that was made without checksums asks nothing: the PS5 installs it" test "$(codes "$r")" = ""
+mkpkg5 fivecut.pkg PPSA70012 base 01.000 cut; r=$(chk fivecut.pkg)
+check "check: one that misses its last bytes asks" test "$(codes "$r") $(words "$r")" = 'incomplete The end of this package is missing, so the PS5 will probably refuse it. Install anyway?'
 head -c 400 "$served/new.pkg" > "$served/cut.pkg"; r=$(chk cut.pkg)
 check "check: a package that cannot be read asks" test "$(codes "$r") $(words "$r")" = 'unreadable This package could not be checked. Install anyway?'
 mv "$work/app.db" "$work/app.db.keep"; r=$(chk new.pkg)
@@ -782,6 +801,50 @@ stays() { sleep 2.5; [[ $(q "$1" install) == "$2" ]]; }
 check "held: an update stays held while its game is not there" stays h-upd.pkg held
 mkrec PPSA71240 base 01.000
 check "held: ... and goes when its game was installed another way" wait_q h-upd.pkg installed 20
+fi
+
+if [[ $DM_PART == sums ]]; then
+# ---------- the checksums of a package, which the PS5 can ask for as CONTENT-ID.crc beside it ----------
+local_url() { echo "http://127.0.0.1:$mport/local/$1"; }
+stream_of() { post stream -d kind=url --data-urlencode "url=$(local_url $1)" -d "name=$1" | jq_ 'd["url"]'; }
+sums_url() { echo "${1%/*}/$(jq_ 'd["content_id"]' < "$served/$2.json").crc"; }
+mkpkg5 whole.pkg PPSA71501 base 01.000 table; mkpkg5 plain.pkg PPSA71502 base 01.000 plain; mkpkg5 cut.pkg PPSA71503 base 01.000 cut; mkpkg5 huge.pkg PPSA71505 base 01.000 huge; mkpkg four.pkg PPSA71504 base 01.000
+u=$(stream_of whole.pkg) c=$(sums_url "$u" whole.pkg) n=$(wc -c < "$served/whole.pkg.table" | tr -d ' ')
+heads() { curl -s -m 20 -o "$work/got" -D - "$@" | tr -d '\r' | grep -iE '^(HTTP|content-(range|length))' | cut -d' ' -f2- | tr '\n' '|'; }
+check "sums: the PS5 gets the table that is in the package" test "$(heads -r 0-$((n - 1)) "$c")" = "206 Partial Content|$n|bytes 0-$((n - 1))/$n|"
+check "sums: ... and not a byte of anything else" cmp -s "$work/got" "$served/whole.pkg.table"
+check "sums: ... whole when it asks for no part" test "$(heads "$c")" = "200 OK|$n|"
+check "sums: ... and a part when it asks for one" bash -c "[[ \$(curl -s -r 4-7 '$c' | xxd -p) == \$(xxd -p -s 4 -l 4 '$served/whole.pkg.table') ]]"
+check "sums: a part past its end is refused" test "$(heads -r $n-$((n + 9)) "$c")" = "416 Range Not Satisfiable|0|bytes */$n|"
+check "sums: HEAD says how large it is" test "$(curl -s -m 20 -I "$c" | tr -d '\r' | grep -i '^content-length')" = "Content-Length: $n"
+check "sums: the package itself is served as before" bash -c "curl -s '$u' | cmp -s - '$served/whole.pkg'"
+served_of() { get streams | jq_ "next(x['served'] for x in d['streams'] if x['name']=='$1')"; }
+was=$(served_of whole.pkg); curl -s -o /dev/null "$c"
+check "sums: they do not count as progress of the install" test "$(served_of whole.pkg)" = "$was"
+for p in plain cut huge four; do
+    check "sums: a package without a table ($p) has no such file" test "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -r 0-15 "$(sums_url "$(stream_of $p.pkg)" $p.pkg)")" = 404
+done
+check "sums: the log says what the PS5 asked for and what it got" bash -c "grep -q 'UP0000-PPSA71501_00-FIXTURE000000000.crc (bytes=0-$((n - 1))): $n bytes' '$app/log.txt' && grep -q 'UP0000-PPSA71502_00-FIXTURE000000000.crc (bytes=0-15): there are none in this package' '$app/log.txt'"
+curl -s -r 0-15 -o "$work/got" "${u%/*}/other.json"
+check "sums: any other name gets the package, and the log has that name" bash -c "cmp -s <(head -c 16 '$served/whole.pkg') '$work/got' && grep -q 'bytes=0-15 .*, for other.json' '$app/log.txt'"
+check "sums: ... which it does not have for the package's own name" bash -c "! grep -q 'for whole.pkg' '$app/log.txt'"
+stop_app; start_app
+check "sums: they are there after a restart too" bash -c "curl -s '$c' | cmp -s - '$served/whole.pkg.table'"
+rm "$served/whole.pkg"
+check "sums: a link that does not work is not a package without a table" test "$(curl -s -m 60 -o /dev/null -w '%{http_code}' "$c")" = 502
+
+fresh
+mkpkg5 asks.pkg PPSA71511 base 01.000 table; mkpkg5 bare.pkg PPSA71512 base 01.000 plain; mkpkg5 torn.pkg PPSA71513 base 01.000 cut
+add asks.pkg > /dev/null; add bare.pkg > /dev/null
+check "sums: an install that asks for them goes on with the right ones" wait_q asks.pkg installed 20
+check "sums: ... and one of a package without them goes on too" wait_q bare.pkg installed 20
+check "sums: ... both did ask" test "$(grep -c '^asked for' "$con/console.log")" = 2
+r=$(add torn.pkg)
+check "sums: a package that misses its end is not added before the player says so" test "$(status_of "$r") $(field_of "$r" "d['code'], d['needs_confirmation']") $(q torn.pkg install)" = "409 incomplete True none"
+mkpkg badsums.pkg PPSA71514 base 01.000
+add badsums.pkg > /dev/null
+wait_q badsums.pkg failed 20 || true
+check "sums: when the PS5 finds them wrong it is said in words" test "$(q badsums.pkg error)" = 'The PS5 found wrong data in this package (error 80B211CD). The file is probably damaged or incomplete.'
 fi
 
 echo

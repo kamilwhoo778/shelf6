@@ -4,6 +4,8 @@ and the console's own records the service reads to see what is installed (the ap
 
     make_console_records.py pkg OUT TITLE_ID KIND VERSION [content_id=...] [size=N]
         a .pkg with a package header and a param.sfo (kind base, patch or dlc); the bytes after them are i % 251
+    make_console_records.py pkg5 OUT TITLE_ID KIND VERSION END
+        a .pkg as those for the PS5 are, with a zip at its end (END: table, plain, huge or cut, see ps5_pkg below)
     make_console_records.py pkgvariant OUT NAME
         a package built another way, for the package reader's own tests (see VARIANTS below)
     make_console_records.py db OUT.db TITLE_ID=METADATA_PATH ...
@@ -13,10 +15,12 @@ and the console's own records the service reads to see what is installed (the ap
         USER_ROOT/addcont/<id>/<label>/ with the DLC's package in it (the label is the end of the DLC's content id);
         junk=1: a DLC folder with a file that is not a package
 """
+import io
 import os
 import sqlite3
 import struct
 import sys
+import zipfile
 
 CATEGORY = {"base": "gd", "patch": "gp", "dlc": "ac"}
 
@@ -81,6 +85,32 @@ def pkg_image(cid, ctype, flags, param, wrap=None, entry_count=1, table_pos=0x10
     return bytes(outer) + body
 
 
+BLOCK = 65536  # a package for the PS5 has one checksum of four bytes for each block before the zip at its end
+
+
+def ps5_pkg(title_id, kind, version, size=200000, end="table"):
+    """A package as the PS5's own ones are: the header in an outer container, and at the very end a zip whose last file is the
+    table of checksums. end: "table", "plain" (a zip without the table), "huge" (a table that is larger than one can
+    be) or "cut" (the last bytes are missing, and with them the list of what the zip holds). Returns the package, its content id and the table (None when it has none to find).
+    The numbers in the table stand for themselves: they are no real checksums."""
+    label = "DLCAAAAAAAAAAAAA" if kind == "dlc" else "FIXTURE000000000"
+    cid = "UP0000-%s_00-%s" % (title_id, label)
+    param = sfo([("TITLE_ID", title_id), ("TITLE", "Game " + title_id), ("CATEGORY", CATEGORY[kind]), ("APP_VER", version), ("CONTENT_ID", cid)])
+    data = bytearray(pkg_image(cid, {"base": 0x1A, "patch": 0x20, "dlc": 0x1B}[kind], 0, param, wrap="wrapped"))
+    blocks = max(size, len(data)) // BLOCK + 1
+    data += (bytes(range(251)) * (blocks * BLOCK // 251 + 1))[: blocks * BLOCK - len(data)]
+    table = b"".join(struct.pack("<I", (i + 1) * 2654435761 & 0xFFFFFFFF) for i in range(blocks))
+    end_zip = io.BytesIO()
+    with zipfile.ZipFile(end_zip, "w", zipfile.ZIP_STORED) as z:
+        z.writestr("common/etc/playgo-chunk.dat", bytes(range(200)) * 3)
+        if end != "plain":
+            z.writestr("config/%s/playgo-chunk.crc" % cid, table * 100 if end == "huge" else table)
+    data += end_zip.getvalue()
+    if end == "cut":
+        del data[-100:]
+    return bytes(data), cid, table if end == "table" else None
+
+
 def variants():
     cid = "UP0000-PPSA86001_00-FIXTURE000000000"
 
@@ -135,6 +165,9 @@ if __name__ == "__main__":
         o = opts(rest)
         data, _ = real_pkg(tid, kind, ver, o.get("content_id"), int(o.get("size", 70000)))
         open(out, "wb").write(data)
+    elif cmd == "pkg5":
+        out, tid, kind, ver, end = sys.argv[2:7]
+        open(out, "wb").write(ps5_pkg(tid, kind, ver, end=end)[0])
     elif cmd == "pkgvariant":
         out, name = sys.argv[2:4]
         open(out, "wb").write(variants()[name])

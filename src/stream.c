@@ -1305,6 +1305,67 @@ static int64_t serve_local(int fd, stream_t *s, const char *tok, const char *pat
     return sent;
 }
 
+// Which bytes of size are asked for: 1 for a part, 0 for all of them.
+static int asked_range(const char *range, int64_t size, int64_t *a, int64_t *b) {
+    long long x = -1, y = -1;
+    int partial = 0;
+    *a = 0, *b = size - 1;
+    if (sscanf(range, "bytes=%lld-%lld", &x, &y) >= 1 && x >= 0) {
+        *a = x;
+        if (y >= 0) *b = y;
+        partial = 1;
+    } else if (sscanf(range, "bytes=-%lld", &y) == 1 && y > 0) {
+        *a = size > y ? size - y : 0;
+        partial = 1;
+    }
+    if (*b >= size) *b = size - 1;
+    return partial;
+}
+
+// The head of an answer with bytes a..b of size. NULL when it was sent, or why there is nothing more to send.
+static const char *send_head(int fd, int partial, int64_t a, int64_t b, int64_t size) {
+    char head[512];
+    if (a > b || a >= size) {
+        snprintf(head, sizeof head, "Content-Range: bytes */%lld\r\n", (long long)size);
+        http_send(fd, 416, "text/plain", "", 0, head);
+        return "range not satisfiable";
+    }
+    int n = snprintf(head, sizeof head,
+                     "HTTP/1.1 %d %s\r\nContent-Type: application/octet-stream\r\nContent-Length: %lld\r\n"
+                     "Accept-Ranges: bytes\r\nConnection: close\r\n",
+                     partial ? 206 : 200, partial ? "Partial Content" : "OK", (long long)(b - a + 1));
+    if (partial) n += snprintf(head + n, sizeof head - n, "Content-Range: bytes %lld-%lld/%lld\r\n", (long long)a,
+                               (long long)b, (long long)size);
+    n += snprintf(head + n, sizeof head - n, "\r\n");
+    return http_send_raw(fd, head, (size_t)n) ? "installer gone" : NULL;
+}
+
+// The console asks for <content id>.crc beside the package when it did not get the table of checksums from the package's end
+// (pkgend.c). Only that table will do: it refuses the package for anything else, and a 404 says that there is none.
+static int is_sums_name(const char *name, const char *package) {
+    const size_t n = strlen(name), m = strlen(package);
+    return n > 4 && !strcasecmp(name + n - 4, ".crc") && !(m > 4 && !strcasecmp(package + m - 4, ".crc"));
+}
+
+static void serve_sums(http_req *r, const char *tok, const char *name, const inst_source *src, const char *direct, int64_t size) {
+    unsigned char *table = NULL;
+    size_t len = 0;
+    int64_t a, b;
+    const int rc = instcheck_sums(src, direct, size, &table, &len);
+    const char *why = NULL;
+    if (rc < 0) http_send(r->fd, 502, "text/plain", "not read", 8, NULL), why = "they could not be read";
+    else if (!rc) http_send(r->fd, 404, "text/plain", "not found", 9, NULL), why = "there are none in this package";
+    else {
+        const int partial = asked_range(r->range, (int64_t)len, &a, &b);
+        why = send_head(r->fd, partial, a, b, (int64_t)len);
+        if (!why && strcmp(r->method, "HEAD") && http_send_raw(r->fd, table + a, (size_t)(b - a + 1))) why = "installer closed the connection";
+    }
+    free(table);
+    char sent[40] = "";
+    if (!why) snprintf(sent, sizeof sent, "%lld bytes", (long long)(b - a + 1));
+    plat_log("stream %.8s: checksums asked for, %.80s (%s): %s", tok, name, r->range[0] ? r->range : "whole file", why ? why : sent);
+}
+
 void stream_handle(http_req *r) {
     const char *p = r->path + 8;
     if (strcspn(p, "/") != 32) {
@@ -1323,6 +1384,26 @@ void stream_handle(http_req *r) {
         http_send(r->fd, 404, "text/plain", "not found", 9, NULL);
         return;
     }
+    char asked[256]; // the file's name in the address: the console can ask for others beside the package
+    snprintf(asked, sizeof asked, "%s", p[32] ? p + 33 : "");
+    url_decode(asked);
+    sanitize_name(asked); // as the stream's own name is
+    if (is_sums_name(asked, s->name)) { // another file: it says nothing about how far the install is
+        inst_source src = {.link = strdup(s->link), .local = !strcmp(s->kind, "file")};
+        snprintf(src.kind, sizeof src.kind, "%s", s->kind);
+        char *now = s->direct ? strdup(s->direct) : NULL;
+        const int64_t whole = s->size;
+        s->active++;
+        pthread_mutex_unlock(&g_lock);
+        serve_sums(r, tok, asked, &src, now, whole);
+        if (now) memset(now, 0, strlen(now)), free(now);
+        free(src.link);
+        pthread_mutex_lock(&g_lock);
+        if (!strcmp(s->token, tok)) s->active--, s->last_ms = plat_now_ms();
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    const int other = asked[0] && strcmp(asked, s->name);
     if (s->ins == 5 || (s->ins == 4 && s->owned)) { // the PS5 pulls again after a pause we took for its end
         s->ins = 2;
         s->outcome = STREAM_GOES_ON;
@@ -1366,50 +1447,22 @@ void stream_handle(http_req *r) {
         }
     }
 
-    int64_t a = 0, b = size - 1;
-    int partial = 0;
-    long long x = -1, y = -1;
-    if (r->range[0]) {
-        if (sscanf(r->range, "bytes=%lld-%lld", &x, &y) >= 1 && x >= 0) {
-            a = x;
-            if (y >= 0) b = y;
-            partial = 1;
-        } else if (sscanf(r->range, "bytes=-%lld", &y) == 1 && y > 0) {
-            a = size > y ? size - y : 0;
-            partial = 1;
-        }
-    }
-    if (b >= size) b = size - 1;
+    int64_t a, b;
+    const int partial = asked_range(r->range, size, &a, &b);
     int verbose = reqno <= 40 || reqno % 100 == 0; // the installer sends hundreds of requests
     if (verbose) {
         struct sockaddr_in peer;
         socklen_t pl = sizeof peer;
         char ip[64] = "?";
         if (!getpeername(r->fd, (struct sockaddr *)&peer, &pl)) inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof ip);
-        plat_log("stream %.8s #%d: %s %s from %s", tok, reqno, r->method, r->range[0] ? r->range : "(whole file)", ip);
+        plat_log("stream %.8s #%d: %s %s from %s%s%.80s", tok, reqno, r->method, r->range[0] ? r->range : "(whole file)", ip,
+                 other ? ", for " : "", other ? asked : "");
     }
 
     int64_t sent = 0, t0 = plat_now_ms();
-    const char *why = "done";
-    char head[512];
-    if (a > b || a >= size) {
-        snprintf(head, sizeof head, "Content-Range: bytes */%lld\r\n", (long long)size);
-        http_send(r->fd, 416, "text/plain", "", 0, head);
-        why = "range not satisfiable";
-        goto out;
-    }
-    int n = snprintf(head, sizeof head,
-                     "HTTP/1.1 %d %s\r\nContent-Type: application/octet-stream\r\nContent-Length: %lld\r\n"
-                     "Accept-Ranges: bytes\r\nConnection: close\r\n",
-                     partial ? 206 : 200, partial ? "Partial Content" : "OK", (long long)(b - a + 1));
-    if (partial) n += snprintf(head + n, sizeof head - n, "Content-Range: bytes %lld-%lld/%lld\r\n", (long long)a,
-                               (long long)b, (long long)size);
-    n += snprintf(head + n, sizeof head - n, "\r\n");
-    if (http_send_raw(r->fd, head, (size_t)n)) {
-        why = "installer gone";
-        goto out;
-    }
-    if (strcmp(r->method, "HEAD")) {
+    const char *why = "done", *no = send_head(r->fd, partial, a, b, size);
+    if (no) why = no;
+    else if (strcmp(r->method, "HEAD")) {
         int64_t next = a;
         int gone = 0;
         if (!strcmp(kind, "file")) {
@@ -1423,7 +1476,6 @@ void stream_handle(http_req *r) {
         else if (stopping) why = "stopped";
         else if (next <= b) sent += serve_range(r->fd, s, tok, reqno, kind, link, &direct, next, b, &why);
     }
-out:;
     int64_t ms = plat_now_ms() - t0;
     if (verbose || strcmp(why, "done"))
         plat_log("stream %.8s #%d: %s, %lld bytes in %.1f s (%.1f MB/s)", tok, reqno, why, (long long)sent,

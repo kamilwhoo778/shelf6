@@ -114,6 +114,7 @@ typedef struct {
     uint64_t size, origin;
     int no_package; // it was read, and it does not start as a package does
     uint64_t full;  // what the header says the whole package measures, at least; 0 = nothing believable
+    int outer;      // the header is in an outer container, as in packages for the PS5
 } pkg_reader;
 
 typedef struct {
@@ -137,7 +138,7 @@ static int read_span(const pkg_reader *r, uint64_t off, void *dst, size_t len) {
     return r->read(r->ud, r->origin + off, dst, len);
 }
 
-static int read_file(void *ud, uint64_t at, void *dst, size_t len) {
+int pkg_read_fd(void *ud, uint64_t at, void *dst, size_t len) {
     const int fd = *(const int *)ud;
     uint8_t *out = dst;
     while (len) {
@@ -169,10 +170,11 @@ static int find_header(pkg_reader *r, int *delta) {
         return -1;
     }
     *delta = magic == PKG_DELTA_MAGIC;
+    r->outer = !*delta;
     uint32_t at = *delta ? PKG_DELTA_POS : PKG_WRAPPED_POS;
     if (read_span(r, 0, outer, at + 8)) return -1;
     uint64_t inner = get_u64le(outer + at);
-    if (inner < PKG_SIZE_MAX) r->full = inner + PKG_HEAD_BYTES; // it comes last in a package for the PS5
+    if (inner < PKG_SIZE_MAX) r->full = inner + PKG_HEAD_BYTES; // after it come its files and a zip (pkgend.c)
     if (inner > r->size || PKG_HEAD_BYTES > r->size - inner) return -1;
     r->origin = inner;
     return 0;
@@ -309,10 +311,11 @@ static int read_meta(pkg_reader *r, pkg_meta *m) {
 
 int pkg_read_meta_from(pkg_read_fn fn, void *ud, uint64_t size, pkg_meta *m) {
     memset(m, 0, sizeof *m);
-    pkg_reader r = {fn, ud, size, 0, 0, 0};
+    pkg_reader r = {fn, ud, size, 0, 0, 0, 0};
     const int bad = read_meta(&r, m);
     if (bad) memset(m, 0, sizeof *m);
     m->full_size = (long long)r.full;
+    m->outer = r.outer;
     if (!bad) return PKG_READ_OK;
     return r.no_package ? PKG_NOT_A_PACKAGE : PKG_READ_FAILED;
 }
@@ -323,7 +326,7 @@ int pkg_read_meta(const char *path, pkg_meta *m) {
     if (fd < 0) return -1;
     struct stat st;
     int rc = PKG_READ_FAILED;
-    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0) rc = pkg_read_meta_from(read_file, &fd, (uint64_t)st.st_size, m);
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0) rc = pkg_read_meta_from(pkg_read_fd, &fd, (uint64_t)st.st_size, m);
     close(fd);
     return rc;
 }

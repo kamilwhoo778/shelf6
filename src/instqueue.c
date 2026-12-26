@@ -249,9 +249,15 @@ static void on_accepted(const char *id, const char *content_id, int type) {
     pthread_mutex_unlock(&g_lock);
 }
 
+static void error_text(char *out, size_t len, unsigned code) {
+    if (code == 0x80B211CD) snprintf(out, len, "The PS5 found wrong data in this package (error 80B211CD). The file is probably damaged or incomplete.");
+    else snprintf(out, len, "The PS5 reported error %08X.", code);
+}
+
 static void on_refused(const char *id, unsigned code) {
-    char text[80];
-    snprintf(text, sizeof text, code ? "The PS5 reported error %08X." : "The PS5 did not take this package.", code);
+    char text[200];
+    if (code) error_text(text, sizeof text, code);
+    else snprintf(text, sizeof text, "The PS5 did not take this package.");
     pthread_mutex_lock(&g_lock);
     entry *e = find_locked(id);
     if (e && e->removing) e->was_state = S_NONE;
@@ -356,7 +362,7 @@ static void watch(const char *token) {
     const int counts = e->unfinished_seen || delivered;
     const int done = fresh && ((counts && says_done(&st)) || (e->all_seen && !strcmp(st.word, "none")));
     char text[300];
-    snprintf(text, sizeof text, "The PS5 reported error %08X.", st.error);
+    error_text(text, sizeof text, st.error);
     if (done) e->done_seen = 1;
     if (fresh && says_error(&st) && (e->unfinished_seen || e->errors_seen >= 3)) end_locked(e, S_FAILED, text);
     else if (e->state == S_INSTALLING) {
