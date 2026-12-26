@@ -13,7 +13,7 @@ Premiumize (same shapes as https://www.premiumize.me/api) under /api: account/in
 transfer/list, transfer/directdl; its sign-in under /token. Tokens in PM_TOKENS (at first "pm-test-token").
 Direct links /pmfile/<size>/<name>.
 AllDebrid (same shapes as https://docs.alldebrid.com) under /ad: v4/user, v4.1/magnet/status, v4/magnet/files, v4/user/links,
-v4/link/unlock, v4/link/delayed; its sign-in under v4.1/pin/get and v4/pin/check. Key
+v4/link/unlock, v4/link/delayed, v4/magnet/upload; its sign-in under v4.1/pin/get and v4/pin/check. Key
 "ad-test-key". Every answer is HTTP 200, an error too: {"status":"error","error":{"code","message"}}. Only a call over the limit
 is not. /control?ad_user=ok|free|trial says what the account is, =bad|blocked|banned refuses every call with AUTH_BAD_APIKEY,
 AUTH_BLOCKED or AUTH_USER_BANNED; /control?ad_busy=N makes the next N calls answer HTTP 429 and 503 in turn;
@@ -21,8 +21,10 @@ ad_many=N adds N ready torrents; ad_slow=S makes its lists answer after S second
 Its direct links are /adfile/<when it was given>/<size or "local">/<name>, and answer 403 after ad_ttl seconds. ad_file=NAME: every link
 is this file of MOCK_DIR; ad_link=<an error code>|streams|none: what unlocking answers instead of a link; ad_delay=N: a link has to be
 prepared first, and is ready when it has been asked for N times (-1: that fails, 0: at once); ad_hiccup=N: the next N of those
-questions get AllDebrid's general error.
-/control/stats counts the calls ("ad"), and gives the ids in each call for files ("ad_ids") and when each call came ("ad_times").
+questions get AllDebrid's general error. A magnet or hash that is uploaded becomes a torrent that downloads, the same one each time;
+ad_upload=<an error code>|none: what an upload says of the magnet instead, inside an answer that is a success.
+/control/stats counts the calls ("ad"), and gives the ids in each call for files ("ad_ids"), when each call came ("ad_times") and what was
+uploaded ("ad_uploads").
 
 Signing in with a device code (the only way the app accepts a key):
   TorBox:      GET /v1/api/user/auth/device/start, POST /v1/api/user/auth/device/token (JSON body)
@@ -217,7 +219,8 @@ PM_TRANSFERS = [
 ]
 AD_KEY, AD_PIN, AD_CHECK = "ad-test-key", "ADPN", "ad-check-secret-1"
 AD = {"user": "ok", "busy": 0, "evil": 0, "many": 0, "slow": 0.0, "files_down": 0, "calls": {}, "ids": [], "times": [],
-      "ttl": 600.0, "file": "", "link": "", "delay": 0, "hiccup": 0, "waiting": {}, "ready": set(), "unlock": {}}  # waiting: id -> [link, times asked]
+      "ttl": 600.0, "file": "", "link": "", "delay": 0, "hiccup": 0, "waiting": {}, "ready": set(), "unlock": {},  # waiting: id -> [link, times asked]
+      "upload": "", "uploads": [], "added": {}}  # added: hash -> the torrent
 ADL = "https://alldebrid.com/f/"
 
 
@@ -570,6 +573,11 @@ class Handler(BaseHTTPRequestHandler):
         if (method, path) == ("GET", "v4/user/links"):
             time.sleep(AD["slow"])
             return self.ad_ok({"links": AD_SAVED})
+        if (method, path) == ("POST", "v4/magnet/upload"):
+            AD["uploads"] += raw.get("magnets[]", [])
+            if not raw.get("magnets[]"):
+                return self.ad_fail("MAGNET_NO_URI", "No magnet sent")
+            return self.ad_ok({"magnets": [self.ad_add(m) for m in raw["magnets[]"]]})
         if (method, path) == ("POST", "v4/link/unlock"):
             return self.ad_unlock(form.get("link", ""))
         if (method, path) == ("POST", "v4/link/delayed"):
@@ -613,8 +621,17 @@ class Handler(BaseHTTPRequestHandler):
             out.update({"link": "", "delayed": wid})
         return self.ad_ok(out)
 
+    def ad_add(self, magnet):
+        m = re.match(r"(?:magnet:\?(?:.*&)?xt=urn:btih:)?([0-9A-Fa-f]{40}|[A-Za-z2-7]{32})(?:&|$)", magnet)
+        code = AD["upload"] or ("" if m else "MAGNET_INVALID_URI")
+        if code:
+            return {"magnet": magnet, "error": {"code": code, "message": "Message of " + code}}
+        name = parse_qs(magnet.partition("?")[2]).get("dn", ["noname"])[0]
+        row = AD["added"].setdefault(m.group(1).lower(), (8001 + len(AD["added"]), name, 7 * MIB, "Downloading", 1, 0, int(time.time()), 0, None))
+        return {"magnet": magnet, "hash": m.group(1).lower(), "name": row[1], "size": row[2], "ready": False, "id": row[0]}
+
     def ad_magnets(self):
-        return AD_MAGNETS + [(9000 + i, "Many %d" % i, MIB, "Ready", 4, MIB, 1700000000 + i, 1700000000 + i,
+        return AD_MAGNETS + list(AD["added"].values()) + [(9000 + i, "Many %d" % i, MIB, "Ready", 4, MIB, 1700000000 + i, 1700000000 + i,
                               [{"n": "many%d.bin" % i, "s": MIB, "l": ADL + "MANY%d" % i}]) for i in range(AD["many"])]
 
     def do_POST(self):
@@ -723,7 +740,7 @@ class Handler(BaseHTTPRequestHandler):
             for key in ("many", "files_down", "delay", "hiccup"):
                 if "ad_" + key in q:
                     AD[key] = int(q["ad_" + key])
-            for key in ("file", "link"):
+            for key in ("file", "link", "upload"):
                 if "ad_" + key in q:
                     AD[key] = q["ad_" + key].replace("none", "")
             if "ad_delay" in q:
@@ -764,7 +781,8 @@ class Handler(BaseHTTPRequestHandler):
                                         "pm_directdl": PM["directdl"], "rd_refresh": RD["refresh"],
                                          "rd_access": sorted(RD["access"]), "tb_app": SIGN_EXTRA["app"],
                                         "gitlab": GITLAB_HITS, "pkg": RD["pkg"], "ad": AD["calls"],
-                                        "ad_ids": AD["ids"], "ad_times": AD["times"], "ad_unlock": AD["unlock"]})
+                                        "ad_ids": AD["ids"], "ad_times": AD["times"], "ad_unlock": AD["unlock"],
+                                        "ad_uploads": AD["uploads"]})
         m = re.match(r"^/rdpkg/(\d+)/(.+)$", u.path)
         if m:
             name = unquote(m.group(2))
