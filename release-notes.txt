@@ -1,6 +1,8 @@
-Debrid Manager 2.2.3
+Debrid Manager 2.2.4
 
-- Fixes a cause of error 80B211CD, "cannot install". When the PS5 asked for the checksums of a package, the app sent the wrong data and the PS5 refused the package. It now gets the right ones.
-- If the end of a package is missing, the app says so before it installs. You can still go on if you want to.
-- Error 80B211CD is now explained on the screen. A file that is really damaged still will not install: download it again or pick another one.
-- This was tested on a PC and not yet with a package that gave the error on a PS5. If you still see it, please report it with the file log.txt from /data/debrid-manager.
+- Search: X on a result that TorBox or Premiumize already has now opens it like an item in your library. You see all its files with their sizes and choose what to install or download. Before, the app installed the first package it found.
+- Search: any other result is only added to your service. You find it in that service's library.
+- Search: a result that is one file, such as a .7z or .zip, no longer looks like a folder.
+- Lists of files now scroll. In the library too, files past the seventh could not be seen. An item with one file shows its name.
+- Installing: when the file server is busy or needs a moment, the app now asks again, and with TorBox it tries another server. Before, it stopped at once and said that the server does not support byte ranges.
+- If a package still cannot be read, the message says why and what you can do.
