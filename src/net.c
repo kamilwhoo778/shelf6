@@ -119,11 +119,12 @@ static int big_rcvbuf(void *ud, curl_socket_t fd, curlsocktype purpose) {
 }
 
 // DNS over HTTPS for public host names, with numeric bootstrap endpoints so resolving them never depends on DNS.
-// Non-public/local names and numeric hosts stay on the system resolver; a failed probe or DoH lookup cools down
-// and retries use the system resolver instead.
+// Non-public/local names and numeric hosts stay on the system resolver. Which endpoint answers is found out on a thread of its own:
+// no request waits for that, it uses the system resolver until one is found. After a failure the next look comes later each time.
 static pthread_mutex_t g_doh_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_doh_enabled = -1; // -1 untested, 0 disabled/cooldown, 1 enabled
 static int g_doh_probing;
+static int g_doh_failures; // in a row
 static int64_t g_doh_next_probe_ms;
 static char g_doh_url[64];
 static const struct {
@@ -136,7 +137,7 @@ static const struct {
     {"https://8.8.4.4/dns-query", "https://8.8.4.4/resolve?name=example.com&type=A"},
 };
 #define DOH_PROBE_TIMEOUT_MS 1500
-#define DOH_RETRY_COOLDOWN_MS (60 * 1000)
+#define DOH_CONNECT_MS 8000 // a request that asks DoH for its name: the lookup and connecting together
 
 static int doh_public_host(const char *url) {
     char host[256];
@@ -197,47 +198,49 @@ static int doh_probe_endpoint(const char *probe_url) {
     return ok;
 }
 
-// Returns the DoH endpoint to use for this request, probing on first use or after a failure cooldown.
-static int doh_url_for_request(const char *url, char *out, size_t len) {
-    if (!len || !doh_public_host(url)) return 0;
-    int64_t now = plat_now_ms();
-    pthread_mutex_lock(&g_doh_lock);
-    if (g_doh_enabled == 1) {
-        snprintf(out, len, "%s", g_doh_url);
-        pthread_mutex_unlock(&g_doh_lock);
-        return 1;
-    }
-    if (g_doh_enabled == 0 && now < g_doh_next_probe_ms) {
-        pthread_mutex_unlock(&g_doh_lock);
-        return 0;
-    }
-    if (g_doh_probing) { // another request is probing right now: use the system resolver
-        pthread_mutex_unlock(&g_doh_lock);
-        return 0;
-    }
-    g_doh_probing = 1;
-    pthread_mutex_unlock(&g_doh_lock);
+static int64_t doh_wait_ms_locked(void) { // 1, 5, 15, then 30 minutes
+    static const int minutes[] = {1, 5, 15, 30};
+    int n = g_doh_failures < 4 ? g_doh_failures : 3;
+    g_doh_failures++;
+    return (int64_t)minutes[n] * 60 * 1000;
+}
 
+static void *doh_probe_thread(void *arg) {
+    (void)arg;
     const char *chosen = NULL;
-    for (unsigned i = 0; i < sizeof kDohEndpoints / sizeof *kDohEndpoints && !chosen; i++) {
+    for (unsigned i = 0; i < sizeof kDohEndpoints / sizeof *kDohEndpoints && !chosen; i++)
         if (doh_probe_endpoint(kDohEndpoints[i].probe_url)) chosen = kDohEndpoints[i].url;
-    }
-
     pthread_mutex_lock(&g_doh_lock);
     g_doh_probing = 0;
+    g_doh_enabled = chosen != NULL;
     if (chosen) {
         snprintf(g_doh_url, sizeof g_doh_url, "%s", chosen);
-        g_doh_enabled = 1;
         plat_log("doh: using %s for public names", chosen);
-        snprintf(out, len, "%s", g_doh_url);
-        pthread_mutex_unlock(&g_doh_lock);
-        return 1;
+    } else {
+        int64_t wait = doh_wait_ms_locked();
+        g_doh_next_probe_ms = plat_now_ms() + wait;
+        plat_log("doh: unavailable, using system DNS, next look in %d minutes", (int)(wait / 60000));
     }
-    g_doh_enabled = 0;
-    g_doh_next_probe_ms = plat_now_ms() + DOH_RETRY_COOLDOWN_MS;
-    plat_log("doh: unavailable, using system DNS");
     pthread_mutex_unlock(&g_doh_lock);
-    return 0;
+    return NULL;
+}
+
+// The DoH endpoint for this request, 0 when it has to use the system resolver. Returns at once.
+static int doh_url_for_request(const char *url, char *out, size_t len) {
+    if (!len || !doh_public_host(url)) return 0;
+    pthread_mutex_lock(&g_doh_lock);
+    int use = g_doh_enabled == 1;
+    if (use) snprintf(out, len, "%s", g_doh_url);
+    int look = !use && !g_doh_probing && (g_doh_enabled < 0 || plat_now_ms() >= g_doh_next_probe_ms);
+    if (look) g_doh_probing = 1;
+    pthread_mutex_unlock(&g_doh_lock);
+    if (look && plat_start_thread(doh_probe_thread, NULL)) {
+        pthread_mutex_lock(&g_doh_lock);
+        g_doh_probing = 0, g_doh_enabled = 0;
+        g_doh_next_probe_ms = plat_now_ms() + 60 * 1000;
+        pthread_mutex_unlock(&g_doh_lock);
+    }
+    return use;
 }
 
 int net_doh_setup(void *h, const char *url) {
@@ -247,30 +250,44 @@ int net_doh_setup(void *h, const char *url) {
     return 1;
 }
 
-int net_doh_is_resolve_error(int code) {
-    return code == CURLE_COULDNT_RESOLVE_HOST || code == CURLE_COULDNT_RESOLVE_PROXY;
+// Was this request lost for want of the server's address? A DoH server that has gone silent gives no resolver error: the time to
+// connect runs out before there is an address to connect to.
+static int doh_no_address(CURL *c, CURLcode rc) {
+    if (rc == CURLE_COULDNT_RESOLVE_HOST || rc == CURLE_COULDNT_RESOLVE_PROXY) return 1;
+    if (rc != CURLE_OPERATION_TIMEDOUT) return 0;
+    curl_off_t found = 0;
+    char *ip = NULL;
+    curl_easy_getinfo(c, CURLINFO_NAMELOOKUP_TIME_T, &found);
+    curl_easy_getinfo(c, CURLINFO_PRIMARY_IP, &ip);
+    return !found && !(ip && ip[0]);
 }
 
-int net_doh_failed(void) {
+int net_doh_failed(void *h, int rc) {
+    if (!doh_no_address((CURL *)h, (CURLcode)rc)) return 0;
     pthread_mutex_lock(&g_doh_lock);
     int was_enabled = g_doh_enabled == 1;
-    g_doh_enabled = 0;
-    g_doh_next_probe_ms = plat_now_ms() + DOH_RETRY_COOLDOWN_MS;
+    int64_t wait = was_enabled ? doh_wait_ms_locked() : 0;
+    if (was_enabled) g_doh_enabled = 0, g_doh_next_probe_ms = plat_now_ms() + wait;
     pthread_mutex_unlock(&g_doh_lock);
-    if (was_enabled) plat_log("doh: lookup failed, using system DNS for %d seconds", DOH_RETRY_COOLDOWN_MS / 1000);
+    if (was_enabled) plat_log("doh: lookup failed, using system DNS for %d minutes", (int)(wait / 60000));
     return was_enabled;
 }
 
-// Perform one easy request with DoH when available for a public host name. A resolver failure retries once through
-// the system resolver, so an unavailable DoH endpoint does not block any request.
+// Perform one easy request with DoH when available for a public host name. Without an address from there it is sent once more through
+// the system resolver: nothing had been sent yet.
 int net_doh_perform(void *h, const char *url) {
     CURL *c = h;
     int applied = net_doh_setup(c, url);
+    if (applied) curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, (long)DOH_CONNECT_MS);
     CURLcode rc = curl_easy_perform(c);
-    if (applied && net_doh_is_resolve_error((int)rc)) {
-        net_doh_failed();
+    if (applied && net_doh_failed(c, (int)rc)) {
         curl_easy_setopt(c, CURLOPT_DOH_URL, NULL);
+        curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 20L);
         rc = curl_easy_perform(c);
+    } else if (applied && rc == CURLE_OK) {
+        pthread_mutex_lock(&g_doh_lock);
+        g_doh_failures = 0; // it does its work
+        pthread_mutex_unlock(&g_doh_lock);
     }
     return (int)rc;
 }

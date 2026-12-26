@@ -161,6 +161,8 @@ public:
 	// Is there anything to focus? When false, → and ✕ on the rail stay on the rail.
 	virtual bool focusable() const { return false; }
 
+	// Every frame, also while another section is on screen: what must not be missed there
+	virtual void watch(const Snapshot &snapshot) {}
 	virtual void update(const SectionFrame &frame) = 0;
 	virtual void draw(const SectionDraw &draw) const = 0;
 

@@ -583,6 +583,8 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 	reduced_ = context_.settings.reduced_motion;
 	// debrid-manager: Task 8: the preferences follow what the user has set; the keeper writes them once they hold still
 	prefs_.reduce_motion = reduced_;
+	for (const auto &section : sections_)
+		section->watch(*snapshot_);
 	update_rail(input, feedback);
 	keeper_.update(dt, prefs_);
 	celebrate_ = std::max(0.0f, celebrate_ - dt);

@@ -14,6 +14,7 @@ namespace dm {
 inline constexpr int kConnectTimeoutMs = 500;
 inline constexpr int kDefaultTotalMs = 3000;  // connect, send and the whole answer
 inline constexpr int kLongTotalMs = 20000;    // for searches and lists that ask a provider
+inline constexpr int kSearchAddTotalMs = 75000;  // adding a result: the service takes it, says what is in it, and each file is queued
 inline constexpr int kSearchTotalMs = 45000;  // live search asks two indexes and may probe cache verdicts afterwards
 inline constexpr int kPreviewTotalMs = 120000; // for the answer to "what would deleting these files take": it walks the whole folder, and a large game on a USB drive takes a while
 inline constexpr size_t kMaxBodyBytes = 16u << 20;

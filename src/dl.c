@@ -935,7 +935,7 @@ static int probe(xfer *x, const char *url, int64_t *total, int *ranges, char *fi
         snprintf(err, errlen, "cannot schedule probe");
         return -1;
     }
-    if (net_doh_is_resolve_error((int)rc) && net_doh_failed()) {
+    if (net_doh_failed(x->slots[0].h, (int)rc)) {
         if (probe_once(x, url, "0-0", 1, &pi, final_url, final_len, &rc) != 0) {
             snprintf(err, errlen, "cannot schedule probe");
             return -1;
@@ -1626,7 +1626,7 @@ static int transfer(job *j, const char *url, char *err, size_t errlen) {
 
             sl->active = 0;
             CURLcode rc = msg->data.result;
-            if (net_doh_is_resolve_error((int)rc)) net_doh_failed();
+            net_doh_failed(eh, (int)rc);
             long code = sl->resp_code;
             if (!code) curl_easy_getinfo(eh, CURLINFO_RESPONSE_CODE, &code);
             if (code) x->last_code = code;

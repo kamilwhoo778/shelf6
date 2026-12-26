@@ -76,6 +76,24 @@ static int hex4(const char *p) {
     return v;
 }
 
+// \\u escapes: half of a pair of them (an emoji, for example), or a character of its own. Returns the character, p at its last digit;
+// U+FFFD for half a pair without the other half, -1 when it is no escape.
+static int unescape(const char **p) {
+    int u = hex4(*p + 1);
+    if (u < 0) return -1;
+    *p += 4;
+    if (u < 0xd800 || u > 0xdfff) return u;
+    int low = u < 0xdc00 && (*p)[1] == '\\' && (*p)[2] == 'u' ? hex4(*p + 3) : -1;
+    if (low < 0xdc00 || low > 0xdfff) return 0xfffd;
+    *p += 6;
+    return 0x10000 + ((u - 0xd800) << 10) + (low - 0xdc00);
+}
+
+static int bad_string(char *out) { // nothing half read is left behind
+    out[0] = 0;
+    return -1;
+}
+
 int json_string(const char *val, char *out, size_t len) {
     if (!val || *val != '"' || !len) return -1;
     size_t o = 0;
@@ -94,25 +112,27 @@ int json_string(const char *val, char *out, size_t len) {
             case 'b': c = '\b'; break;
             case 'f': c = '\f'; break;
             case 'u': {
-                int u = hex4(p + 1);
-                if (u < 0) return -1;
-                p += 4;
+                int u = unescape(&p);
+                if (u < 0) return bad_string(out);
                 char tmp[4];
                 int n = 0;
                 if (u < 0x80) tmp[n++] = (char)u;
                 else if (u < 0x800) tmp[n++] = (char)(0xc0 | u >> 6), tmp[n++] = (char)(0x80 | (u & 63));
-                else tmp[n++] = (char)(0xe0 | u >> 12), tmp[n++] = (char)(0x80 | ((u >> 6) & 63)),
+                else if (u < 0x10000) tmp[n++] = (char)(0xe0 | u >> 12), tmp[n++] = (char)(0x80 | ((u >> 6) & 63)),
                      tmp[n++] = (char)(0x80 | (u & 63));
-                for (int i = 0; i < n && o + 1 < len; i++) out[o++] = tmp[i];
+                else tmp[n++] = (char)(0xf0 | u >> 18), tmp[n++] = (char)(0x80 | ((u >> 12) & 63)),
+                     tmp[n++] = (char)(0x80 | ((u >> 6) & 63)), tmp[n++] = (char)(0x80 | (u & 63));
+                if (o + (size_t)n < len) // whole or not at all
+                    for (int i = 0; i < n; i++) out[o++] = tmp[i];
                 continue;
             }
-            case 0: return -1;
+            case 0: return bad_string(out);
             default: c = (unsigned char)*p;
             }
         }
         if (o + 1 < len) out[o++] = (char)c;
     }
-    return -1;
+    return bad_string(out);
 }
 
 int json_bool(const char *val) {

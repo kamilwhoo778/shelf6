@@ -107,6 +107,12 @@ bool hit_matches(const Hit &hit, std::string_view query, const lib::QuickSet &qu
 	return true;
 }
 
+bool shown(const Hit &hit, std::string_view query, const lib::QuickSet &quick, std::string_view asked_query, std::string_view asked_platform) {
+	if (request_query(query, quick) == asked_query && request_platform(query, quick) == asked_platform)
+		return true;
+	return hit_matches(hit, query, quick);
+}
+
 std::string request_query(std::string_view query, const lib::QuickSet &quick) {
 	std::string q = trim(query);
 	if (q.empty()) {

@@ -97,8 +97,7 @@ void net_apply(void *curl_handle); // CA bundle, socket tuning and common option
 void net_apply_dl(void *curl_handle, net_sock_info *si); // download-tuned options (HTTP/1.1, identity, keepalive, SO_RCVBUF)
 int net_doh_perform(void *curl_handle, const char *url); // perform easy request with DoH for public names, retry with system DNS
 int net_doh_setup(void *curl_handle, const char *url); // apply DoH option for multi/curl_multi requests; 1 if applied
-int net_doh_is_resolve_error(int curl_code); // does this curl result mean the host name could not be resolved?
-int net_doh_failed(void); // cool down DoH after a resolver failure; 1 if it had been enabled
+int net_doh_failed(void *curl_handle, int curl_code); // no address from DoH for this request? Then DoH rests a while; 1 if it was in use
 int net_is_debrid_cdn(const char *url);
 int net_is_torbox_cdn(const char *url); // the servers each service gives files from
 int net_is_rd_cdn(const char *url);

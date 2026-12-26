@@ -111,7 +111,9 @@ SEARCH = {
     "knaben_status": 0, "btdig_status": 0, "tb_post_status": 0, "pm_status": 0, "rd_status": 0,
     "pm_invalid": 0, "tb_reject_create": 0,
     "tb_cached": {SH_CACHED: {"size": 61 * MIB, "files": ["PPSA00001-app.ffpfsc"]},
-                  SH_DUP: {"size": 81 * MIB, "files": ["game.pkg"]}},
+                  SH_DUP: {"size": 81 * MIB, "files": ["game.pkg"]},
+                  "f0" * 20: {"size": 3 * MIB, "files": ["Tree Game/PPSA1-app/eboot.bin", "Tree Game/PPSA1-app/sce_sys/param.json",
+                                                         "Tree Game/extra/param.json"]}},
     "pm_cached": {SH_CACHED: {"name": "PPSA00001-app.ffpfsc", "size": 61 * MIB},
                   SH_BT_ONLY: {"name": "game.pkg", "size": 512 * MIB}},
     "tb_next": 900, "pm_next": 1, "rd_next": 1,
@@ -607,6 +609,17 @@ class Handler(BaseHTTPRequestHandler):
             tid = "p%d" % SEARCH["pm_next"]
             SEARCH["pm_next"] += 1
             fid = tid + "f"
+            if "f0" * 20 in src or "f1" * 20 in src:  # a folder: with files only deeper down, or with none that can be installed
+                deep = "f0" * 20 in src
+                PM_FILES[tid + "a"] = ("eboot.bin", MIB)
+                PM_FILES[tid + "b"] = ("param.json", 1000)
+                PM_FOLDERS[tid + "d"] = [("folder", tid + "e", "PPSA1-app")] if deep else [("file", tid + "b", "param.json")]
+                PM_FOLDERS[tid + "e"] = [("file", tid + "a", "eboot.bin"), ("folder", tid + "g", "sce_sys")]
+                PM_FOLDERS[tid + "g"] = [("file", tid + "b", "param.json")]
+                PM_TRANSFERS.append({"id": tid, "name": "search folder", "status": "finished", "progress": 1,
+                                     "message": "", "folder_id": tid + "d", "file_id": None, "created_at": 1764000000})
+                SEARCH["pm_last"] = tid
+                return self.pm_ok({"id": tid, "name": "search folder", "type": "torrent"})
             PM_FILES[fid] = ("game.pkg", 10 * MIB)
             PM_TRANSFERS.append({"id": tid, "name": "search transfer", "status": "finished", "progress": 1,
                                  "message": "", "folder_id": "", "file_id": fid, "created_at": 1764000000})
@@ -787,7 +800,7 @@ class Handler(BaseHTTPRequestHandler):
             "download_finished": True, "cached": True, "files": files})
         SEARCH["tb_last"] = tid
         return self.send_json(200, {"success": True, "error": None, "detail": "ok",
-                                    "data": {"torrent_id": tid, "queued_id": tid}})
+                                    "data": {"hash": h, "torrent_id": tid, "auth_id": "mock"}})
 
     def do_POST(self):
         u = urlparse(self.path)

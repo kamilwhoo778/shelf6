@@ -158,7 +158,7 @@ Request search_add(const std::string &provider, const std::string &hash, const s
 	add(form, "name", name);
 	form.emplace_back("cached", cached ? "true" : "false");
 	add(form, "action", action, true);
-	return post_request("search/add", std::move(form), kLongTotalMs);
+	return post_request("search/add", std::move(form), kSearchAddTotalMs);
 }
 
 Request jobs() { return get_request("jobs"); }

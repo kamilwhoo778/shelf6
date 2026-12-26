@@ -228,6 +228,19 @@ TEST(search_quick_filter_matrix_without_and_with_a_query) {
 	CHECK(matched(both_fpkg, "  ELDEN ring ", quick({lib::Quick::Ps4}))); // case-insensitive, trimmed
 }
 
+TEST(search_shows_everything_the_indexes_found_for_what_was_asked) {
+	const Hit dots = hit("01", "Astro.Bot.PS5-DUPLEX", Cache::Cached, true, 10);
+	const Hit dash = hit("02", "Marvels Spider-Man 2 PS5", Cache::Cached, true, 10);
+	const lib::QuickSet none, pkg = quick({lib::Quick::Pkg});
+	CHECK(shown(dots, "astro bot", none, "astro bot", ""));
+	CHECK(shown(dash, "spider man 2", none, "spider man 2", ""));
+	// PKG was part of the question: a result without a list of files stays
+	CHECK(shown(dots, "astro bot", pkg, request_query("astro bot", pkg), ""));
+	// while the player types on, the text narrows what is there
+	CHECK(shown(dash, "marvels", none, "", ""));
+	CHECK(!shown(dots, "marvels", none, "", ""));
+}
+
 TEST(search_request_query_adds_active_quick_filters_as_search_terms) {
 	CHECK_EQ(request_query("elden ring", lib::QuickSet{}), std::string("elden ring"));
 	CHECK_EQ(request_query("elden ring", quick({lib::Quick::Ps5, lib::Quick::Pkg})), std::string("elden ring PS5 PKG"));

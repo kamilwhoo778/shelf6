@@ -301,6 +301,7 @@ public:
 		return dialog_open();
 	}
 
+	void watch(const Snapshot &snapshot) override { hub().update(snapshot); }   // signed out in Settings: its list goes at once
 	void update(const SectionFrame &f) override;
 	void draw(const SectionDraw &d) const override;
 

@@ -3936,6 +3936,22 @@ r=$(get rd/torrents)
 check "search/add: Real-Debrid item appears in RD library listing" bash -c "python3 -I -c 'import json,sys
 r=json.loads(sys.argv[1]); assert any(x.get(\"id\",\"\").startswith(\"rd\") for x in r[\"data\"])' '$r'"
 
+# --- what is downloaded keeps its folders and its names
+added() { # provider hash name action: adds what the service already has, and prints the paths of the jobs in the folder of that name
+    post search/add -d "provider=$1" -d "hash=$2" --data-urlencode "name=$3" -d cached=true -d "action=$4" > "$work/sadd.json"
+    wait_jobs 20 || true
+    get jobs | jq_ "sorted(j['path'].split('/dl-search/')[1] for j in d['jobs'] if '/dl-search/$3/' in j['path'])"
+}
+tree=$(printf 'f0%.0s' {1..20})
+mkdir -p "$work/dl-search"; post settings --data-urlencode "folder=$work/dl-search" > /dev/null
+check "search/add: a game from TorBox keeps its folders" is "$(added torbox "$tree" 'Tree Game' download)" \
+    "['Tree Game/PPSA1-app/eboot.bin', 'Tree Game/PPSA1-app/sce_sys/param.json', 'Tree Game/extra/param.json']"
+check "search/add: a game from Premiumize keeps its folders" is "$(added premiumize "$tree" 'Tree Two' download)" \
+    "['Tree Two/PPSA1-app/eboot.bin', 'Tree Two/PPSA1-app/sce_sys/param.json']"
+check "search/add: a single file from Premiumize keeps its own name" is "$(added premiumize "$(printf 'a%.0s' {1..40})" 'One Game' download)" "['One Game/game.pkg']"
+added premiumize "$(printf 'f1%.0s' {1..20})" 'No Package' install > /dev/null
+check "search/add: nothing to install says so instead of a success" is "$(jq_ "d['ok'], d['added'], '.pkg' in d['error']" < "$work/sadd.json")" "False True True"
+
 # --- AllDebrid: no cache checks, and an added torrent downloads in the account
 (umask 077; printf 'ad-test-key' > "$work/app/alldebrid-key.txt")
 adsearch() { post search/add --data-urlencode provider=alldebrid --data-urlencode "name=AD Game" --data-urlencode "$1" --data-urlencode "action=$2" -o "$work/sadd.json" -w '%{http_code}'; }
@@ -3948,6 +3964,8 @@ c=$(adsearch "magnet=$admag" add)
 check "search/add: AllDebrid takes the magnet" is "$c $(adsaid "d['ok'], d['provider'], d['added'], int(d['id']) > 0")" "200 True alldebrid True True"
 check "search/add: AllDebrid gets the whole magnet, once" is "$(curl -s "http://127.0.0.1:$mport/control/stats" | jq_ "d['ad_uploads'] == ['$admag']")" "True"
 check "search/add: the torrent is in AllDebrid's list at once" is "$(get "ad/magnets?page=1" | jq_ "str($(adsaid "d['id']")) in [str(x['id']) for x in d['data']]")" "True"
+adsearch "magnet=magnet:?xt=urn:btih:$(printf 'c%.0s' {1..40})&dn=Game+%F0%9F%8E%AE" add > /dev/null
+check "search/add: an emoji in a name stays one" is "$(get "ad/magnets?page=1" | jq_ "any('Game ' + chr(0x1F3AE) in str(x) for x in d['data'])")" "True"
 c=$(adsearch "hash=$(printf 'e%.0s' {1..40})" download)
 check "search/add: a download from AllDebrid is added and waits in the library" is "$c $(adsaid "d['ok'], d['added'], d.get('next')")" "200 True True library"
 ctl ad_upload=MAGNET_TOO_MANY_ACTIVE

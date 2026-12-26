@@ -57,6 +57,10 @@ Reply parse_reply(const json::Value &value);
 // Query substring against the title and returned file names, then the library quick filters over the same text
 bool hit_matches(const Hit &hit, std::string_view query, const lib::QuickSet &quick);
 
+// Is this result shown for what is typed and chosen now? All of them are once the indexes were asked for exactly that: they
+// match in their own way (dots for spaces, names of files that are not listed here). While the player types on, the text narrows.
+bool shown(const Hit &hit, std::string_view query, const lib::QuickSet &quick, std::string_view asked_query, std::string_view asked_platform);
+
 // Query sent to the search indexes: the typed query plus the active quick filters as search terms.
 std::string request_query(std::string_view query, const lib::QuickSet &quick);
 

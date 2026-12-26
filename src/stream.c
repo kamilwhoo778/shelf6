@@ -719,7 +719,7 @@ static int64_t serve_range(int fd, stream_t *s, const char *tok, int reqno, cons
             part *pt = NULL;
             curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, (char **)&pt);
             CURLcode rc = msg->data.result;
-            if (net_doh_is_resolve_error((int)rc)) net_doh_failed();
+            net_doh_failed(msg->easy_handle, (int)rc);
             curl_multi_remove_handle(m, msg->easy_handle);
             curl_easy_cleanup(msg->easy_handle);
             if (!pt) continue;
@@ -1087,7 +1087,7 @@ static void *ra_thread(void *arg) {
             raconn *c = NULL;
             curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, (char **)&c);
             CURLcode rc = msg->data.result;
-            if (net_doh_is_resolve_error((int)rc)) net_doh_failed();
+            net_doh_failed(msg->easy_handle, (int)rc);
             curl_multi_remove_handle(m, msg->easy_handle); // the connection stays with m, for the next request
             if (!c) continue;
             if (c->k > c->end) { // all of it came

@@ -1173,6 +1173,13 @@ static int ends_pkg(const char *name) {
     return n >= 4 && !strcasecmp(name + n - 4, ".pkg");
 }
 
+// The folder of one of an item's files: its own folders, as in the library, or `item` when it has none
+static void subdir_of(const char *path, const char *item, char *out, size_t len) {
+    const char *slash = strrchr(path, '/');
+    if (slash && slash > path) snprintf(out, len, "%.*s", (int)(slash - path), path);
+    else snprintf(out, len, "%s", item);
+}
+
 static int tb_queue_added(const char *key, const char *id, const char *title, int cached, int install, sbuf *out,
                           char *err, size_t errlen) {
     char path[256];
@@ -1195,7 +1202,6 @@ static int tb_queue_added(const char *key, const char *id, const char *title, in
                 item = it;
                 break;
             }
-            if (!item) item = it;
         }
     }
     if (!item) {
@@ -1213,9 +1219,9 @@ static int tb_queue_added(const char *key, const char *id, const char *title, in
     char pkg_name[256] = "";
     char folder[1024], subdir[512];
     dl_default_folder(folder, sizeof folder);
-    snprintf(subdir, sizeof subdir, "%s", itemname);
     long long need = 0, left = 0;
     int job_id = 0;
+    char refused[300] = "";
     for (const char *f = json_array_first(files); f; f = json_array_next(f)) {
         char fname[512] = "", shortname[256] = "";
         long long fid = json_num(json_find(f, "id"), -1);
@@ -1230,14 +1236,16 @@ static int tb_queue_added(const char *key, const char *id, const char *title, in
         }
         if (!install) {
             char jerr[300] = "";
+            subdir_of(fname, itemname, subdir, sizeof subdir);
             int jid = dl_add("torrents", item_id, fid, "", folder, subdir, shortname, fsize, &need, &left, jerr,
                              sizeof jerr);
-            if (jid < 0) {
+            if (jid == -2) {
                 sb_free(&b);
                 snprintf(err, errlen, "%s", jerr);
-                return jid == -2 ? 507 : 409;
+                return 507;
             }
-            if (!job_id) job_id = jid;
+            if (jid < 0) snprintf(refused, sizeof refused, "%s", jerr); // the other files still go
+            else if (!job_id) job_id = jid;
         }
     }
     sb_free(&b);
@@ -1276,10 +1284,90 @@ static int tb_queue_added(const char *key, const char *id, const char *title, in
         sb_puts(out, "}");
         return 200;
     }
+    if (!job_id) {
+        snprintf(err, errlen, "%s", refused[0] ? refused : "TorBox does not list its files yet: look in your library");
+        return 409;
+    }
     sb_printf(out, "{\"ok\":true,\"provider\":\"torbox\",\"id\":");
     sb_json_str(out, id);
     sb_printf(out, ",\"added\":true,\"queued\":true,\"job_id\":%d}", job_id);
     return 200;
+}
+
+#define PM_DEPTH 12       // folders in folders
+#define PM_FOLDERS_MAX 60 // folders asked for: each one is a call
+typedef struct {
+    int install, asked, job_id;
+    char folder[1024], token[33], refused[300];
+} pm_queue;
+
+static int pm_install(pm_queue *q, const char *file_id, const char *name, char *err, size_t errlen) {
+    inst_source src;
+    memset(&src, 0, sizeof src);
+    src.link = strdup(file_id);
+    if (!src.link) {
+        snprintf(err, errlen, "Out of memory.");
+        return 500;
+    }
+    snprintf(src.kind, sizeof src.kind, "pmfile");
+    snprintf(src.name, sizeof src.name, "%s", name);
+    sbuf b;
+    sb_init(&b);
+    int status = iq_add(&src, "", q->token, &b);
+    free(src.link);
+    char msg[300] = "";
+    if (status != 200) json_string(json_find(b.data, "error"), msg, sizeof msg);
+    sb_free(&b);
+    if (status == 200) return 200;
+    q->token[0] = 0;
+    snprintf(err, errlen, "%s", msg[0] ? msg : "This package could not be installed.");
+    return 409;
+}
+
+// Queues the files of a folder in the cloud and of those in it, or installs the first package found. 200, else what to answer.
+static int pm_queue_folder(pm_queue *q, const char *id, const char *subdir, int depth, char *err, size_t errlen) {
+    if (depth > PM_DEPTH || q->asked >= PM_FOLDERS_MAX) {
+        snprintf(q->refused, sizeof q->refused, "This item has too many folders: download it from your library");
+        return 200;
+    }
+    q->asked++;
+    sbuf b;
+    sb_init(&b);
+    int status = pm_list("folder", id, &b, err, errlen);
+    if (status != 200) {
+        sb_free(&b);
+        if (!err[0]) snprintf(err, errlen, "Premiumize could not list that folder");
+        return 502;
+    }
+    status = 200;
+    for (const char *f = json_array_first(json_find(b.data, "files")); f && status == 200 && !q->token[0]; f = json_array_next(f)) {
+        char fid[128] = "", name[256] = "", why[300] = "";
+        json_string(json_find(f, "id"), fid, sizeof fid);
+        json_string(json_find(f, "name"), name, sizeof name);
+        if (!fid[0]) continue;
+        if (q->install) {
+            if (ends_pkg(name)) status = pm_install(q, fid, name, err, errlen);
+            continue;
+        }
+        long long need = 0, left = 0;
+        int jid = dl_add("pmfile", 0, 0, fid, q->folder, subdir, name, json_num(json_find(f, "size"), 0), &need, &left, why, sizeof why);
+        if (jid == -2) {
+            snprintf(err, errlen, "%s", why);
+            status = 507;
+        } else if (jid < 0) snprintf(q->refused, sizeof q->refused, "%s", why); // the other files still go
+        else if (!q->job_id) q->job_id = jid;
+    }
+    for (const char *f = json_array_first(json_find(b.data, "folders")); f && status == 200 && !q->token[0]; f = json_array_next(f)) {
+        char fid[128] = "", name[256] = "", below[512];
+        json_string(json_find(f, "id"), fid, sizeof fid);
+        json_string(json_find(f, "name"), name, sizeof name);
+        sanitize_name(name);
+        if (!fid[0] || !name[0]) continue;
+        if (snprintf(below, sizeof below, "%s/%s", subdir, name) >= (int)sizeof below) continue;
+        status = pm_queue_folder(q, fid, below, depth + 1, err, errlen);
+    }
+    sb_free(&b);
+    return status;
 }
 
 static int pm_queue_added(const char *transfer_id, const char *title, int install, sbuf *out, char *err, size_t errlen) {
@@ -1302,117 +1390,38 @@ static int pm_queue_added(const char *transfer_id, const char *title, int instal
         break;
     }
     sb_free(&tb);
-    char folder[1024];
-    dl_default_folder(folder, sizeof folder);
-    char subdir[512];
+    if (!file_id[0] && !folder_id[0]) {
+        snprintf(err, errlen, "Premiumize is still preparing this transfer: it will appear in your library when ready");
+        return 409;
+    }
+    pm_queue q;
+    memset(&q, 0, sizeof q);
+    q.install = install;
+    dl_default_folder(q.folder, sizeof q.folder);
+    char subdir[256];
     snprintf(subdir, sizeof subdir, "%s", title && title[0] ? title : "download");
     sanitize_name(subdir);
-    if (file_id[0]) {
-        if (install) {
-            inst_source src;
-            memset(&src, 0, sizeof src);
-            src.link = calloc(1, 160);
-            if (!src.link) {
-                snprintf(err, errlen, "Out of memory.");
-                return 500;
-            }
-            snprintf(src.kind, sizeof src.kind, "pmfile");
-            snprintf(src.link, 160, "%s", file_id);
-            snprintf(src.name, sizeof src.name, "%s", subdir);
-            char token[33];
-            sbuf ib;
-            sb_init(&ib);
-            int is = iq_add(&src, "", token, &ib);
-            free(src.link);
-            if (is != 200) {
-                char msg[300] = "";
-                json_string(json_find(ib.data, "error"), msg, sizeof msg);
-                sb_free(&ib);
-                snprintf(err, errlen, "%s", msg[0] ? msg : "This package could not be installed.");
-                return 409;
-            }
-            sb_free(&ib);
-            sb_printf(out, "{\"ok\":true,\"provider\":\"premiumize\",\"id\":");
-            sb_json_str(out, transfer_id);
-            sb_puts(out, ",\"added\":true,\"queued\":true,\"install\":true,\"token\":");
-            sb_json_str(out, token);
-            sb_puts(out, "}");
-            return 200;
-        }
+    if (!file_id[0]) st = pm_queue_folder(&q, folder_id, subdir, 0, err, errlen);
+    else if (install) st = pm_install(&q, file_id, subdir, err, errlen);
+    else { // without a name: the download takes the one Premiumize has for the file
         long long need = 0, left = 0;
-        int jid = dl_add("pmfile", 0, 0, file_id, folder, subdir, subdir, 0, &need, &left, err, errlen);
-        if (jid < 0) return jid == -2 ? 507 : 409;
-        sb_printf(out, "{\"ok\":true,\"provider\":\"premiumize\",\"id\":");
-        sb_json_str(out, transfer_id);
-        sb_puts(out, ",\"added\":true,\"queued\":true,\"job_id\":");
-        sb_printf(out, "%d}", jid);
-        return 200;
+        q.job_id = dl_add("pmfile", 0, 0, file_id, q.folder, subdir, "", 0, &need, &left, err, errlen);
+        st = q.job_id == -2 ? 507 : q.job_id < 0 ? 409 : 200;
     }
-    if (folder_id[0]) {
-        sbuf fb;
-        sb_init(&fb);
-        char ferr[300] = "";
-        int fs = pm_list("folder", folder_id, &fb, ferr, sizeof ferr);
-        if (fs != 200) {
-            sb_free(&fb);
-            snprintf(err, errlen, "%s", ferr[0] ? ferr : "Premiumize could not list that folder");
-            return 502;
-        }
-        for (const char *f = json_array_first(json_find(fb.data, "files")); f; f = json_array_next(f)) {
-            char fid[128] = "", fname[256] = "";
-            long long fsize = json_num(json_find(f, "size"), 0);
-            json_string(json_find(f, "id"), fid, sizeof fid);
-            json_string(json_find(f, "name"), fname, sizeof fname);
-            if (!fid[0]) continue;
-            if (install && !ends_pkg(fname)) continue;
-            if (install) {
-                inst_source src;
-                memset(&src, 0, sizeof src);
-                src.link = calloc(1, 160);
-                if (!src.link) {
-                    sb_free(&fb);
-                    snprintf(err, errlen, "Out of memory.");
-                    return 500;
-                }
-                snprintf(src.kind, sizeof src.kind, "pmfile");
-                snprintf(src.link, 160, "%s", fid);
-                snprintf(src.name, sizeof src.name, "%s", fname);
-                char token[33];
-                sbuf ib;
-                sb_init(&ib);
-                int is = iq_add(&src, "", token, &ib);
-                free(src.link);
-                sb_free(&fb);
-                if (is != 200) {
-                    sb_free(&ib);
-                    snprintf(err, errlen, "This package could not be installed.");
-                    return 409;
-                }
-                sb_free(&ib);
-                sb_printf(out, "{\"ok\":true,\"provider\":\"premiumize\",\"id\":");
-                sb_json_str(out, transfer_id);
-                sb_puts(out, ",\"added\":true,\"queued\":true,\"install\":true,\"token\":");
-                sb_json_str(out, token);
-                sb_puts(out, "}");
-                return 200;
-            }
-            long long need = 0, left = 0;
-            char jerr[300] = "";
-            int jid = dl_add("pmfile", 0, 0, fid, folder, subdir, fname, fsize, &need, &left, jerr, sizeof jerr);
-            if (jid < 0) {
-                sb_free(&fb);
-                snprintf(err, errlen, "%s", jerr);
-                return jid == -2 ? 507 : 409;
-            }
-        }
-        sb_free(&fb);
-        sb_printf(out, "{\"ok\":true,\"provider\":\"premiumize\",\"id\":");
-        sb_json_str(out, transfer_id);
-        sb_puts(out, ",\"added\":true,\"queued\":true,\"job_id\":0}");
-        return 200;
+    if (st != 200) return st;
+    if (install ? !q.token[0] : !q.job_id) {
+        snprintf(err, errlen, "%s", q.refused[0] ? q.refused : install ? "No .pkg file in this torrent to install" : "There are no files in this torrent");
+        return 409;
     }
-    snprintf(err, errlen, "Premiumize is still preparing this transfer: it will appear in your library when ready");
-    return 409;
+    sb_puts(out, "{\"ok\":true,\"provider\":\"premiumize\",\"id\":");
+    sb_json_str(out, transfer_id);
+    sb_puts(out, ",\"added\":true,\"queued\":true");
+    if (install) {
+        sb_puts(out, ",\"install\":true,\"token\":");
+        sb_json_str(out, q.token);
+        sb_puts(out, "}");
+    } else sb_printf(out, ",\"job_id\":%d}", q.job_id);
+    return 200;
 }
 
 int search_add(const char *provider, const char *hash, const char *magnet, const char *name, int cached, const char *action,
@@ -1442,6 +1451,7 @@ int search_add(const char *provider, const char *hash, const char *magnet, const
         return 401;
     }
     char id[128] = "", err[300] = "", selerr[300] = "";
+    int waits = 0;
     if (p == PROV_TORBOX) {
         char base[256], url[512];
         snprintf(base, sizeof base, "%s", tb_base());
@@ -1458,22 +1468,23 @@ int search_add(const char *provider, const char *hash, const char *magnet, const
         sb_init(&b);
         char cerr[200] = "";
         int status = 0;
+        const int64_t began = plat_now_ms();
         for (int attempt = 0; attempt < 2; attempt++) {
             b.len = 0;
             if (b.data) b.data[0] = 0;
             status = net_multipart(url, key, fields, nf, 20000, &b, cerr, sizeof cerr);
             if (status == 0 || status >= 500) {
-                if (attempt == 0) plat_sleep_ms(300);
+                if (attempt || plat_now_ms() - began > 5000) break; // no second wait of 20 s: the app is waiting too
+                plat_sleep_ms(300);
                 continue;
             }
             break;
         }
         if (status == 200 && b.data && json_bool(json_find(b.data, "success")) == 1) {
             const char *d = json_find(b.data, "data");
-            if (d && !json_str_or_num(json_find(d, "torrent_id"), id, sizeof id)) {
-            } else if (d) {
-                json_str_or_num(json_find(d, "queued_id"), id, sizeof id);
-            }
+            // one of the two: the torrent's id, or the one it has while it waits for a free place
+            if (d && !json_str_or_num(json_find(d, "torrent_id"), id, sizeof id))
+                waits = json_str_or_num(json_find(d, "queued_id"), id, sizeof id);
             if (!id[0]) snprintf(err, sizeof err, "TorBox did not give the item's id");
         } else {
             char detail[200] = "";
@@ -1542,7 +1553,10 @@ int search_add(const char *provider, const char *hash, const char *magnet, const
     char key2[256];
     cred_get(p, key2, sizeof key2);
     int status;
-    if (p == PROV_TORBOX) status = tb_queue_added(key2, id, name, cached, install, out, err, sizeof err);
+    if (waits) {
+        status = 409;
+        snprintf(err, sizeof err, "TorBox starts it when you have a free slot. You will find it in your library then.");
+    } else if (p == PROV_TORBOX) status = tb_queue_added(key2, id, name, cached, install, out, err, sizeof err);
     else status = pm_queue_added(id, name, install, out, err, sizeof err);
     memset(key2, 0, sizeof key2);
     if (status != 200) {

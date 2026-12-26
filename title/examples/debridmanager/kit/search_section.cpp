@@ -451,7 +451,7 @@ private:
 	void rebuild_visible() {
 		visible_.clear();
 		for (const sr::Hit &h : reply_.hits)
-			if (sr::hit_matches(h, query_, quick_))
+			if (sr::shown(h, query_, quick_, request_query_, request_platform_))
 				visible_.push_back(&h);
 		matches_ = static_cast<int>(visible_.size());
 		sr::arrange(visible_, cached_only_now());
@@ -475,6 +475,12 @@ private:
 			                        } else if (r.ok) {
 				                        std::string msg;
 				                        const char *pt = lib::provider_title(p);
+				                        const std::string choose = r.json.str("select_error");
+				                        if (!choose.empty()) {
+					                        context_.toasts.push("Added to Real-Debrid, but it does not download yet: choose its files on real-debrid.com (" + choose + ")", ToastKind::Error, 6.0f);
+					                        pending_.erase(hash);
+					                        return;
+				                        }
 				                        if (p == lib::Provider::RealDebrid)
 					                        msg = "Added to Real-Debrid";
 				                        else if (action == "install")
