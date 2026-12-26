@@ -138,7 +138,9 @@ already true because of the old one).
   package that was just chosen says after 12 seconds that it is not ready yet.
 - All calls share one queue of 8 a second, below AllDebrid's limits of 12 a second and 600 a minute. HTTP 429 and 503 hold every
   call back.
-- Not included: adding torrents or links, and choosing between the qualities of a streaming video. Do that on alldebrid.com.
+- A result of the search is added with its magnet. AllDebrid has no call that says what it already has, so nothing is said
+  about that in the search, and the torrent is downloaded or installed from the library.
+- Not included: adding links, and choosing between the qualities of a streaming video. Do that on alldebrid.com.
 
 ## Speed
 
@@ -800,6 +802,11 @@ and `/user`), `DEBRID_TEST_APP_DB`, `DEBRID_TEST_VERIFY_MS`, `DEBRID_TEST_SETTLE
 
 ## Security notes
 
+- Host names on the internet are looked up through DNS over HTTPS at Cloudflare or Google when one of them answers, else with
+  the console's own DNS. They see the names of the servers the app talks to, not what is asked there. Names and addresses on
+  your own network are never sent to them.
+- What you type in Search goes to Knaben and BTDigg, without anything that says who you are; the hashes of the results go to
+  TorBox or Premiumize when that is the chosen service.
 - The service listens on `127.0.0.1` only: only programs on the console can reach it, and there is no page for a phone
   or browser. (A host build can be opened to the network with `DEBRID_LISTEN_ANY=1` for debugging; that switch is compiled
   out of the console payload.) It has no password, and no key is ever sent out.
@@ -895,6 +902,7 @@ src/torbox.c     TorBox client and its part of the sign-in
 src/realdebrid.c Real-Debrid client, its sign-in and the token renewal
 src/premiumize.c Premiumize client and its part of the sign-in
 src/alldebrid.c  AllDebrid client and its part of the sign-in
+src/search.c     the live search: asking Knaben and BTDigg, what TorBox and Premiumize already have, adding a result
 src/accounts.c   who is signed in where, asked in the background; which sign-in is no longer accepted
 src/dl.c         queue and downloads: curl_multi on one thread, connection control, link refresh, resume
 src/stream.c     serves a package to the console's installer: reads ahead from the service, renews its link
@@ -924,7 +932,11 @@ APIs used:
 - Premiumize: `POST /token` (sign-in); `/api/account/info`, `/api/folder/list`, `/api/item/details`,
   `/api/transfer/list`, `/api/transfer/directdl`.
 - AllDebrid: `/v4.1/pin/get`, `/v4/pin/check` (sign-in); `/v4/user`, `/v4.1/magnet/status`, `/v4/magnet/files`, `/v4/user/links`,
-  `/v4/link/unlock`, `/v4/link/delayed`.
+  `/v4/link/unlock`, `/v4/link/delayed`, `/v4/magnet/upload` (search).
+- Search: Knaben (`POST /v1`) and BTDigg (its result page); TorBox `GET` and `POST /torrents/checkcached` and
+  `POST /torrents/createtorrent`, Real-Debrid `/torrents/addMagnet` and `/torrents/selectFiles/{id}`, Premiumize
+  `/api/cache/check` and `/api/transfer/create`.
+- DNS over HTTPS: 1.1.1.1 and 1.0.0.1 (Cloudflare), 8.8.8.8 and 8.8.4.4 (Google).
 - GitLab: the latest releases of this project (update check, `api/v4/projects/90242554/releases`) and its assets `PPSA83626.zip`, `PPSA83626.zip.sha256` and `SHA256SUMS`, from gitlab.com only.
 - ShadowMountPlus: `POST /api/v1/scan` with `{"reset_attempts":true}` after a title update (best effort); for installing:
   `version`, `packages`, `packages/icon`, `packages/queue`, `sources/install`, `games/info`,

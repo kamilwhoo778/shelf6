@@ -243,6 +243,26 @@ SceneSetup frametime_overlay(const SceneEnv &env) {
 	return setup;
 }
 SceneSetup library_premiumize(const SceneEnv &env) { return library(env, SectionId::Premiumize, true); }
+// debrid-manager: the live search, with made-up results. TorBox says what it has; AllDebrid has no such check
+const char *const kSearchHits =
+    R"({"ok":true,"query":"","platform":"ps5","provider":"%P","cached_from_cache":false,"generated_at":1798243200,"stale":false,"sources":{"knaben":"ok","btdig":"skipped"},"hits":[)"
+    R"({"hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","title":"Harbor Tales v01.080 PS5 PKG","size":52000000000,"seeders":184,"date":"2026-12-24","source":"knaben","origin":"Sample","magnet":"magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","files":["PPSA01234-base.pkg"],"checked":%C,"cached":%C},)"
+    R"({"hash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","title":"Lantern Road Deluxe Edition with a rather long name that has to be cut somewhere PS5","size":38654705664,"seeders":97,"date":"2026-12-20","source":"knaben","origin":"Sample","magnet":"magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","files":[],"checked":%C,"cached":%C},)"
+    R"({"hash":"cccccccccccccccccccccccccccccccccccccccc","title":"Paper Comet PS5","size":9663676416,"seeders":12,"date":"2026-11-02","source":"btdig","origin":"","magnet":"magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc","files":[],"checked":%C,"cached":false}]})";
+SceneSetup live_search(const SceneEnv &env, const char *provider, bool checks) {
+	std::string hits = kSearchHits;
+	for (const auto &[mark, with] : {std::pair<std::string, std::string>{"%P", provider}, {"%C", checks ? "true" : "false"}})
+		for (size_t at = hits.find(mark); at != std::string::npos; at = hits.find(mark))
+			hits.replace(at, mark.size(), with);
+	return library(env, SectionId::Search, true, [hits](FixtureService &s) { s.body("search?", hits); },
+	               [checks](Snapshot &s) {
+		               if (!checks)
+			               s.status.value = parse(R"({"ok":true,"providers":{"alldebrid":{"logged_in":true}}})");
+	               });
+}
+SceneSetup search_torbox(const SceneEnv &env) { return live_search(env, "torbox", true); }
+SceneSetup search_alldebrid(const SceneEnv &env) { return live_search(env, "alldebrid", false); }
+
 SceneSetup library_alldebrid(const SceneEnv &env) { return library(env, SectionId::AllDebrid, true); }
 SceneSetup library_realdebrid(const SceneEnv &env) { return library(env, SectionId::RealDebrid, true); }
 SceneSetup library_loading(const SceneEnv &env) {
@@ -618,6 +638,9 @@ SceneSetup downloads_deleting(const SceneEnv &env) { return downloads_history(en
 	DM_SCENE_AT("frametime-overlay", "L3 + R3 held for a second: the frame-time readout top right (average, worst, a missed 16.7 ms flag) over the library", "", 300, frametime_overlay) \
 	DM_SCENE("library-details", "TorBox details panel of the long-named entry: Download all, As one ZIP and its files", "cross,down,down,right,cross", library_torbox) \
 	DM_SCENE("library-search", "Search with the on-screen keyboard: pkg typed, matches filtered live", "cross,triangle,up,left,cross,down,left,left,cross,left,left,left,cross", library_torbox) \
+	DM_SCENE("search-torbox", "Live search for TorBox: what it already has can be installed or downloaded at once", "cross,down,down,right,cross,down", search_torbox) \
+	DM_SCENE("search-alldebrid", "Live search for AllDebrid: no cache checks, a result is added to the account", "cross,down,down,right,cross,down", search_alldebrid) \
+	DM_SCENE("search-providers", "Live search: the choice of the service with all four signed in", "cross,right,cross", search_torbox) \
 	DM_SCENE("library-alldebrid", "AllDebrid: torrents and saved links, View files of a torrent whose files are asked for", "cross,down,cross", library_alldebrid) \
 	DM_SCENE("library-premiumize", "Premiumize: cloud folders as download groups, View files of the Aurora group", "cross,down,cross", library_premiumize) \
 	DM_SCENE("library-realdebrid", "Real-Debrid: torrents and history in one library", "cross,right", library_realdebrid) \

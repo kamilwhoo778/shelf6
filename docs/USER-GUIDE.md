@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Getting started](GETTING-STARTED.md)
 
-Everything is done with the controller. Up and down on the list of sections on the left choose a section: first the services you are signed in to (TorBox, Real-Debrid, Premiumize, AllDebrid), then Downloads, Install and Settings. Services you do not use are not in the list; **Settings → Accounts** always shows all four, and that is where you add one or sign out. **L1** and **R1** switch the pages of Settings (Accounts, Downloads, Display, Service and updates, About), wherever the focus is, and do nothing in the other sections. The bar at the bottom of the screen always shows what each button does right now. **✕** selects, **○** closes a panel or dialog or, on a screen, moves back to the list of sections, and **OPTIONS** opens the menu (it can close the app).
+Everything is done with the controller. Up and down on the list of sections on the left choose a section: first the services you are signed in to (TorBox, Real-Debrid, Premiumize, AllDebrid), then Search, Downloads, Install and Settings. Services you do not use are not in the list; **Settings → Accounts** always shows all four, and that is where you add one or sign out. **L1** and **R1** switch the pages of Settings (Accounts, Downloads, Display, Service and updates, About), wherever the focus is, and do nothing in the other sections. The bar at the bottom of the screen always shows what each button does right now. **✕** selects, **○** closes a panel or dialog or, on a screen, moves back to the list of sections, and **OPTIONS** opens the menu (it can close the app).
 
 **△** and **□** also work while the list of sections has the focus: in the library of a service they open Search and Sort, **△** clears finished downloads in Downloads and looks again in Install, and the bar at the bottom shows which are available.
 
@@ -22,6 +22,17 @@ Open one of your services. Each has one library: TorBox combines torrents, web a
 Your whole library loads by itself, page after page, for every connected service: there is nothing to press and no Load more. A line at the end of the cards reads "Loading your library… N so far" until the last page has arrived, and search and the filters take in each page as it comes. If a page fails, what has loaded stays, the library says which service stopped, and **Options → Refresh library** goes on from that page. When a service no longer accepts the sign-in, a red dot appears beside it in the list on the left, and its screen shows a card that takes you to **Settings → Accounts** to sign in again.
 
 The library refreshes itself while you look at it, so a download you add in the cloud shows up without pressing anything. When you select a service and its list is more than a minute old, every couple of minutes while it is on screen, and when the app comes back to the front, it asks for what is new (sorted by date with the newest first, new entries go to the top); a short note such as "2 new in TorBox" says so, and a small line under the entry count tells how fresh the list is ("Updated just now", "Updated 3 min ago"). Every quarter of an hour it also reads the whole list again in the background, which is when an item you deleted in the cloud disappears. Your place stays where it is: the card you are on, an open panel, the search and the sort are not touched. If a refresh fails it says nothing and tries again at the next round. **Options → Refresh library** reloads everything at once.
+
+## Search for games
+
+**Search**, below your services, looks for games on the internet instead of in your library. It is there when you are signed in to at least one service.
+
+- **What it asks.** A name or a title ID is looked up on Knaben and BTDigg, two public search engines for torrents. Without a name, a filter alone lists what fits it. Debrid Manager has no games of its own and cannot check what others offer there: only add what you are allowed to download.
+- **Filters.** PS4, PS5, FPKG, PKG and PPSA are part of the question here: turning one on searches again.
+- **Where it goes.** With more than one service, choose at the top which one gets what you add. The app remembers it.
+- **Cached only.** For TorBox and Premiumize the app asks which results they already have. Those can be downloaded or installed straight away with ✕; with **Cached only** on you see nothing else. Real-Debrid and AllDebrid have no such check, so the switch is off for them.
+- **Everything else is added to your service**, which downloads it first. It appears in that service's library, and from there you download or install it.
+- **△** on a result shows its details, **□** searches again.
 
 ## Download and manage files
 
