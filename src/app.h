@@ -99,11 +99,19 @@ int net_is_torbox_cdn(const char *url); // the servers each service gives files 
 int net_is_rd_cdn(const char *url);
 int net_is_pm_cdn(const char *url);
 int net_is_ad_cdn(const char *url);
+// Never more connections to these services, for downloads (dl.c) and streams (stream.c) alike.
+#define CONNS_PM 8 // measured on the console without one refused request
+#ifndef CONNS_AD
+#define CONNS_AD 6 // not measured yet; a measuring build gives another number
+#endif
 void net_host_of(const char *url, char *out, size_t len);
 // method "GET" or "POST" (form = x-www-form-urlencoded body); bearer may be NULL; total gets X-Total-Count (or -1).
 // Returns the HTTP status, 0 on a transport error (err set).
 int net_request(const char *method, const char *url, const char *bearer, const char *form, sbuf *body,
                 long long *total, char *err, size_t errlen);
+// The same without the count, for an answer that is of no use after timeout_ms.
+int net_request_within(const char *method, const char *url, const char *bearer, const char *form, long timeout_ms, sbuf *body,
+                       char *err, size_t errlen);
 int net_get_within(const char *url, long timeout_ms, sbuf *body); // a GET without an account; the HTTP status, 0 = no answer
 // POST with a JSON body and no account: returns the HTTP status (0 = no answer, err set).
 int net_json(const char *url, const char *json, sbuf *body, char *err, size_t errlen);
@@ -170,6 +178,14 @@ int ad_check_key(const char *key, sbuf *user, char *err, size_t errlen);
 // {"ok":true,"page","total","data":[...]}. Page 1 asks AllDebrid, the others come from the list page 1 got. Returns the HTTP status.
 int ad_list(const char *what, int page, int limit, sbuf *out, char *err, size_t errlen);
 int ad_files(const char *id, sbuf *out, char *err, size_t errlen); // one torrent: {"ok":true,"id","files":[...]}. Returns the HTTP status.
+// A link of AllDebrid's lists -> a direct link (+ file name). A link it still has to prepare is asked for every 5 s, for wait_s at
+// most, while keep_on(ud) says so (NULL: until the service stops). keep_on is called only then, first at once and then every 100 ms.
+// 0 ok, -1 with err ("" when keep_on ended it); *permanent: trying again will not help.
+int ad_unlock(const char *link, int wait_s, int (*keep_on)(void *), void *ud, char *url, size_t urllen, char *name, size_t namelen,
+              int *permanent, char *err, size_t errlen);
+#define AD_PREPARING "AllDebrid is preparing this file" // what is said meanwhile
+#define AD_PATIENT_S 120 // how long a download or an install in the queue waits for that
+#define AD_PRESSED_S 12  // ... and someone who just pressed a button: the app gives up after 20
 void ad_forget(void); // the account changed or is gone: the lists and files kept in memory go, also one that is on its way
 
 // ---- signing in with a device code (signin.c; each service's part is in its own file) ----
@@ -294,7 +310,7 @@ int arc_unpack(const char *dir, const char *key, const char *password, int delet
 
 // ---- downloads (dl.c) ----
 void dl_init(int workers);
-// kind: "torrents", "webdl", "usenet", "url", "rd" (a Real-Debrid hoster link), "pm" (a hoster link Premiumize
+// kind: "torrents", "webdl", "usenet", "url", "rd" (a Real-Debrid hoster link), "ad" (a link of AllDebrid's), "pm" (a hoster link Premiumize
 // downloads directly: file_id = which entry of its answer, -1 = the first) or "pmfile" (a file in the Premiumize
 // cloud: url = its id). Returns the job id or -1 (err set).
 int dl_add(const char *kind, long long item_id, long long file_id, const char *url, const char *folder,
@@ -375,13 +391,16 @@ int http_send_raw(int fd, const void *data, size_t len); // 0 = all sent
 void api_handle(http_req *req);
 
 // ---- streaming to the PS5 package installer (stream.c) ----
-// Where a package comes from: a link as /api/install takes it (kind rd, pm, pmfile, url or a TorBox kind), or, with local,
+// Where a package comes from: a link as /api/install takes it (kind rd, pm, pmfile, ad, url or a TorBox kind), or, with local,
 // a file on this console (link is its path).
 typedef struct {
     char kind[12], *link, name[256];
     int local;
+    int patient; // a link AllDebrid has to prepare first: 1 waits AD_PATIENT_S for it, 0 AD_PRESSED_S
+    int (*keep_on)(void *); // ... while this says so (see ad_unlock); may be NULL
+    void *ud;
 } inst_source;
-// Makes a link servable at /stream/<token>/<name> (kind rd, ad, url, or a TorBox kind with link "item:file");
+// Makes a link servable at /stream/<token>/<name> (kind rd, pm, pmfile, ad, url, or a TorBox kind with link "item:file");
 // name may be NULL (the provider's or the link's name). out gets the stream as JSON, token_out (33) its token.
 int stream_create(const char *kind, const char *link, const char *name, sbuf *out, char *token_out, char *err,
                   size_t errlen);
@@ -409,7 +428,7 @@ void stream_view_json(const stream_view *v, sbuf *out); // an entry of /api/stre
 // A finished/failed install or idle stream, by token or its first 8 characters; force also stops a running one.
 int stream_remove(const char *id, int force);
 // The direct link, the size and (when it says one) the name behind a link, for reading a part of the file. Makes no stream.
-int stream_resolve(const char *kind, const char *link, char *direct, size_t dlen, char *name, size_t nlen, int64_t *size,
+int stream_resolve(const inst_source *src, char *direct, size_t dlen, char *name, size_t nlen, int64_t *size,
                    char *err, size_t errlen);
 void stream_handle(http_req *req); // GET/HEAD /stream/<token>/...
 void stream_list_json(sbuf *out, int first); // the streams that belong to no install in the queue, as entries of an array

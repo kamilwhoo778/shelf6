@@ -2,7 +2,7 @@
 # End-to-end test of the host build against tests/mock_torbox.py: signing in with a device code to each service,
 # lists, folder picker, downloads (multi-connection, single connection without Range, broken connections,
 # pause/resume, cancel, restart resume), Real-Debrid (token renewal, unrestricted links), Premiumize (the cloud,
-# transfers, direct links), AllDebrid (its sign-in and account, torrents with their files, saved links), the update check, title updates (a swap, refusals, rollback, waiting for the title,
+# transfers, direct links), AllDebrid (its sign-in and account, torrents with their files, saved links, links it has to prepare first), the update check, title updates (a swap, refusals, rollback, waiting for the title,
 # recovery after a crash), installing finished downloads through a stand-in for ShadowMountPlus (classification,
 # the queue, folders and images, guards, delete after install, auto-install, the allow-list, the console's own
 # installer without it), deleting downloaded files at the user's request (an Install item, a whole finished download, and what is refused),
@@ -52,7 +52,7 @@ mkdir -p "$work/inst/brew/PPSA83626/assets"
 cp "$here/build/host/pkg-installer" "$work/inst/brew/PPSA83626/assets/pkg-installer.elf"
 for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:$mport/ && break; sleep 0.1; done
 app_env=(TORBOX_API_BASE=http://127.0.0.1:$mport/v1/api RD_API_BASE=http://127.0.0.1:$mport/rest/1.0 RD_OAUTH_BASE=http://127.0.0.1:$mport/oauth/v2
-    PM_API_BASE=http://127.0.0.1:$mport PM_CLIENT_ID=pm-client-1 AD_API_BASE=http://127.0.0.1:$mport/ad DEBRID_SIGNIN_INTERVAL_MS=200 DEBRID_ACCOUNT_RETRY_MS=500
+    PM_API_BASE=http://127.0.0.1:$mport PM_CLIENT_ID=pm-client-1 AD_API_BASE=http://127.0.0.1:$mport/ad AD_DELAYED_POLL_MS=300 DEBRID_SIGNIN_INTERVAL_MS=200 DEBRID_ACCOUNT_RETRY_MS=500
     TORBOX_UPDATE_URL=http://127.0.0.1:$mport/gitlab/api/v4/projects/90242554/releases?per_page=5 TORBOX_APP_DIR=$work/app TORBOX_DOWNLOADS=$work/dl
     TORBOX_ROOTS=$work TORBOX_PORT=$port TORBOX_LOW_SPEED_TIME=2 TORBOX_STALL_MS=4000 TORBOX_RETRY_MAX_MS=500 TORBOX_LEGACY_PORT=0
     DEBRID_LOADER_PORT=$lport DEBRID_INSTALL_CONFIRM_MS=2500 TORBOX_INSTALL_QUIET_MS=1500 TORBOX_INSTALL_STALL_MS=6000 TORBOX_INSTALL_CANCEL_MS=2000 TORBOX_INSTALL_SAVE_MS=300
@@ -144,6 +144,7 @@ ok = len(data) == size and all(data[o:o + len(pat)] == pat[:len(data[o:o + len(p
 sys.exit(0 if ok else 1)
 EOF
 }
+verify_later() { for _ in $(seq $(($3 * 10))); do [[ -e $1 ]] && break; sleep 0.1; done; verify "$1" "$2"; } # file size seconds
 wait_status() { for _ in $(seq 50); do curl -s "$base/api/status" | grep -q "$1" && return 0; sleep 0.1; done; return 1; } # until the status holds this text (5 s)
 page_up() { curl -s -m 2 "$base/api/status" | grep -q providers; }
 acc() { get status | jq_ "d['providers']['$1'].get('$2')"; } # provider, field
@@ -419,6 +420,19 @@ check "PM: unsupported host fails readably" bash -c "curl -s $base/api/jobs | gr
 n=$(curl -s "http://127.0.0.1:$mport/control/stats" | jq_ 'd["pm_directdl"].get("https://unsupported.example/file/3", 0)')
 check "PM: unsupported host not retried ($n calls)" test "$n" -eq 1
 check "PM: queue file has no direct links" bash -c "! grep -q /pmfile/ $work/app/queue.tsv"
+conns_of() { grep -o "job $1: transfer .* conns=[0-9]*" "$work/app/log.txt" | grep -o '[0-9]*$' | tail -1; } # connections its last transfer may use
+pm_conns() { # CONNECTIONS CHOSEN IN SETTINGS: what a file of the cloud and a hoster link then get
+    post settings -d "connections=$1" > /dev/null
+    local a b
+    a=$(post download -d kind=pmfile --data-urlencode url=f1 -d "name=cap$1.mkv" --data-urlencode "folder=$work/dl/pm3" | jq_ 'd["id"]')
+    b=$(post download -d kind=pm --data-urlencode "url=https://1fichier.com/?PMAME" -d file_id=0 -d "name=cap$1.bin" --data-urlencode "folder=$work/dl/pm3" | jq_ 'd["id"]')
+    wait_job "$a" done 30 && wait_job "$b" done 30 && echo "$(conns_of "$a") $(conns_of "$b")"
+}
+was=$(get settings | jq_ 'd["connections"]')
+check "PM: never more than 8 connections, also when 32 are chosen" is "$(pm_conns 32)" "8 8"
+check "PM: ... and on Auto" is "$(pm_conns 0)" "8 8"
+check "PM: a setting below the cap is kept" is "$(pm_conns 4)" "4 4"
+post settings -d "connections=$was" > /dev/null
 post logout -d provider=premiumize > /dev/null
 check "PM: logout keeps TorBox" bash -c "test ! -e $work/app/premiumize-token.txt && test -e $work/app/torbox-key.txt"
 check "PM: lists refused after logout" bash -c "curl -s '$base/api/pm/folder' | grep -q 'not logged in'"
@@ -3579,7 +3593,7 @@ sleep 0.5
 post logout -d provider=alldebrid > /dev/null
 wait $late
 ctl ad_slow=0
-check "AD: a list that was on its way when the account was signed out is not shown" is "$(jq_ 'd.get("error")' < "$work/late.json")" "not logged in"
+check "AD: a list that was on its way when the account was signed out is not shown" is "$(jq_ 'd.get("error")' < "$work/late.json")" "not logged in to AllDebrid"
 check "AD: lists are refused after sign-out" is "$(ad_code magnets) $(ad_code links) $(ad_code 'files?id=4001') $(ad_code 'magnets?page=2')" "401 401 401 401"
 sign_in alldebrid ad
 n=$(ad_calls magnet/status) f=$(ad_ids | jq_ 'len(d)')
@@ -3589,6 +3603,114 @@ ctl ad_user=bad
 check "AD: a list with a refused key" is "$(ad_code magnets) $(acc alldebrid refused)" "401 True"
 ctl ad_user=ok
 check "AD: ... which is accepted again" wait_is False 5 acc alldebrid refused
+
+# ---------- downloads ----------
+ad_get() { # LINK NAME [more curl args]: queues that file of AllDebrid's, prints the job id
+    local link=$1 name=$2; shift 2
+    post download -d kind=ad --data-urlencode "url=https://alldebrid.com/f/$link" --data-urlencode "name=$name" --data-urlencode "folder=$work/dl/ad" "$@" | jq_ 'd.get("id", d.get("error"))'
+}
+unlocks() { curl -s "http://127.0.0.1:$mport/control/stats" | jq_ "d['ad_unlock'].get('https://alldebrid.com/f/$1', 0)"; }
+conns_of() { grep -o "job $1: transfer .* conns=[0-9]*" "$work/app/log.txt" | grep -o '[0-9]*$' | tail -1; } # connections its last transfer may use
+preparing="AllDebrid is preparing this file"
+id=$(ad_get COVER cover.jpg --data-urlencode "subdir=Pack/Extras/art")
+check "AD: a file of a torrent downloads" wait_job "$id" done 20
+check "AD: ... every byte right" verify "$work/dl/ad/Pack/Extras/art/cover.jpg" $((3 * 1048576))
+id=$(ad_get GAME "")
+check "AD: a link without a name is named by AllDebrid" wait_job "$id" done 20
+check "AD: ... every byte right too" verify "$work/dl/ad/game.pkg" $((16 * 1048576))
+for i in "$(ad_get ESCAPE escape1.bin --data-urlencode "subdir=../..")" "$(ad_get ESCAPE "../../escape2.bin")" "$(ad_get ESCAPE escape3.bin --data-urlencode $'subdir=/../a\\..\\../\x01b/')" "$(ad_get OUTSIDE "")"; do wait_job "$i" done 20 || true; done
+check "AD: a name with ../ stays inside the chosen folder" is "$(cd "$work" && find . -name '*escape[0-9]*' -o -name '*outside*' | LC_ALL=C sort | tr '\n' ' ')" \
+    "./dl/ad/_.._escape2.bin ./dl/ad/_.._outside.bin ./dl/ad/a/_b/escape3.bin ./dl/ad/escape1.bin "
+
+ctl ad_ttl=1
+id=$(ad_get SLOW slow-ad.bin)
+sleep 1.5
+post jobs/pause -d id="$id" > /dev/null
+wait_job "$id" paused 5 || true
+before=$(job_field "$id" done) n=$(unlocks SLOW)
+sleep 1
+post jobs/resume -d id="$id" > /dev/null
+check "AD: an expired direct link is asked for again" wait_job "$id" done 30
+check "AD: ... and the download goes on where it was ($before bytes, $n and then $(unlocks SLOW) links)" test "$before" -gt 1000000 -a "$(unlocks SLOW)" -gt "$n"
+check "AD: ... every byte right as well" verify "$work/dl/ad/slow-ad.bin" $((24 * 1048576))
+ctl ad_ttl=600
+
+# Links AllDebrid has to prepare first.
+ctl ad_delay=6
+id=$(ad_get COVER delayed.jpg)
+check "AD: a link that is prepared first says so" wait_is "$preparing" 5 job_field "$id" note
+check "AD: a link that is prepared first downloads in the end" wait_job "$id" done 20
+check "AD: ... and then no longer says that it is prepared ($(job_field "$id" note))" test "$(job_field "$id" note)" != "$preparing"
+ctl ad_hiccup=2; ctl ad_delay=2; n=$(unlocks COVER)
+id=$(ad_get COVER hiccup.jpg)
+wait_job "$id" done 20 || true
+check "AD: an error of AllDebrid's own does not end the wait for it" is "$(job_field "$id" state) $(($(unlocks COVER) - n))" "done 1"
+ctl ad_delay=9999
+soon() { python3 -I -c 'import sys,time; sys.exit(0 if time.time() - float(sys.argv[1]) < 1.5 else 1)' "$1"; } # since then no more than 1.5 s
+id=$(ad_get COVER cancelled.jpg)
+wait_is "$preparing" 5 job_field "$id" note || true
+t=$(python3 -I -c 'import time; print(time.time())')
+post jobs/cancel -d id="$id" > /dev/null
+for _ in $(seq 50); do case $(job_field "$id" state) in cancelled|None) break;; esac; sleep 0.1; done
+check "AD: cancel ends the wait for it" soon "$t"
+sleep 0.5; n=$(ad_calls link/delayed); sleep 1
+check "AD: ... and AllDebrid is not asked any more" is "$(ad_calls link/delayed)" "$n"
+id=$(ad_get COVER paused.jpg)
+wait_is "$preparing" 5 job_field "$id" note || true
+t=$(python3 -I -c 'import time; print(time.time())')
+post jobs/pause -d id="$id" > /dev/null
+wait_job "$id" paused 5 || true
+check "AD: pause ends the wait for it" soon "$t"
+post jobs/resume -d id="$id" > /dev/null
+wait_is "$preparing" 5 job_field "$id" note || true
+t=$(python3 -I -c 'import time; print(time.time())')
+kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
+check "AD: stopping the service ends the wait for it" soon "$t"
+ctl ad_delay=0
+start_app
+check "AD: ... and it goes on after the restart" verify_later "$work/dl/ad/paused.jpg" $((3 * 1048576)) 10
+ctl ad_delay=-1
+id=$(ad_get COVER notprepared.jpg)
+check "AD: a link AllDebrid could not prepare says so" wait_is "AllDebrid could not prepare this file: try again" 5 job_field "$id" err
+ctl ad_delay=0
+check "AD: ... and is asked for again" wait_job "$id" done 10
+kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
+start_app AD_DELAYED_POLL_MS=121000 # the two minutes are over before it could ask
+ctl ad_delay=1; n=$(unlocks COVER)
+id=$(ad_get COVER toolong.jpg)
+check "AD: two minutes are the most a download waits for it" wait_job "$id" failed 10
+check "AD: ... then it says what to do" is "$(job_field "$id" err) $(($(unlocks COVER) - n))" "AllDebrid is still preparing this file. Try again in a minute. 1"
+ctl ad_delay=0
+again
+
+# What AllDebrid says instead of a link: the text, and whether it is asked again.
+refused() { # WHAT IT ANSWERS: the job's text and the number of tries
+    local n id; n=$(unlocks README); ctl "ad_link=$1"
+    id=$(ad_get README "$1.txt")
+    wait_job "$id" failed 10 && echo "$(job_field "$id" err) ($(($(unlocks README) - n)))"
+    ctl ad_link=none
+}
+check "AD: a link that is gone fails once, readably" is "$(refused LINK_DOWN)" "This file is no longer available on its host (1)"
+check "AD: a video with several qualities says so and is not retried" is "$(refused streams)" "AllDebrid offers this video in several qualities. Choose one on alldebrid.com. (1)"
+check "AD: without premium it says so, once" is "$(refused MUST_BE_PREMIUM)" "This needs a premium AllDebrid account (1)"
+check "AD: a VPN says so, once" is "$(refused NO_SERVER)" "AllDebrid does not allow this connection (VPN or server) (1)"
+ctl ad_link=LINK_HOST_UNAVAILABLE
+id=$(ad_get README later.txt)
+check "AD: a host that is away for a moment says so" wait_is "This file's host is not available right now: try again later" 5 job_field "$id" err
+ctl ad_link=none
+check "AD: ... and is tried again" wait_job "$id" done 10
+
+ad_conns() { # CONNECTIONS CHOSEN IN SETTINGS: what a download then gets
+    post settings -d "connections=$1" > /dev/null
+    local id; id=$(ad_get GAME "cap$1.bin"); wait_job "$id" done 20 && conns_of "$id"
+}
+check "AD: never more than 6 connections, also when 32 are chosen" is "$(ad_conns 32) $(ad_conns 0)" "6 6"
+check "AD: a setting below the cap is kept" is "$(ad_conns 4)" 4
+post settings -d connections=0 > /dev/null
+ctl ad_ttl=0; id=$(ad_get GAME unfinished.bin); sleep 1 # one that stays in the queue file, with a direct link that does not work
+check "AD: no direct link or key in the queue file or the logs" bash -c "grep -q 'alldebrid.com/f/GAME' $work/app/queue.tsv && ! grep -qE 'adfile|ad-test-key' $work/app/queue.tsv $work/app/log.txt $work/app.log && ! curl -s $base/api/jobs | grep -q adfile"
+ctl ad_ttl=600
+post jobs/cancel -d id="$id" > /dev/null
 
 check "AD: key, PIN and its secret not in the logs or the status" bash -c "! curl -s $base/api/status | grep -qE 'ad-test-key|ad-key-of|ad-check|ADPN' && ! grep -qE 'ad-test-key|ad-key-of|ad-check|ADPN' $work/app/log.txt $work/app.log"
 post logout -d provider=alldebrid > /dev/null

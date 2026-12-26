@@ -56,10 +56,10 @@ typedef struct job {
     volatile int stop; // 1 = pause, 2 = cancel (delete the partial file)
     char kind[12];
     long long item_id, file_id;
-    char *url;    // kind "url": the link; "rd"/"pm": the hoster link Real-Debrid/Premiumize turns into a direct
+    char *url;    // kind "url": the link; "rd"/"pm"/"ad": the link Real-Debrid/Premiumize/AllDebrid turns into a direct
                   // link; "pmfile": the id of a file in the Premiumize cloud
-    char *direct; // kind "rd"/"pm"/"pmfile": the last direct link, kept in memory only: it expires
-    int max_conns; // the server's limit on connections per file (Real-Debrid's "chunks"), 0 = none
+    char *direct; // these four kinds (is_hoster): the last direct link, kept in memory only: it expires
+    int max_conns; // most connections for this file: Real-Debrid's "chunks", CONNS_PM or CONNS_AD; 0 = no limit
     char folder[1024], subdir[512], name[256], path[1800];
     int64_t total, done, start_done, started_ms, finished_ms;
     double speed, disk_speed;
@@ -1128,6 +1128,11 @@ static int congested_error(long code, CURLcode rc) {
 
 enum { T_OK, T_STOPPED, T_RETRY, T_FATAL, T_RELINK, T_NOSPACE };
 
+// A link that is turned into a direct one when the download starts, and again when that has expired.
+static int is_hoster(const char *kind) {
+    return !strcmp(kind, "rd") || !strcmp(kind, "pm") || !strcmp(kind, "pmfile") || !strcmp(kind, "ad");
+}
+
 static int transfer(job *j, const char *url, char *err, size_t errlen) {
     char final_url[4096], part[1900];
     xfer *x = calloc(1, sizeof *x);
@@ -1135,8 +1140,7 @@ static int transfer(job *j, const char *url, char *err, size_t errlen) {
     x->j = j;
     pthread_mutex_init(&x->state_lock, NULL);
     x->is_debrid = net_is_debrid_cdn(url) || !strcmp(j->kind, "torrents") || !strcmp(j->kind, "webdl") ||
-                   !strcmp(j->kind, "usenet") || !strcmp(j->kind, "rd") || !strcmp(j->kind, "pm") ||
-                   !strcmp(j->kind, "pmfile");
+                   !strcmp(j->kind, "usenet") || is_hoster(j->kind);
     x->stall_ms = test_env_int("TORBOX_STALL_MS", 30000);
     x->low_speed_time = test_env_int("TORBOX_LOW_SPEED_TIME", 20);
 
@@ -1920,7 +1924,17 @@ static void set_state(job *j, int st, const char *err) {
     pthread_mutex_unlock(&g_lock);
 }
 
-// Real-Debrid or Premiumize: a hoster link -> direct link; Premiumize's cloud: a file's id -> its download link.
+// ad_unlock() asks this while AllDebrid prepares the link: says so on the job, and goes on until it is paused or cancelled.
+static int job_waits(void *ud) {
+    job *j = ud;
+    pthread_mutex_lock(&g_lock);
+    if (strcmp(j->note, AD_PREPARING)) snprintf(j->note, sizeof j->note, "%s", AD_PREPARING);
+    const int on = !j->stop && !g_quit;
+    pthread_mutex_unlock(&g_lock);
+    return on;
+}
+
+// Real-Debrid, Premiumize or AllDebrid: a hoster link -> direct link; Premiumize's cloud: a file's id -> its download link.
 // The direct link is kept in memory only.
 static int hoster_resolve(job *j, char *url, size_t urllen, char *err, size_t errlen, int *permanent) {
     *permanent = 0;
@@ -1929,17 +1943,26 @@ static int hoster_resolve(job *j, char *url, size_t urllen, char *err, size_t er
         return 0;
     }
     char name[256] = "";
-    int chunks = 0;
+    int conns = CONNS_PM;
     const char *link = j->url ? j->url : "";
     int rc;
     if (!strcmp(j->kind, "pm")) rc = pm_unlock(link, j->file_id, url, urllen, name, sizeof name, permanent, err, errlen);
     else if (!strcmp(j->kind, "pmfile")) rc = pm_file_link(link, url, urllen, name, sizeof name, permanent, err, errlen);
-    else rc = rd_unrestrict(link, url, urllen, name, sizeof name, &chunks, permanent, err, errlen);
+    else if (!strcmp(j->kind, "ad")) {
+        conns = CONNS_AD;
+        rc = ad_unlock(link, AD_PATIENT_S, job_waits, j, url, urllen, name, sizeof name, permanent, err, errlen);
+        pthread_mutex_lock(&g_lock);
+        if (!strcmp(j->note, AD_PREPARING)) j->note[0] = 0;
+        pthread_mutex_unlock(&g_lock);
+    } else {
+        conns = 0;
+        rc = rd_unrestrict(link, url, urllen, name, sizeof name, &conns, permanent, err, errlen);
+    }
     if (rc) return -1;
     pthread_mutex_lock(&g_lock);
     free(j->direct);
     j->direct = strdup(url);
-    j->max_conns = chunks > 0 ? chunks : 0;
+    j->max_conns = conns > 0 ? conns : 0;
     if (!j->name[0]) {
         sanitize_name(name);
         snprintf(j->name, sizeof j->name, "%s", name[0] ? name : "download");
@@ -2424,8 +2447,7 @@ int dl_password(int id, const char *password) {
 static void run_job(job *j) {
     char err[300] = "", url[4096];
     char dir[1800];
-    int is_rd = !strcmp(j->kind, "rd") || !strcmp(j->kind, "pm") || !strcmp(j->kind, "pmfile"),
-        permanent = 0; // a link that is turned into a direct one when the download starts
+    int is_rd = is_hoster(j->kind), permanent = 0;
     int is_tb = !strcmp(j->kind, "torrents") || !strcmp(j->kind, "webdl") || !strcmp(j->kind, "usenet");
     for (int i = 0; is_rd && !j->name[0] && i < 3; i++) {
         if (i) sleep_job_ms(j, 3000);
@@ -2624,8 +2646,7 @@ void dl_init(int workers) {
 int dl_add(const char *kind, long long item_id, long long file_id, const char *url, const char *folder,
            const char *subdir, const char *name, long long size, long long *need, long long *left, char *err,
            size_t errlen) {
-    int is_pmfile = !strcmp(kind, "pmfile"),
-        is_rd = !strcmp(kind, "rd") || !strcmp(kind, "pm") || is_pmfile, is_url = !strcmp(kind, "url") || is_rd;
+    int is_pmfile = !strcmp(kind, "pmfile"), is_rd = is_hoster(kind), is_url = !strcmp(kind, "url") || is_rd;
     if (!is_url && strcmp(kind, "torrents") && strcmp(kind, "webdl") && strcmp(kind, "usenet")) {
         snprintf(err, errlen, "unknown kind");
         return -1;

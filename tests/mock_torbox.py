@@ -12,11 +12,16 @@ answer 429; /control/stats gives counts of unrestrict calls per link.
 Premiumize (same shapes as https://www.premiumize.me/api) under /api: account/info, folder/list, item/details,
 transfer/list, transfer/directdl; its sign-in under /token. Tokens in PM_TOKENS (at first "pm-test-token").
 Direct links /pmfile/<size>/<name>.
-AllDebrid (same shapes as https://docs.alldebrid.com) under /ad: v4/user, v4.1/magnet/status, v4/magnet/files, v4/user/links; its sign-in under v4.1/pin/get and v4/pin/check. Key
+AllDebrid (same shapes as https://docs.alldebrid.com) under /ad: v4/user, v4.1/magnet/status, v4/magnet/files, v4/user/links,
+v4/link/unlock, v4/link/delayed; its sign-in under v4.1/pin/get and v4/pin/check. Key
 "ad-test-key". Every answer is HTTP 200, an error too: {"status":"error","error":{"code","message"}}. Only a call over the limit
 is not. /control?ad_user=ok|free|trial says what the account is, =bad|blocked|banned refuses every call with AUTH_BAD_APIKEY,
 AUTH_BLOCKED or AUTH_USER_BANNED; /control?ad_busy=N makes the next N calls answer HTTP 429 and 503 in turn;
 ad_many=N adds N ready torrents; ad_slow=S makes its lists answer after S seconds; ad_files_down=1 makes v4/magnet/files fail.
+Its direct links are /adfile/<when it was given>/<size or "local">/<name>, and answer 403 after ad_ttl seconds. ad_file=NAME: every link
+is this file of MOCK_DIR; ad_link=<an error code>|streams|none: what unlocking answers instead of a link; ad_delay=N: a link has to be
+prepared first, and is ready when it has been asked for N times (-1: that fails, 0: at once); ad_hiccup=N: the next N of those
+questions get AllDebrid's general error.
 /control/stats counts the calls ("ad"), and gives the ids in each call for files ("ad_ids") and when each call came ("ad_times").
 
 Signing in with a device code (the only way the app accepts a key):
@@ -211,7 +216,8 @@ PM_TRANSFERS = [
      "file_id": None, "created_at": 1764300000},
 ]
 AD_KEY, AD_PIN, AD_CHECK = "ad-test-key", "ADPN", "ad-check-secret-1"
-AD = {"user": "ok", "busy": 0, "evil": 0, "many": 0, "slow": 0.0, "files_down": 0, "calls": {}, "ids": [], "times": []}
+AD = {"user": "ok", "busy": 0, "evil": 0, "many": 0, "slow": 0.0, "files_down": 0, "calls": {}, "ids": [], "times": [],
+      "ttl": 600.0, "file": "", "link": "", "delay": 0, "hiccup": 0, "waiting": {}, "ready": set(), "unlock": {}}  # waiting: id -> [link, times asked]
 ADL = "https://alldebrid.com/f/"
 
 
@@ -222,6 +228,9 @@ def ad_deep(levels):  # a file under that many folders
     return node
 
 
+# the last part of a link -> (file name, size, extra query for the direct link)
+AD_LINKS = {"README": ("readme.txt", 1000, ""), "COVER": ("cover.jpg", 3 * MIB, ""), "GAME": ("game.pkg", 16 * MIB, ""),
+            "ESCAPE": ("escape.bin", 3 * MIB, ""), "OUTSIDE": ("../../outside.bin", MIB, ""), "SLOW": ("slow-ad.bin", 24 * MIB, "?rate=1000000")}
 # (id, name, size, status, statusCode, downloaded or None, uploadDate, completionDate, the tree of files or None: left out of the answer)
 AD_MAGNETS = [
     (4001, "Pack", 5 * MIB, "Ready", 4, None, 1764000000, 1764000100, [
@@ -561,7 +570,48 @@ class Handler(BaseHTTPRequestHandler):
         if (method, path) == ("GET", "v4/user/links"):
             time.sleep(AD["slow"])
             return self.ad_ok({"links": AD_SAVED})
+        if (method, path) == ("POST", "v4/link/unlock"):
+            return self.ad_unlock(form.get("link", ""))
+        if (method, path) == ("POST", "v4/link/delayed"):
+            wait = AD["waiting"].get(form.get("id"))
+            if not wait:
+                return self.ad_fail("DELAYED_INVALID_ID", "This delayed link id is invalid")
+            if AD["hiccup"] > 0:
+                AD["hiccup"] -= 1
+                return self.ad_fail("GENERIC", "An error occurred")
+            wait[1] += 1
+            if AD["delay"] < 0:
+                return self.ad_ok({"status": 3, "time_left": 0})
+            if wait[1] < AD["delay"]:
+                return self.ad_ok({"status": 1, "time_left": 60})
+            AD["ready"].add(wait[0])
+            return self.ad_ok({"status": 2, "time_left": 0, "link": self.ad_direct(wait[0])[2]})
         return self.ad_fail("404", "Endpoint doesn't exist")
+
+    def ad_direct(self, link):  # its name, its size and a direct link
+        name, size, extra = AD_LINKS[link[len(ADL):]]
+        place = "%d" % size
+        if AD["file"]:
+            name, extra, place = AD["file"], "", "local"
+            size = os.path.getsize(os.path.join(os.environ["MOCK_DIR"], name))
+        return name, size, "http://%s/adfile/%.3f/%s/%s%s" % (self.headers.get("Host"), time.time(), place, quote(name.split("/")[-1]), extra)
+
+    def ad_unlock(self, link):
+        AD["unlock"][link] = AD["unlock"].get(link, 0) + 1
+        if AD["link"] not in ("", "streams"):
+            return self.ad_fail(AD["link"], "Message of " + AD["link"])
+        if not link.startswith(ADL) or link[len(ADL):] not in AD_LINKS:
+            return self.ad_fail("LINK_HOST_NOT_SUPPORTED", "This host or link is not supported")
+        name, size, direct = self.ad_direct(link)
+        out = {"link": direct, "host": "alldebrid", "filename": name, "streaming": [], "paws": False, "filesize": size, "id": "ad1", "hostDomain": "alldebrid.com"}
+        if AD["link"] == "streams":
+            out.update({"link": "", "streams": [{"id": "137+140", "ext": "mp4", "quality": 1080, "filesize": size, "name": "", "link": ""},
+                                                {"id": "22", "ext": "mp4", "quality": 720, "filesize": size, "name": "", "link": ""}]})
+        elif AD["delay"] and link not in AD["ready"]:
+            wid = 7000 + len(AD["waiting"])
+            AD["waiting"][str(wid)] = [link, 0]
+            out.update({"link": "", "delayed": wid})
+        return self.ad_ok(out)
 
     def ad_magnets(self):
         return AD_MAGNETS + [(9000 + i, "Many %d" % i, MIB, "Ready", 4, MIB, 1700000000 + i, 1700000000 + i,
@@ -603,6 +653,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.pm_api("GET", u.path, q, {})
         if u.path == "/v1/api/user/auth/device/start":
             return self.tb_signin_get(u.path[len("/v1/api/"):], q)
+        m = re.match(r"^/adfile/([\d.]+)/(\d+|local)/(.+)$", u.path)
+        if m:
+            if time.time() - float(m.group(1)) > AD["ttl"]:
+                return self.send_json(403, {"error": "link expired"})
+            return self.serve_local(unquote(m.group(3))) if m.group(2) == "local" else self.serve_file("/files/" + m.group(2), q)
         m = re.match(r"^/pmfile/(\d+)/", u.path)
         if m:
             return self.serve_file("/files/" + m.group(1), q)
@@ -665,9 +720,16 @@ class Handler(BaseHTTPRequestHandler):
                 AD["user"] = q["ad_user"]
             if "ad_busy" in q:
                 AD["busy"] = int(q["ad_busy"])
-            for key in ("many", "files_down"):
+            for key in ("many", "files_down", "delay", "hiccup"):
                 if "ad_" + key in q:
                     AD[key] = int(q["ad_" + key])
+            for key in ("file", "link"):
+                if "ad_" + key in q:
+                    AD[key] = q["ad_" + key].replace("none", "")
+            if "ad_delay" in q:
+                AD["ready"].clear()
+            if "ad_ttl" in q:
+                AD["ttl"] = float(q["ad_ttl"])
             if "ad_slow" in q:
                 AD["slow"] = float(q["ad_slow"])
             if "ad_signin_evil" in q:
@@ -702,7 +764,7 @@ class Handler(BaseHTTPRequestHandler):
                                         "pm_directdl": PM["directdl"], "rd_refresh": RD["refresh"],
                                          "rd_access": sorted(RD["access"]), "tb_app": SIGN_EXTRA["app"],
                                         "gitlab": GITLAB_HITS, "pkg": RD["pkg"], "ad": AD["calls"],
-                                        "ad_ids": AD["ids"], "ad_times": AD["times"]})
+                                        "ad_ids": AD["ids"], "ad_times": AD["times"], "ad_unlock": AD["unlock"]})
         m = re.match(r"^/rdpkg/(\d+)/(.+)$", u.path)
         if m:
             name = unquote(m.group(2))

@@ -310,7 +310,7 @@ static void route_stream_create(http_req *r) {
     sb_free(&b);
 }
 
-// What to install, from the form: kind rd/pm/pmfile/url with url=, or a TorBox kind with id= and file_id=; name=. The link is
+// What to install, from the form: kind rd/pm/pmfile/ad/url with url=, or a TorBox kind with id= and file_id=; name=. The link is
 // allocated: free_source() wipes and frees it. -1 when there is no memory.
 static int install_source(http_req *r, inst_source *s) {
     char id[32], file_id[32];

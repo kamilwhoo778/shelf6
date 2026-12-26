@@ -10,6 +10,10 @@
 // The library: /v4.1/magnet/status gives all torrents at once, but not what is in them: /v4/magnet/files does that, for 50 at a time.
 // /v4/user/links gives the saved links. What was read last is kept in memory, so that the pages after the first and the files of a
 // torrent, which do not change once it is ready, are not asked for again.
+//
+// A link of either becomes a direct one with /v4/link/unlock when a download or an install starts, never before. Some links AllDebrid
+// has to prepare first: then it gives a number instead, which /v4/link/delayed is asked about until the link is there. Direct links are
+// never stored or logged.
 #include "app.h"
 
 #include <pthread.h>
@@ -22,10 +26,12 @@
 #define AD_TRIES 4           // of a call that is answered with "too many"
 #define AD_LONGEST_QUEUE_MS 60000 // a turn further away than this means that the console's clock was set back
 #define AD_PIN_PAGE "https://alldebrid.com/pin/"
+#define NOT_LOGGED_IN "not logged in to AllDebrid"
 #define AD_IDS 50            // torrents in one call for files
 #define AD_MAX_FILES 1000    // torrents whose files are kept: as many as an AllDebrid account can hold
 #define AD_FILES_BUDGET_MS 10000 // a list waits this long for files (the app gives up after 20 s); the rest come with the next one
 #define AD_MAX_DEPTH 32      // levels of a torrent's tree
+#define AD_DELAYED_MS 5000   // between two questions about a link that is being prepared: AllDebrid asks for at least this
 
 static char g_base[256];
 static pthread_mutex_t g_rate_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -38,44 +44,53 @@ void ad_init(void) {
 
 // ---------- what an error means ----------
 
-static const char *code_text(const char *code) {
-    static const char *const table[][2] = {
-        {"AUTH_MISSING_APIKEY", "AllDebrid: sign in again"},
-        {"AUTH_BAD_APIKEY", "AllDebrid: sign in again"},
-        {"AUTH_BLOCKED", "AllDebrid wants you to confirm this new location. Open the e-mail it sent you, then try again."},
-        {"AUTH_USER_BANNED", "AllDebrid has blocked this account."},
-        {"ACCOUNT_INVALID", "AllDebrid does not allow this for your account"},
-        {"NO_SERVER", "AllDebrid does not allow this connection (VPN or server)"},
-        {"MAGNET_NO_SERVER", "AllDebrid does not allow this connection (VPN or server)"},
-        {"MUST_BE_PREMIUM", "This needs a premium AllDebrid account"},
-        {"MAGNET_MUST_BE_PREMIUM", "This needs a premium AllDebrid account"},
-        {"FREE_TRIAL_LIMIT_REACHED", "AllDebrid's free trial is used up (7 days or 25 GB), or does not include this host"},
-        {"MAINTENANCE", "AllDebrid is being maintained: try again later"},
-        {"GENERIC", "AllDebrid had an error: try again"},
-        {"404", "AllDebrid does not know this request"},
-        {"LINK_IS_MISSING", "AllDebrid got no link"},
-        {"BAD_LINK", "AllDebrid does not accept this link"},
-        {"LINK_HOST_NOT_SUPPORTED", "AllDebrid does not support this host"},
-        {"LINK_NOT_SUPPORTED", "AllDebrid does not support this link"},
-        {"LINK_DOWN", "This file is no longer available on its host"},
-        {"LINK_PASS_PROTECTED", "This link is protected with a password"},
-        {"LINK_HOST_UNAVAILABLE", "This file's host is not available right now: try again later"},
-        {"LINK_TOO_MANY_DOWNLOADS", "Too many downloads from this host at once: try again when one has finished"},
-        {"LINK_HOST_FULL", "AllDebrid has no room for this host right now: try again later"},
-        {"LINK_HOST_LIMIT_REACHED", "You have reached AllDebrid's download limit for this host"},
-        {"LINK_TEMPORARY_UNAVAILABLE", "This file is not available on its host right now: try again later"},
-        {"LINK_ERROR", "AllDebrid could not unlock this link"},
-        {"DELAYED_INVALID_ID", "AllDebrid no longer prepares this file: try again"},
-        {"DOWNLOAD_FAILED", "AllDebrid could not download this file"},
-        {"MAGNET_INVALID_ID", "AllDebrid no longer has this torrent"},
+// final: asking again within the next minutes cannot help. The player has to do something first, or the file is gone.
+typedef struct {
+    const char *code, *text;
+    int final;
+} ad_code;
+
+static const ad_code *find_code(const char *code) {
+    static const ad_code table[] = {
+        {"AUTH_MISSING_APIKEY", "AllDebrid: sign in again", 1},
+        {"AUTH_BAD_APIKEY", "AllDebrid: sign in again", 1},
+        {"AUTH_BLOCKED", "AllDebrid wants you to confirm this new location. Open the e-mail it sent you, then try again.", 1},
+        {"AUTH_USER_BANNED", "AllDebrid has blocked this account.", 1},
+        {"ACCOUNT_INVALID", "AllDebrid does not allow this for your account", 1},
+        {"NO_SERVER", "AllDebrid does not allow this connection (VPN or server)", 1},
+        {"MAGNET_NO_SERVER", "AllDebrid does not allow this connection (VPN or server)", 1},
+        {"MUST_BE_PREMIUM", "This needs a premium AllDebrid account", 1},
+        {"MAGNET_MUST_BE_PREMIUM", "This needs a premium AllDebrid account", 1},
+        {"FREE_TRIAL_LIMIT_REACHED", "AllDebrid's free trial is used up (7 days or 25 GB), or does not include this host", 1},
+        {"MAINTENANCE", "AllDebrid is being maintained: try again later", 0},
+        {"GENERIC", "AllDebrid had an error: try again", 0},
+        {"404", "AllDebrid does not know this request", 1},
+        {"LINK_IS_MISSING", "AllDebrid got no link", 1},
+        {"BAD_LINK", "AllDebrid does not accept this link", 1},
+        {"LINK_HOST_NOT_SUPPORTED", "AllDebrid does not support this host", 1},
+        {"LINK_NOT_SUPPORTED", "AllDebrid does not support this link", 1},
+        {"LINK_DOWN", "This file is no longer available on its host", 1},
+        {"LINK_PASS_PROTECTED", "This link is protected with a password", 1},
+        {"LINK_HOST_UNAVAILABLE", "This file's host is not available right now: try again later", 0},
+        {"LINK_TOO_MANY_DOWNLOADS", "Too many downloads from this host at once: try again when one has finished", 0},
+        {"LINK_HOST_FULL", "AllDebrid has no room for this host right now: try again later", 0},
+        {"LINK_HOST_LIMIT_REACHED", "You have reached AllDebrid's download limit for this host", 1},
+        {"LINK_TEMPORARY_UNAVAILABLE", "This file is not available on its host right now: try again later", 0},
+        {"LINK_ERROR", "AllDebrid could not unlock this link", 0},
+        {"DELAYED_INVALID_ID", "AllDebrid no longer prepares this file: try again", 0},
+        {"DOWNLOAD_FAILED", "AllDebrid could not download this file", 0},
+        {"MAGNET_INVALID_ID", "AllDebrid no longer has this torrent", 1},
     };
     for (unsigned i = 0; i < sizeof table / sizeof *table; i++)
-        if (!strcmp(code, table[i][0])) return table[i][1];
+        if (!strcmp(code, table[i].code)) return &table[i];
     return NULL;
 }
 
 // Only this is a refused sign-in. A blocked account or a new location is not: signing in again would not help.
 static int key_rejected(const char *code) { return !strcmp(code, "AUTH_BAD_APIKEY") || !strcmp(code, "AUTH_MISSING_APIKEY"); }
+
+// Something is wrong at AllDebrid itself, not with what was asked: it may be over in a moment.
+static int own_trouble(const char *code) { return !strcmp(code, "MAINTENANCE") || !strcmp(code, "GENERIC"); }
 
 // Copies the string field key of obj into out ("" when it is missing). Returns 1 when it is there and not empty.
 static int field(const char *obj, const char *key, char *out, size_t len) {
@@ -86,15 +101,18 @@ static int field(const char *obj, const char *key, char *out, size_t len) {
 // ---------- calls ----------
 
 // Waits for this call's turn. The turn is taken under the lock and waited for without it: calls line up AD_GAP_MS apart, and no
-// thread holds the lock while it sleeps.
-static void take_turn(void) {
+// thread holds the lock while it sleeps. -1 at once when the turn would come after until (0: no limit).
+static int take_turn(int64_t until) {
     pthread_mutex_lock(&g_rate_lock);
     const int64_t now = plat_now_ms();
     if (g_next_ms < now || g_next_ms > now + AD_LONGEST_QUEUE_MS) g_next_ms = now;
     const int64_t mine = g_next_ms;
-    g_next_ms += AD_GAP_MS;
+    const int late = until && mine >= until;
+    if (!late) g_next_ms += AD_GAP_MS;
     pthread_mutex_unlock(&g_rate_lock);
+    if (late) return -1;
     if (mine > now) plat_sleep_ms((int)(mine - now));
+    return 0;
 }
 
 // No call that has not got its turn yet goes within the next ms.
@@ -110,32 +128,37 @@ static void wipe(sbuf *b) { // an answer that may hold a key
     sb_free(b);
 }
 
-// One call. key NULL: one that needs no account. Returns 200 when the answer is a success (body holds it: its "data" is what
-// ad_data() gives), 401 when AllDebrid rejects the key itself, 400 for any other error it names (code and err are set), 0 when
-// there is no answer, and else what the HTTP status says (502 for an answer that is not AllDebrid's).
-static int ask(const char *method, const char *path, const char *form, const char *key, sbuf *body, char *code, size_t codelen, char *err,
-               size_t errlen) {
+// One call. key NULL: one that needs no account. until: when its answer is of no use any more (0: no limit). Returns 200 when the
+// answer is a success (body holds it: its "data" is what ad_data() gives), 401 when AllDebrid rejects the key itself, 400 for any
+// other error it names (code and err are set), 0 when there is no answer, and else what the HTTP status says (502 for an answer that
+// is not AllDebrid's).
+static int ask(const char *method, const char *path, const char *form, const char *key, int64_t until, sbuf *body, char *code,
+               size_t codelen, char *err, size_t errlen) {
     char url[512], word[16], message[200];
     snprintf(url, sizeof url, "%s%s", g_base, path);
     code[0] = err[0] = 0;
     int status = 0;
     for (int tried = 1;; tried++) {
-        take_turn();
+        if (take_turn(until)) break;
+        const int64_t left = until ? until - plat_now_ms() : 60000;
         body->len = 0;
         if (body->data) body->data[0] = 0;
-        status = net_request(method, url, key, form, body, NULL, err, errlen);
+        status = net_request_within(method, url, key, form, left > 60000 ? 60000 : left < 1000 ? 1000 : (long)left, body, err, errlen);
         if ((status != 429 && status != 503) || tried == AD_TRIES) break;
         plat_log("AllDebrid is busy (HTTP %d): waiting", status);
         hold_back(1000 << (tried - 1));
     }
-    if (!status) return 0; // err says why
+    if (!status) {
+        if (!err[0]) snprintf(err, errlen, "AllDebrid is busy: try again in a minute"); // its turn did not come
+        return 0;
+    }
     field(body->data, "status", word, sizeof word);
     if (!strcmp(word, "success") && json_find(body->data, "data")) return 200;
     const char *e = !strcmp(word, "error") ? json_find(body->data, "error") : NULL;
     if (field(e, "code", code, codelen)) {
-        const char *text = code_text(code);
+        const ad_code *known = find_code(code);
         field(e, "message", message, sizeof message);
-        if (text) snprintf(err, errlen, "%s", text);
+        if (known) snprintf(err, errlen, "%s", known->text);
         else snprintf(err, errlen, "AllDebrid: %s (%s)", message[0] ? message : "error", code);
         return key_rejected(code) ? 401 : 400;
     }
@@ -153,7 +176,7 @@ int ad_check_key(const char *key, sbuf *user, char *err, size_t errlen) {
     sbuf b;
     sb_init(&b);
     char code[64], name[128];
-    const int status = ask("GET", "/v4/user", NULL, key, &b, code, sizeof code, err, errlen);
+    const int status = ask("GET", "/v4/user", NULL, key, 0, &b, code, sizeof code, err, errlen);
     const char *u = status == 200 ? json_find(ad_data(&b), "user") : NULL;
     int rc = status == 401 ? 0 : -1;
     if (field(u, "username", name, sizeof name) || field(u, "email", name, sizeof name)) {
@@ -170,16 +193,17 @@ int ad_check_key(const char *key, sbuf *user, char *err, size_t errlen) {
 // The account's key; 0 when there is one.
 static int stored_key(char *key, size_t len, char *err, size_t errlen) {
     if (!cred_get(PROV_AD, key, len)) return 0;
-    snprintf(err, errlen, "not logged in");
+    snprintf(err, errlen, NOT_LOGGED_IN);
     return -1;
 }
 
 // ask() for the account that is signed in: 401 also when there is none.
-static int ad_call(const char *method, const char *path, const char *form, sbuf *body, char *code, size_t codelen, char *err, size_t errlen) {
+static int ad_call(const char *method, const char *path, const char *form, int64_t until, sbuf *body, char *code, size_t codelen, char *err,
+                   size_t errlen) {
     char key[256];
     code[0] = 0;
     if (stored_key(key, sizeof key, err, errlen)) return 401;
-    const int status = ask(method, path, form, key, body, code, codelen, err, errlen);
+    const int status = ask(method, path, form, key, until, body, code, codelen, err, errlen);
     if (status == 401) accounts_refused(PROV_AD, key);
     memset(key, 0, sizeof key);
     return status;
@@ -307,7 +331,7 @@ static int ask_files(const long long *ids, int n, int gen, char *code, size_t co
     for (int i = 0; i < n; i++) len += (size_t)snprintf(form + len, sizeof form - len, "%sid%%5B%%5D=%lld", i ? "&" : "", ids[i]);
     sbuf b;
     sb_init(&b);
-    const int status = ad_call("POST", "/v4/magnet/files", form, &b, code, codelen, err, errlen);
+    const int status = ad_call("POST", "/v4/magnet/files", form, 0, &b, code, codelen, err, errlen);
     if (status == 200) {
         pthread_mutex_lock(&g_lock);
         const int current = g_gen == gen;
@@ -452,8 +476,8 @@ static int load_list(int which, char *err, size_t errlen) {
     char code[64];
     sbuf b;
     sb_init(&b);
-    int status = which == MAGNETS ? ad_call("POST", "/v4.1/magnet/status", "", &b, code, sizeof code, err, errlen)
-                                  : ad_call("GET", "/v4/user/links", NULL, &b, code, sizeof code, err, errlen);
+    int status = which == MAGNETS ? ad_call("POST", "/v4.1/magnet/status", "", 0, &b, code, sizeof code, err, errlen)
+                                  : ad_call("GET", "/v4/user/links", NULL, 0, &b, code, sizeof code, err, errlen);
     long long *ready = NULL;
     int nready = 0;
     library *l = NULL;
@@ -488,7 +512,7 @@ static int load_list(int which, char *err, size_t errlen) {
             l = old;
         } else status = 401;
         pthread_mutex_unlock(&g_lock);
-        if (status == 401) snprintf(err, errlen, "not logged in"); // signed out meanwhile
+        if (status == 401) snprintf(err, errlen, NOT_LOGGED_IN); // signed out meanwhile
     }
     free_library(l);
     return status;
@@ -540,17 +564,110 @@ int ad_files(const char *id, sbuf *out, char *err, size_t errlen) {
         if (have && current) sb_printf(out, "{\"ok\":true,\"id\":\"%lld\",\"files\":", n), sb_puts(out, c->json), sb_puts(out, "}");
         pthread_mutex_unlock(&g_lock);
         if (!current) {
-            snprintf(err, errlen, "not logged in");
+            snprintf(err, errlen, NOT_LOGGED_IN);
             return 401;
         }
         if (have) return 200;
         if (asked) {
-            snprintf(err, errlen, "%s", code[0] && code_text(code) ? code_text(code) : "AllDebrid gives no files for this torrent right now: try again later");
+            snprintf(err, errlen, "%s", code[0] && find_code(code) ? find_code(code)->text : "AllDebrid gives no files for this torrent right now: try again later");
             return 404;
         }
         const int status = ask_files(&n, 1, gen, code, sizeof code, err, errlen);
         if (status != 200) return status;
     }
+}
+
+// ---------- links ----------
+
+static int delayed_ms(void) {
+#ifndef __PROSPERO__
+    const char *env = getenv("AD_DELAYED_POLL_MS"); // host tests
+    if (env && atoi(env) > 0) return atoi(env);
+#endif
+    return AD_DELAYED_MS;
+}
+
+static int is_web(const char *url) { return !strncmp(url, "http://", 7) || !strncmp(url, "https://", 8); }
+
+// Waits for a link that AllDebrid prepares under this id. 0 with the link in url, else -1.
+static int wait_prepared(long long id, int64_t until, int (*keep_on)(void *), void *ud, char *url, size_t urllen, int *permanent, char *err,
+                         size_t errlen) {
+    const int every = delayed_ms();
+    char form[40], code[64];
+    snprintf(form, sizeof form, "id=%lld", id);
+    for (;;) {
+        const int in_time = plat_now_ms() + every < until;
+        for (int waited = 0; waited < every; waited += 100) {
+            if (keep_on ? !keep_on(ud) : httpd_stopped()) {
+                err[0] = 0; // nobody waits for a reason
+                return -1;
+            }
+            if (!in_time) break;
+            plat_sleep_ms(every - waited < 100 ? every - waited : 100);
+        }
+        if (!in_time) { // the wait was the trying again
+            snprintf(err, errlen, "AllDebrid is still preparing this file. Try again in a minute.");
+            *permanent = 1;
+            return -1;
+        }
+        sbuf b;
+        sb_init(&b);
+        const int status = ad_call("POST", "/v4/link/delayed", form, until, &b, code, sizeof code, err, errlen);
+        const char *d = status == 200 ? ad_data(&b) : NULL;
+        const long long state = json_num(json_find(d, "status"), 0);
+        const int have = field(d, "link", url, urllen) && is_web(url);
+        wipe(&b);
+        if (have) return 0;
+        url[0] = 0;
+        const ad_code *known = find_code(code);
+        if (status == 401 || (code[0] && !own_trouble(code))) {
+            *permanent = status == 401 || (known && known->final);
+            return -1;
+        }
+        if (d && state != 1) { // 2 is ready, and 3 that it did not work
+            snprintf(err, errlen, "AllDebrid could not prepare this file: try again");
+            return -1;
+        } // no answer, or trouble of its own: the next question may get one
+    }
+}
+
+int ad_unlock(const char *link, int wait_s, int (*keep_on)(void *), void *ud, char *url, size_t urllen, char *name, size_t namelen,
+              int *permanent, char *err, size_t errlen) {
+    const int64_t until = plat_now_ms() + (int64_t)wait_s * 1000;
+    *permanent = 0;
+    url[0] = 0;
+    const size_t n = strlen(link) * 3 + 16;
+    char *form = malloc(n), code[64];
+    if (!form) {
+        snprintf(err, errlen, "out of memory");
+        return -1;
+    }
+    memcpy(form, "link=", 5);
+    url_encode(link, form + 5, n - 5);
+    sbuf b;
+    sb_init(&b);
+    const int status = ad_call("POST", "/v4/link/unlock", form, until, &b, code, sizeof code, err, errlen);
+    free(form);
+    int rc = -1;
+    if (status == 200) {
+        const char *d = ad_data(&b);
+        const long long prepared = json_num(json_find(d, "delayed"), 0);
+        if (name) field(d, "filename", name, namelen);
+        if (field(d, "link", url, urllen) && is_web(url)) rc = 0;
+        else if (prepared > 0) rc = wait_prepared(prepared, until, keep_on, ud, url, urllen, permanent, err, errlen);
+        else if (json_array_first(json_find(d, "streams"))) {
+            snprintf(err, errlen, "AllDebrid offers this video in several qualities. Choose one on alldebrid.com.");
+            *permanent = 1;
+        } else snprintf(err, errlen, "AllDebrid gave no download link for this file");
+    } else {
+        const ad_code *known = find_code(code);
+        *permanent = status == 401 || (known && known->final);
+        if (!status && plat_now_ms() >= until - 1000) snprintf(err, errlen, "AllDebrid does not answer: try again in a minute");
+    }
+    if (rc) url[0] = 0;
+    if (rc && err[0]) plat_log("AllDebrid gave no link (%d %s): %s", status, code, err);
+    wipe(&b);
+    return rc;
 }
 
 // ---------- signing in with a PIN ----------
@@ -562,7 +679,7 @@ int ad_signin_start(sign_code *c, char *err, size_t errlen) {
     sbuf b;
     sb_init(&b);
     char code[64], page[400];
-    const int status = ask("GET", "/v4.1/pin/get", NULL, NULL, &b, code, sizeof code, err, errlen);
+    const int status = ask("GET", "/v4.1/pin/get", NULL, NULL, 0, &b, code, sizeof code, err, errlen);
     const char *d = status == 200 ? ad_data(&b) : NULL;
     const int ok = field(d, "check", c->device_code, sizeof c->device_code) && field(d, "pin", c->user_code, sizeof c->user_code);
     if (ok) {
@@ -588,7 +705,7 @@ int ad_signin_poll(const sign_code *c, char *key, size_t keylen, char *err, size
     url_encode(c->user_code, form + strlen(form), sizeof form - strlen(form));
     sbuf b;
     sb_init(&b);
-    const int status = ask("POST", "/v4/pin/check", form, NULL, &b, code, sizeof code, err, errlen);
+    const int status = ask("POST", "/v4/pin/check", form, NULL, 0, &b, code, sizeof code, err, errlen);
     memset(form, 0, sizeof form); // it holds the secret
     const char *d = status == 200 ? ad_data(&b) : NULL;
     int r = POLL_ERROR; // err says why
@@ -598,7 +715,7 @@ int ad_signin_poll(const sign_code *c, char *key, size_t keylen, char *err, size
     } else if (d) r = POLL_PENDING;
     else if (!strcmp(code, "PIN_EXPIRED") || !strcmp(code, "PIN_INVALID")) r = POLL_EXPIRED;
     else if (status == 429) r = POLL_SLOW_DOWN;
-    else if (!status || status >= 500 || !strcmp(code, "MAINTENANCE") || !strcmp(code, "GENERIC")) r = POLL_NETWORK; // it may pass
+    else if (!status || status >= 500 || own_trouble(code)) r = POLL_NETWORK; // it may pass
     if (r != POLL_OK) memset(key, 0, keylen);
     wipe(&b);
     return r;

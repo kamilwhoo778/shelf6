@@ -27,8 +27,8 @@
 
 typedef struct {
     char token[33];
-    char kind[12]; // rd, pm, pmfile, url, or TorBox's torrents/webdl/usenet (link "item:file")
-    char *link;    // hoster link (rd/pm), a cloud file's id (pmfile), "item:file" (TorBox) or the direct URL (url)
+    char kind[12]; // rd, pm, pmfile, ad, url, or TorBox's torrents/webdl/usenet (link "item:file")
+    char *link;    // hoster link (rd/pm/ad), a cloud file's id (pmfile), "item:file" (TorBox) or the direct URL (url)
     char *direct; // current direct link, memory only
     char name[256];
     int64_t size, served, created_ms, last_ms;
@@ -162,10 +162,10 @@ static int is_tb_kind(const char *kind) {
     return !strcmp(kind, "torrents") || !strcmp(kind, "webdl") || !strcmp(kind, "usenet");
 }
 
-// kind "rd"/"pm": turn the hoster link into a direct one; "pmfile": a Premiumize cloud file's link; TorBox kinds:
+// kind "rd"/"pm"/"ad": turn the hoster link into a direct one; "pmfile": a Premiumize cloud file's link; TorBox kinds:
 // request a link for "item:file"; "url": as it is.
-static int resolve(const char *kind, const char *link, char *direct, size_t dlen, char *name, size_t nlen, char *err,
-                   size_t errlen) {
+static int resolve(const inst_source *src, char *direct, size_t dlen, char *name, size_t nlen, char *err, size_t errlen) {
+    const char *kind = src->kind, *link = src->link;
     int permanent = 0, chunks = 0;
     if (is_tb_kind(kind)) {
         long long item = -1, file = -1;
@@ -178,6 +178,8 @@ static int resolve(const char *kind, const char *link, char *direct, size_t dlen
     if (!strcmp(kind, "rd")) return rd_unrestrict(link, direct, dlen, name, nlen, &chunks, &permanent, err, errlen);
     if (!strcmp(kind, "pm")) return pm_unlock(link, -1, direct, dlen, name, nlen, &permanent, err, errlen);
     if (!strcmp(kind, "pmfile")) return pm_file_link(link, direct, dlen, name, nlen, &permanent, err, errlen);
+    if (!strcmp(kind, "ad"))
+        return ad_unlock(link, src->patient ? AD_PATIENT_S : AD_PRESSED_S, src->keep_on, src->ud, direct, dlen, name, nlen, &permanent, err, errlen);
     snprintf(direct, dlen, "%s", link);
     return 0;
 }
@@ -188,7 +190,7 @@ static int resolve(const char *kind, const char *link, char *direct, size_t dlen
 // Netherlands): TorBox 16 connections, about 110 MB/s (3: 50); Real-Debrid 8, 110 (4: 104), and it closes the connection after
 // each request; Premiumize 8 with requests as long as possible, 65 (6 with 32 MiB: 33), because it starts one request after
 // another, and with 12 it leaves some without an answer. None of these refused a single request, and more were never faster
-// (TorBox 24: 116 and 116), so there are never more than these. With fewer when a server does not take them: see tuner.
+// (TorBox 24: 116 and 116), so there are never more than these. AllDebrid is not measured yet: 6 are what any server gets. With fewer when a server does not take them: see tuner.
 #define RA_CHUNK (4ll * 1024 * 1024)
 #define MAX_CONNS 16
 #define NO_ANSWER_S 8L // a server that says nothing for this long does not answer
@@ -198,15 +200,18 @@ typedef struct {
     int most, conns;  // connections: never more than were measured without a refusal; to start with (what the last install found best)
     int run_min, run; // chunks a request asks for, at least and at most
 } service;
-static service k_torbox = {"TorBox", 16, 16, 8, 16}, k_premiumize = {"Premiumize", 8, 8, 32, 32}, k_rd = {"Real-Debrid", 8, 8, 8, 16},
-               k_any = {"", 6, 6, 1, 8};
+static service k_torbox = {"TorBox", 16, 16, 8, 16}, k_premiumize = {"Premiumize", CONNS_PM, CONNS_PM, 32, 32},
+               k_rd = {"Real-Debrid", 8, 8, 8, 16}, k_alldebrid = {"AllDebrid", CONNS_AD, CONNS_AD, 1, 8}, k_any = {"", 6, 6, 1, 8};
+_Static_assert(CONNS_PM <= MAX_CONNS && CONNS_AD <= MAX_CONNS, "more connections than there is room for");
 
 static service *service_of(const char *kind, const char *direct) {
     if (is_tb_kind(kind)) return &k_torbox;
     if (!strcmp(kind, "rd")) return &k_rd;
     if (!strcmp(kind, "pm") || !strcmp(kind, "pmfile")) return &k_premiumize;
+    if (!strcmp(kind, "ad")) return &k_alldebrid;
     if (direct && net_is_torbox_cdn(direct)) return &k_torbox;
     if (direct && net_is_rd_cdn(direct)) return &k_rd;
+    if (direct && net_is_ad_cdn(direct)) return &k_alldebrid;
     return direct && net_is_pm_cdn(direct) ? &k_premiumize : &k_any;
 }
 
@@ -289,17 +294,18 @@ static void leave_failed_server(const char *kind, char *direct, size_t dlen) {
     free(next);
 }
 
-int stream_resolve(const char *kind, const char *link, char *direct, size_t dlen, char *name, size_t nlen, int64_t *size,
-                   char *err, size_t errlen) {
-    if (strcmp(kind, "rd") && strcmp(kind, "pm") && strcmp(kind, "pmfile") && strcmp(kind, "url") && !is_tb_kind(kind)) {
-        snprintf(err, errlen, "kind must be rd, pm, pmfile, url, torrents, webdl or usenet");
+int stream_resolve(const inst_source *src, char *direct, size_t dlen, char *name, size_t nlen, int64_t *size, char *err,
+                   size_t errlen) {
+    const char *kind = src->kind, *link = src->link;
+    if (strcmp(kind, "rd") && strcmp(kind, "pm") && strcmp(kind, "pmfile") && strcmp(kind, "ad") && strcmp(kind, "url") && !is_tb_kind(kind)) {
+        snprintf(err, errlen, "kind must be rd, pm, pmfile, ad, url, torrents, webdl or usenet");
         return -1;
     }
     if (!is_tb_kind(kind) && strcmp(kind, "pmfile") && strncmp(link, "http://", 7) && strncmp(link, "https://", 8)) {
         snprintf(err, errlen, "the link must start with http:// or https://");
         return -1;
     }
-    if (resolve(kind, link, direct, dlen, name, nlen, err, errlen)) return -1;
+    if (resolve(src, direct, dlen, name, nlen, err, errlen)) return -1;
     leave_failed_server(kind, direct, dlen);
     int silent = 0;
     for (int tries = 0; tries < 5; tries++) {
@@ -331,13 +337,13 @@ void stream_name(const char *kind, const char *link, const char *hint, char *nam
     if (!name[0]) snprintf(name, len, "package.pkg");
 }
 
-// token: "" for a new one. local: kind "file", link is the path of a file on this console (made by the service itself for a
-// download it installs, never from a request) and nothing is fetched from anywhere. owned: made for an install in the queue.
-static int create_impl(const char *kind, const char *link, const char *name_hint, char token[33], char *err, size_t errlen,
-                       int local, int owned) {
+// token: "" for a new one. A local source is kind "file", its link the path of a file on this console (made by the service itself
+// for a download it installs, never from a request) and nothing is fetched from anywhere. owned: made for an install in the queue.
+static int create_impl(const inst_source *src, char token[33], char *err, size_t errlen, int owned) {
+    const char *kind = src->kind, *link = src->link;
     char *direct = NULL, name[256] = "";
     int64_t size = -1;
-    if (local) {
+    if (src->local) {
         struct stat st;
         if (stat(link, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0) {
             snprintf(err, errlen, "the package file is missing or empty");
@@ -347,13 +353,13 @@ static int create_impl(const char *kind, const char *link, const char *name_hint
     } else {
         direct = malloc(4096);
         if (!direct) return -1;
-        if (stream_resolve(kind, link, direct, 4096, name, sizeof name, &size, err, errlen)) {
+        if (stream_resolve(src, direct, 4096, name, sizeof name, &size, err, errlen)) {
             free(direct);
             return -1;
         }
     }
     char shown[256];
-    stream_name(kind, link, name_hint && name_hint[0] ? name_hint : name, shown, sizeof shown);
+    stream_name(kind, link, src->name[0] ? src->name : name, shown, sizeof shown);
     if (!token[0]) stream_token(token);
     pthread_mutex_lock(&g_lock);
     stream_t *slot = NULL;
@@ -411,7 +417,10 @@ int stream_create(const char *kind, const char *link, const char *name_hint, sbu
                   size_t errlen) {
     char token[33] = "", url[1200];
     stream_view v;
-    if (create_impl(kind, link, name_hint, token, err, errlen, 0, 0)) return -1;
+    inst_source src = {.link = (char *)link};
+    snprintf(src.kind, sizeof src.kind, "%s", kind);
+    snprintf(src.name, sizeof src.name, "%s", name_hint ? name_hint : "");
+    if (create_impl(&src, token, err, errlen, 0)) return -1;
     if (stream_get(token, &v)) {
         snprintf(err, errlen, "stream lost");
         return -1;
@@ -428,7 +437,7 @@ int stream_open(const char *token, const inst_source *src, char *url, size_t url
     char tok[33];
     stream_view v;
     snprintf(tok, sizeof tok, "%s", token);
-    int rc = stream_get(token, &v) ? create_impl(src->kind, src->link, src->name, tok, err, errlen, src->local, 1) : 0;
+    int rc = stream_get(token, &v) ? create_impl(src, tok, err, errlen, 1) : 0;
     if (rc) return rc;
     stream_adopt(token);
     if (stream_get(token, &v)) {
@@ -611,12 +620,30 @@ static int next_server(const char *tok, char **url) {
     return found;
 }
 
+typedef struct {
+    const char *tok;
+    int reqno; // 0: the read-ahead asks
+} link_wait;
+
+// Is a new link still of use to who asks for it?
+static int link_wanted(void *ud) {
+    const link_wait *w = ud;
+    pthread_mutex_lock(&g_lock);
+    const stream_t *s = find_locked(w->tok);
+    const int on = s && !s->stopping && (w->reqno || !s->ra_quit);
+    pthread_mutex_unlock(&g_lock);
+    return on && !httpd_stopped();
+}
+
 // A fresh direct link for the stream (after a refusal): updates the stream and the caller's copy.
 static void refresh_link(const char *tok, int reqno, const char *kind, const char *link, char **direct) {
     if (!strcmp(kind, "url")) return;
     char *fresh = malloc(4096), err[300] = "", name[256];
     if (!fresh) return;
-    if (!resolve(kind, link, fresh, 4096, name, sizeof name, err, sizeof err)) {
+    link_wait wait = {tok, reqno};
+    inst_source src = {.link = (char *)link, .patient = 1, .keep_on = link_wanted, .ud = &wait};
+    snprintf(src.kind, sizeof src.kind, "%s", kind);
+    if (!resolve(&src, fresh, 4096, name, sizeof name, err, sizeof err)) {
         leave_failed_server(kind, fresh, 4096);
         free(*direct);
         *direct = strdup(fresh);
