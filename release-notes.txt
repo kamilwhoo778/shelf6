@@ -1,5 +1,5 @@
-Debrid Manager 2.2.1
+Debrid Manager 2.2.2
 
-- Installs from TorBox keep going when one of its servers fails. The app could stay for minutes at 0 MB/s on a server that did not have the file; now it goes on to the next one.
-- One slow connection no longer holds up an install while the rest of the package is ready behind it. This helps with every service.
-- TorBox's servers that are not tied to one place, often the fastest, are now used too when another one fails.
+- Debrid Manager is now made for PS5 firmware 14.00 to 14.42 too. Earlier versions stopped there with "The service did not start within 15 seconds".
+- If you saw that message, install this version by hand: copy the PPSA83626 folder over the old one. Updating from inside the app needs the part that could not start.
+- It was tested on 13.60 and not yet on a 14.xx console, so please report how it goes there. Firmware 14.43 is not supported yet.
