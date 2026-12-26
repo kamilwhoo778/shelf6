@@ -110,6 +110,8 @@ SEARCH = {
     "calls": [],
     "knaben_status": 0, "btdig_status": 0, "tb_post_status": 0, "pm_status": 0, "rd_status": 0,
     "pm_invalid": 0, "tb_reject_create": 0,
+    "late": 0,       # what is added from a search is listed as ready only from this many askings on
+    "list_down": 0,  # the next N lists of what is in the cloud fail
     "tb_cached": {SH_CACHED: {"size": 61 * MIB, "files": ["PPSA00001-app.ffpfsc"]},
                   SH_DUP: {"size": 81 * MIB, "files": ["game.pkg"]},
                   "f0" * 20: {"size": 3 * MIB, "files": ["Tree Game/PPSA1-app/eboot.bin", "Tree Game/PPSA1-app/sce_sys/param.json",
@@ -226,7 +228,7 @@ PM_CLIENT = "pm-client-1"
 PM_DEVICE = "pm-device-secret-1"
 
 PM_TOKENS = {"pm-test-token"}
-LOCAL = {"rate": 0, "host": "", "dead": "", "short": "", "missing": "", "crawl": 0, "servers": [], "total": 0, "most": 0, "open": 0, "refused": 0, "next": 0.0}
+LOCAL = {"rate": 0, "host": "", "dead": "", "short": "", "missing": "", "crawl": 0, "servers": [], "total": 0, "most": 0, "open": 0, "refused": 0, "next": 0.0, "refuse": [0, 0, ""], "zero": 0, "asked": 0}
 LOCAL_LOCK = threading.Lock()
 LOCAL_LOG = []  # one [name, server asked, connection, first byte, last byte, begin, end] for each request of a file of $MOCK_DIR
 LOCAL.update({"tb": "", "pm": ""})  # /control?tb_file=NAME, pm_file=NAME: every TorBox / Premiumize file is this one of $MOCK_DIR
@@ -300,6 +302,21 @@ GITLAB_HITS = {"redirect": 0, "upload": 0, "head": 0}  # the redirects followed 
 TITLE = {"zip": "", "digest": "sidecar"}
 
 
+
+
+def late(rows, pending):
+    """The rows as they are listed now: one that was added a moment ago is not ready the first SEARCH["late"] times."""
+    out = []
+    for row in rows:
+        left = LATE.get(row["id"], 0)
+        if left > 0:
+            LATE[row["id"]] = left - 1
+            row = dict(row, **pending)
+        out.append(row)
+    return out
+
+
+LATE = {}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -577,7 +594,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.pm_ok({"id": i, "name": name, "size": size, "created_at": 1764000000, "folder_id": "root",
                                "mime_type": "video/x-matroska", "link": "%s/pmfile/%d/%s" % (host, PM_FILES[i][1], name)})
         if path == "/api/transfer/list":
-            return self.pm_ok({"transfers": PM_TRANSFERS})
+            if SEARCH["list_down"] > 0:
+                SEARCH["list_down"] -= 1
+                return self.pm_fail("internal_error", "Try again.", 503)
+            return self.pm_ok({"transfers": late(PM_TRANSFERS, {"status": "running", "progress": 0.5, "folder_id": None, "file_id": None})})
         if path == "/api/transfer/directdl":
             src = form.get("src", "")
             PM["directdl"][src] = PM["directdl"].get(src, 0) + 1
@@ -619,6 +639,7 @@ class Handler(BaseHTTPRequestHandler):
                 PM_TRANSFERS.append({"id": tid, "name": "search folder", "status": "finished", "progress": 1,
                                      "message": "", "folder_id": tid + "d", "file_id": None, "created_at": 1764000000})
                 SEARCH["pm_last"] = tid
+                LATE[tid] = SEARCH["late"]
                 return self.pm_ok({"id": tid, "name": "search folder", "type": "torrent"})
             PM_FILES[fid] = ("game.pkg", 10 * MIB)
             PM_TRANSFERS.append({"id": tid, "name": "search transfer", "status": "finished", "progress": 1,
@@ -799,6 +820,7 @@ class Handler(BaseHTTPRequestHandler):
             "download_state": "cached", "progress": 1, "download_speed": 0, "download_present": True,
             "download_finished": True, "cached": True, "files": files})
         SEARCH["tb_last"] = tid
+        LATE[tid] = SEARCH["late"]
         return self.send_json(200, {"success": True, "error": None, "detail": "ok",
                                     "data": {"hash": h, "torrent_id": tid, "auth_id": "mock"}})
 
@@ -901,6 +923,13 @@ class Handler(BaseHTTPRequestHandler):
                     LOCAL[key] = int(q["local_" + key])
             if "local_most" in q:
                 LOCAL["refused"] = 0
+            # The next N requests get this HTTP status, CODE:N or CODE:N@SERVER (200: the whole file, whatever part was asked for)
+            if "local_refuse" in q:
+                what, _, server = q["local_refuse"].partition("@")
+                LOCAL["refuse"] = [int(what.split(":")[0]), int(what.split(":")[1]), server]
+                LOCAL["asked"] = 0
+            if "local_zero" in q:  # 1: a request for the very first byte alone gets HTTP 400, as from some servers
+                LOCAL["zero"] = int(q["local_zero"])
             if "tb_servers" in q:
                 LOCAL["servers"] = q["tb_servers"].split()
             if "rd_dead" in q:
@@ -972,10 +1001,12 @@ class Handler(BaseHTTPRequestHandler):
                       "pm_create_status"):
                 if k in q:
                     SEARCH[k] = int(q[k])
-            for k in ("pm_invalid", "tb_reject_create", "many_hits"):
+            for k in ("pm_invalid", "tb_reject_create", "many_hits", "late", "list_down"):
                 if k in q:
                     SEARCH[k] = int(q[k])
             return self.send_json(200, {"ok": True})
+        if u.path == "/control/asked":  # requests for files of $MOCK_DIR since local_refuse was set
+            return self.send_json(200, LOCAL["asked"])
         if u.path == "/control/refused":  # requests over local_most since it was set
             return self.send_json(200, LOCAL["refused"])
         if u.path == "/control/ranges":
@@ -1033,7 +1064,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(404, "ENDPOINT_NOT_FOUND", "Endpoint not found.")
         kind, op = m.groups()
         if op == "mylist":
-            data = ITEMS[kind]
+            if SEARCH["list_down"] > 0:
+                SEARCH["list_down"] -= 1
+                return self.fail(500, "UNKNOWN_ERROR", "Try again.")
+            data = late(ITEMS[kind], {"download_present": False, "download_finished": False, "download_state": "checkingDL", "files": []})
             if not data:
                 return self.send_json(200, {"success": True, "error": None, "detail": "none", "data": []})
             return self.send_json(200, {"success": True, "error": None, "detail": "ok", "data": data})
@@ -1205,6 +1239,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         if server and server == LOCAL["missing"]:
             return self.send_json(404, {"message": "404 Not found"})
+        if LOCAL["zero"] and self.headers.get("Range") == "bytes=0-0":
+            return self.send_json(400, {"message": "bad range"})
+        with LOCAL_LOCK:
+            LOCAL["asked"] += 1
+            code, left, only = LOCAL["refuse"]
+            refuse = left > 0 and only in ("", server)
+            if refuse:
+                LOCAL["refuse"][1] -= 1
+        if refuse and code == 200:
+            self.headers.replace_header("Range", "none") if self.headers.get("Range") else None
+        elif refuse:
+            return self.send_json(code, {"message": "not now"})
         with LOCAL_LOCK:
             LOCAL["open"] += 1
             busy = LOCAL["most"] and LOCAL["open"] > LOCAL["most"]

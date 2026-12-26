@@ -235,6 +235,27 @@ r=$(chk nothere.pkg)
 check "check: a dead link says why" bash -c "[[ \$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); print(d[\"ok\"], bool(d[\"error\"]))' '$r') == 'False True' ]]"
 r=$(post install/check -d kind=nope -d url=http://x/y.pkg)
 check "check: a bad kind is refused" has "$r" 'kind must be'
+# A server that is busy for a moment, or needs a moment to find a file that was only just added, is asked again.
+con_ctl() { curl -s "http://127.0.0.1:$mport/control?$1" > /dev/null; }
+error_of() { jq_ "d.get('error', '')" <<<"$1"; }
+fine() { [[ $(jq_ "d['ok'], d.get('title_id')" <<<"$1") == "True PPSA70001" ]] || { echo "     $1"; return 1; }; }
+for code in 404 429 503 200; do
+    con_ctl local_refuse=$code:1; r=$(chk new.pkg)
+    check "check: a server that answers HTTP $code once is asked again" fine "$r"
+done
+con_ctl local_refuse=503:2; r=$(chk new.pkg)
+check "check: ... and one that does so twice" fine "$r"
+con_ctl "local_refuse=0:0&local_zero=1"; r=$(chk new.pkg)
+check "check: a server that does not take a request for one byte is asked for more" fine "$r"
+con_ctl "local_zero=0&local_refuse=503:99"; t0=$SECONDS; r=$(chk new.pkg)
+check "check: one that keeps refusing is an error that says so" test "$(error_of "$r")" = 'The file server did not give the file (HTTP 503). Try again in a minute.'
+check "check: ... soon ($((SECONDS - t0)) s)" test $((SECONDS - t0)) -le 8
+asked=$(curl -s "http://127.0.0.1:$mport/control/asked")
+check "check: ... without asking it over and over ($asked)" test "$asked" -le 3
+check "check: ... and the log says what the server answered" grep -q 'the file server 127.0.0.1 answered HTTP 503' "$work/app.log"
+con_ctl local_refuse=200:99; r=$(chk new.pkg)
+check "check: one that gives a file only as a whole is told apart" test "$(error_of "$r")" = 'The file server gives this file only as a whole, so it cannot be installed while it downloads. Download it instead.'
+con_ctl local_refuse=0:0
 fi
 
 [[ $DM_PART == start ]] || start_loader
@@ -526,6 +547,12 @@ waits_for_a_place() { for _ in $(seq 40); do [[ "$(q late.pkg install) $(q late.
 check "install: without a free place it waits, and says so" waits_for_a_place
 kill ${films[@]} 2>/dev/null || true
 check "install: ... and goes when there is one" wait_q late.pkg installed 25
+# Before an install: the server the link names has not got the file yet, another one has.
+mkpkg se-tb.pkg PPSA71121 base 01.000; ctl tb_file=se-tb.pkg; ctl local_host=127.0.0.1:$mport
+ctl "tb_servers=127.0.0.1:$mport@52.37,4.9+0.0.0.0:$mport@50.1,8.7&local_refuse=404:99@127.0.0.1"
+r=$(post install/check -d kind=torrents -d id=101 -d file_id=0 -d name=se-tb.pkg)
+check "install: a TorBox server that keeps saying 404 before an install is left for one that has the file" test "$(jq_ "d['ok'], d.get('title_id'), d.get('error')" <<<"$r")" = "True PPSA71121 None"
+ctl local_refuse=0:0
 fi
 
 if [[ $DM_PART == servers || $DM_PART == stall || $DM_PART == tune ]]; then

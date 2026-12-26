@@ -263,35 +263,46 @@ static size_t first_bytes_only(char *p, size_t sz, size_t n, void *ud) {
     return 0;
 }
 
-// The file size from a 1-byte range request; -1 if the server does not do ranges (the installer needs them).
-static int64_t remote_size(const char *url, int *silent, char *err, size_t errlen) {
+// The file size from a request for its first bytes; -1 if the server does not give a part of it (the installer needs parts).
+// silent: it did not answer at all.
+static int64_t ask_size(const char *url, const char *range, int *silent, long *answer, char *err, size_t errlen) {
     CURL *c = curl_easy_init();
-    *silent = 0;
+    *silent = 0, *answer = 0;
     if (!c) return -1;
     size_probe s = {-1};
     net_apply_dl(c, NULL); // HTTP/1.1, like the downloader's probe (HTTP/2 stalled on Real-Debrid's servers)
     curl_easy_setopt(c, CURLOPT_URL, url);
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(c, CURLOPT_RANGE, "0-0");
+    curl_easy_setopt(c, CURLOPT_RANGE, range);
     curl_easy_setopt(c, CURLOPT_TIMEOUT, 30L);
     curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, probe_hdr);
     curl_easy_setopt(c, CURLOPT_HEADERDATA, &s);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, first_bytes_only);
     CURLcode rc = (CURLcode)net_doh_perform(c, url);
     if (rc == CURLE_WRITE_ERROR) rc = CURLE_OK; // stopped on purpose
-    long code = 0;
-    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+    char *final_url = NULL, host[128];
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, answer);
+    curl_easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &final_url);
+    net_host_of(final_url ? final_url : url, host, sizeof host);
     curl_easy_cleanup(c);
     if (rc != CURLE_OK) {
         *silent = server_silent(rc, 0);
         snprintf(err, errlen, "%s", curl_easy_strerror(rc));
+        plat_log("before an install: the file server %s did not answer (%s)", host[0] ? host : "-", err);
         return -1;
     }
-    if (code != 206 || s.total <= 0) {
-        snprintf(err, errlen, "the file server does not support byte ranges (HTTP %ld)", code);
-        return -1;
-    }
-    return s.total;
+    if (*answer == 206 && s.total > 0) return s.total;
+    if (*answer == 200 || *answer == 206)
+        snprintf(err, errlen, "The file server gives this file only as a whole, so it cannot be installed while it downloads. Download it instead.");
+    else snprintf(err, errlen, "The file server did not give the file (HTTP %ld). Try again in a minute.", *answer);
+    plat_log("before an install: the file server %s answered HTTP %ld to bytes=%s", host[0] ? host : "-", *answer, range);
+    return -1;
+}
+
+static int64_t remote_size(const char *url, int *silent, char *err, size_t errlen) {
+    long answer;
+    int64_t size = ask_size(url, "0-0", silent, &answer, err, errlen);
+    return size < 0 && answer == 400 ? ask_size(url, "0-1023", silent, &answer, err, errlen) : size; // some refuse to give one byte
 }
 
 // A new TorBox link can name a server that failed a moment ago: another one then, if there is one.
@@ -300,6 +311,8 @@ static void leave_failed_server(const char *kind, char *direct, size_t dlen) {
     if (next && tbs_elsewhere(direct, 0, next, dlen)) snprintf(direct, dlen, "%s", next);
     free(next);
 }
+
+#define ASK_AGAIN 2 // times that a server is asked again for the size, after one second and then after two
 
 int stream_resolve(const inst_source *src, char *direct, size_t dlen, char *name, size_t nlen, int64_t *size, char *err,
                    size_t errlen) {
@@ -314,14 +327,18 @@ int stream_resolve(const inst_source *src, char *direct, size_t dlen, char *name
     }
     if (resolve(src, direct, dlen, name, nlen, err, errlen)) return -1;
     leave_failed_server(kind, direct, dlen);
-    int silent = 0;
-    for (int tries = 0; tries < 5; tries++) {
+    int silent = 0, again = 0;
+    for (int tries = 0; tries < 6; tries++) {
         if ((*size = remote_size(direct, &silent, err, errlen)) >= 0) return 0;
-        char *next = (silent || tries) && is_tb_kind(kind) ? malloc(dlen) : NULL; // (another one may not have the file)
+        // A server that is busy, or that has yet to find a file added a moment ago, mostly gives it when it is asked again; after that
+        // another one of TorBox's may have it.
+        char *next = (silent || again) && is_tb_kind(kind) ? malloc(dlen) : NULL;
         int found = next && tbs_elsewhere(direct, 1, next, dlen);
         if (found) snprintf(direct, dlen, "%s", next);
         free(next);
-        if (!found) break;
+        if (found) continue;
+        if (silent || again == ASK_AGAIN) break;
+        plat_sleep_ms(1000 * ++again);
     }
     memset(direct, 0, dlen);
     return -1;
