@@ -88,6 +88,9 @@ if [[ -z $pm_id && ${1:-all} != title ]]; then
 fi
 srcs=("$here"/src/*.c) # and src/rar.cpp, built with the C++ compiler
 warn=(-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -Wno-format-truncation -Wno-unknown-warning-option)
+# Links a payload with build/crt/crt1.o in the place of the SDK's own (tools/build_crt.sh). Only the SDK's wrapper reads the
+# option, clang itself does not, hence the two around it.
+own_crt=(--start-no-unused-arguments -nostartfiles --end-no-unused-arguments)
 
 gen_assets() {
     mkdir -p "$out/gen"
@@ -154,6 +157,8 @@ build_payload() {
     # The console's CPU is fixed (AMD Zen 2: AES, AVX2), and the SDK has no runtime CPU detection to link.
     PATH=$ppath PS5_PAYLOAD_SDK=$sdk bash "$here/tools/build_unrar.sh" "$out/unrar-ps5" "$sdk/bin/prospero-clang++" "$llvm_ar" \
         '-D__builtin_cpu_supports(x)=1' -march=znver2
+    # The startup code, with the firmware the SDK's own does not know
+    PATH=$ppath bash "$here/tools/build_crt.sh" "$out/crt"
     mkdir -p "$out/obj-ps5"
     PATH=$ppath PS5_PAYLOAD_SDK=$sdk "$sdk/bin/prospero-clang++" -O2 -std=c++17 -Wall -Wextra -c "$here/src/rar.cpp" \
         -o "$out/obj-ps5/rar.o"
@@ -164,14 +169,16 @@ build_payload() {
             -I"$here/src" -I"$hb/include" -c "$src" -o "$obj"
         objs+=("$obj")
     done
-    PATH=$ppath PS5_PAYLOAD_SDK=$sdk "$sdk/bin/prospero-clang++" "${objs[@]}" "$out/obj-ps5/rar.o" \
+    PATH=$ppath PS5_PAYLOAD_SDK=$sdk "$sdk/bin/prospero-clang++" "${own_crt[@]}" "${objs[@]}" "$out/obj-ps5/rar.o" \
         "$out/unrar-ps5/libunrar.a" -L"$hb/lib" -larchive -lsqlite3 -lcurl -lpsl -lssl -lcrypto -llzma -lzstd -lbz2 -lz \
         -liconv -lpthread \
-        -Wl,--no-as-needed -lSceNetCtl -lSceUserService -lSceSystemService -Wl,--as-needed \
+        -Wl,--no-as-needed -lSceNetCtl -lSceUserService -lSceSystemService -Wl,--as-needed "$out/crt/crt1.o" \
         -o "$out/debrid-manager.elf"
     PATH=$ppath "$sdk/bin/llvm-strip" --strip-debug "$out/debrid-manager.elf" 2>/dev/null || true
     echo "payload: $out/debrid-manager.elf ($(wc -c < "$out/debrid-manager.elf" | tr -d ' ') bytes)"
     build_installer
+    # On a firmware the startup code does not know, a payload ends before main() without a word
+    python3 -I "$here/tools/payload_firmware.py" "$out/debrid-manager.elf" "$out/pkg-installer.elf" || return 1
 }
 
 # The installer helper (GPL, installer/): a small program of its own that the service sends to the payload loader. It gets no
@@ -182,8 +189,9 @@ build_installer() {
         if [[ -d $llvm ]]; then ppath="$llvm:$ppath"; break; fi
     done
     rm -f "$out/pkg-installer.elf"
-    PATH=$ppath PS5_PAYLOAD_SDK=$sdk "$sdk/bin/prospero-clang" -O2 "${warn[@]}" "$here/installer/main.c" "$here/installer/console.c" \
-        -Wl,--no-as-needed -lSceUserService -Wl,--as-needed -o "$out/pkg-installer.elf"
+    PATH=$ppath bash "$here/tools/build_crt.sh" "$out/crt"
+    PATH=$ppath PS5_PAYLOAD_SDK=$sdk "$sdk/bin/prospero-clang" "${own_crt[@]}" -O2 "${warn[@]}" "$here/installer/main.c" "$here/installer/console.c" \
+        -Wl,--no-as-needed -lSceUserService -Wl,--as-needed "$out/crt/crt1.o" -o "$out/pkg-installer.elf"
     PATH=$ppath "$sdk/bin/llvm-strip" --strip-debug "$out/pkg-installer.elf" 2>/dev/null || true
     echo "installer: $out/pkg-installer.elf ($(wc -c < "$out/pkg-installer.elf" | tr -d ' ') bytes)"
 }

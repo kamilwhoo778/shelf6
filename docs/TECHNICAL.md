@@ -828,6 +828,13 @@ The PS5 toolchains are used in place, not copied into this repository. By defaul
   that has libcurl works too: set `PS5_PAYLOAD_SDK` to its folder. When `PS5_PAYLOAD_SDK` is unset and `../deps` has
   none, the build uses the SDK cached on the Mac (`~/Library/Caches/ps5vr-temporal-upscale/ffmpeg-n9.1/ps5-payload-sdk`)
   when it exists.
+- **The payloads' startup code is built here** (`tools/build_crt.sh`, needs LLVM 18): the SDK's `crt1.o` ends a program
+  before `main()`, without a message or a log line, on a firmware it has no entry for, and release v0.42 stops at 13.60.
+  The app then only says "The service did not start within 15 seconds". The script takes the source of that release
+  (downloaded once, checked by SHA-256), applies `tools/sdk/*.patch` (upstream's entry for 14.00 to 14.42) and makes
+  `build/crt/crt1.o`, which both payloads are linked with; the SDK's own file is not changed. `tools/payload_firmware.py`
+  then looks for the comparison with each of those versions in both ELFs, and the build stops when one is missing.
+  For a newer firmware, add upstream's entry as a patch and its version to `NEEDED` in that tool.
 - python3, clang/gcc with C++, and for the host build libcurl (`HOST_CURL`) and libarchive (`HOST_ARCHIVE`) and SQLite 3 (`libsqlite3`, with its header; the payload SDK has it).
 - **Premiumize's sign-in needs this app's Premiumize OAuth client ID**: `PREMIUMIZE_CLIENT_ID` in the environment,
   or else `PREMIUMIZE_CLIENT_ID` in the project `.env` (with `../PS5VR/.env` as a legacy fallback). Only the public
@@ -848,6 +855,7 @@ The PS5 toolchains are used in place, not copied into this repository. By defaul
 tests/test_host.sh   # end-to-end test of the PC build against tests/mock_torbox.py
 tests/test_direct_install.sh   # direct installs, against a stand-in for the console
 python3 -I tests/test_pkg_installer.py   # the installer helper alone
+python3 -I tests/test_payload_firmware.py   # the check that a payload starts on the newest firmware
 tests/test_unpack.sh # unpacking, on real zip and rar files
 bash title/tests/run.sh   # the title's logic, against a fake service (run outside the sandbox: it binds ports)
 title/tools/preview.sh <scene>   # renders a screen to a PNG on the Mac (--list names the scenes)

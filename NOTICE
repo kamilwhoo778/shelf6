@@ -41,6 +41,10 @@ Third-party code keeps its own licence. The main parts:
   program as a whole is distributed under GPL-3.0-or-later. The release's
   licenses/ folder lists every part with its licence and source.
 
+- tools/sdk/: a patch to the startup code of the PS5 payload SDK by John Törnblom
+  and contributors (https://github.com/ps5-payload-dev/sdk), under
+  GPL-3.0-or-later like that SDK. It is used to build the payloads' startup code.
+
 - installer/: the installer helper (pkg-installer.elf), a program of its own under
   GPL-3.0-or-later (installer/LICENSE, installer/NOTICE). The service starts it
   and talks to it over a connection; neither holds code of the other.
