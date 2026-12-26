@@ -55,7 +55,8 @@ Constants
 
 - Knaben base `https://api.knaben.org/v1` (env override `KNABEN_API_BASE` for tests).
 - BTDigg base `https://btdig.com` (env override `BTDIG_BASE`).
-- Result cap returned to the title: 300 hits.
+- Result cap returned to the title: 1200 hits (`MAX_HITS`). Knaben requests pages of up to
+  300 rows using `from`, until a short page, the requested size or the cap is reached.
 - Timeouts: Knaben 10 s, BTDigg page 8 s, cache probe request 20 s.
 
 `GET /api/search?q=&platform=&provider=&fresh=0`
@@ -73,12 +74,13 @@ Query planning
 
 | Condition | Knaben query (`search_field:"title"`, `search_type:"100%"`, cats `[7000000,7015000]`, order `seeders desc`) | BTDigg queries |
 | --- | --- | --- |
-| `q` empty, no platform or `ps5` | `[PS5]`, size 300 | — |
-| `q` empty, `platform=ps4` | `PS4 PKG`, size 300 | — |
+| `q` empty, no platform or `ps5` | `[PS5]`, all pages up to cap (page size 300) | — |
+| `q` empty, `platform=ps4` | `PS4 PKG`, all pages up to cap (page size 300) | — |
 | `q` non-empty | `q`, size 100 | `q ffpfsc`, `q ffpkg`; also plain `q` when `q` contains `PS5` (case-insensitive) or matches `PS5-` |
 
-All others of the Knaben request body stay: `order_direction:"desc"`, `from:0`,
-`hide_unsafe:false`, `hide_xxx:true`.
+All others of the Knaben request body stay: `order_direction:"desc"`,
+`hide_unsafe:false`, `hide_xxx:true`. Pagination starts at `from:0` and advances by the
+number of rows returned for each full page.
 
 Normalisation per hit
 

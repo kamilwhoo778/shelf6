@@ -809,8 +809,10 @@ class Handler(BaseHTTPRequestHandler):
                 hits = [{"hash": "%040x" % (0x1000 + i), "title": "[PS5] Bulk Game %d (ffpfsc)" % i,
                          "bytes": (50 + i) * MIB, "seeders": i, "date": "2026-05-01",
                          "tracker": "RuTracker.org", "details": "https://rutracker.org/forum/viewtopic.php?t=%d" % i,
-                         "magnetUrl": "magnet:?xt=urn:btih:%040x" % (0x1000 + i)} for i in range(305)]
-            return self.send_json(200, {"hits": hits, "total": len(hits)})
+                         "magnetUrl": "magnet:?xt=urn:btih:%040x" % (0x1000 + i)} for i in range(1205)]
+            start, size = int(form.get("from", 0)), int(form.get("size", 100))
+            return self.send_json(200, {"hits": hits[start:start + size],
+                                        "total": {"relation": "eq", "value": len(hits)}})
         if u.path.startswith("/api/"):
             return self.pm_api("POST", u.path, parse_qs(u.query), form)
         if u.path == "/v1/api/user/auth/device/token":
