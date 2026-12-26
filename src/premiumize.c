@@ -497,3 +497,40 @@ int pm_signin_poll(const sign_code *c, char *key, size_t keylen, char *err, size
     sb_free(&b);
     return r;
 }
+
+// ---------- search: add a magnet (transfer/create) ----------
+int pm_search_add(const char *magnet, char *id, size_t idlen, char *err, size_t errlen) {
+    id[0] = 0;
+    err[0] = 0;
+    size_t n = strlen(magnet) * 3 + 8;
+    char *form = malloc(n);
+    if (!form) {
+        snprintf(err, errlen, "out of memory");
+        return -1;
+    }
+    memcpy(form, "src=", 4);
+    url_encode(magnet, form + 4, n - 4);
+    sbuf b;
+    sb_init(&b);
+    char code[64];
+    int auth = 0;
+    int status = pm_call("POST", "/api/transfer/create", form, &b, &auth, code, sizeof code, err, errlen);
+    free(form);
+    int rc = -1;
+    if (status == 200 && b.data) {
+        const char *v = json_find(b.data, "id");
+        if (v && !json_string(v, id, idlen)) {
+            rc = id[0] ? 0 : -1;
+        }
+        if (rc && v) {
+            long long num = json_int(v, -1);
+            if (num >= 0) {
+                snprintf(id, idlen, "%lld", num);
+                rc = 0;
+            }
+        }
+        if (rc) snprintf(err, errlen, "Premiumize did not give the transfer's id");
+    }
+    sb_free(&b);
+    return rc;
+}

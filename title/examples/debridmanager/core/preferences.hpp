@@ -33,9 +33,13 @@ struct Preferences {
 	// of the file while that is not known (a first run, a file of a version before 2.2.0).
 	std::optional<std::vector<SectionId>> services;
 
+	// Live search: Cached only and the last explicitly selected provider ID. An empty ID inherits the library.
+	bool search_cached_only = true;
+	std::string search_provider;
+
 	bool operator==(const Preferences &o) const {
 		if (reduce_motion != o.reduce_motion || provider != o.provider || sort != o.sort || last_seen_version != o.last_seen_version ||
-		    services != o.services)
+		    services != o.services || search_cached_only != o.search_cached_only || search_provider != o.search_provider)
 			return false;
 		for (int i = 0; i < lib::kQuickCount; i++)
 			if (quick.on[i] != o.quick.on[i])

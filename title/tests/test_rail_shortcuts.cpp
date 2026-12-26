@@ -119,6 +119,20 @@ TEST(settings_offers_nothing_whatever_the_facts) {
 	CHECK(rail_shortcuts(SectionId::Settings, everything()).empty());
 }
 
+TEST(live_search_can_edit_but_not_refresh_while_waiting) {
+	RailFacts facts;
+	facts.search_screen = true;
+	CHECK(rail_action(SectionId::Search, facts, RailButton::Square) == RailAction::Refresh);
+	CHECK(rail_action(SectionId::Search, facts, RailButton::Triangle) == RailAction::Search);
+	facts.search_busy = true;
+	const auto hints = rail_shortcuts(SectionId::Search, facts);
+	CHECK_EQ(hints.size(), size_t(1));
+	CHECK(hints.front().action == RailAction::Search);
+	CHECK(rail_action(SectionId::Search, facts, RailButton::Square) == RailAction::None);
+	facts.search_screen = false;
+	CHECK(rail_shortcuts(SectionId::Search, facts).empty());
+}
+
 TEST(a_section_reads_only_its_own_fact) {
 	// facts that belong to another section never leak into this one
 	CHECK(rail_shortcuts(SectionId::TorBox, finished()).empty());

@@ -6,6 +6,8 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +15,7 @@
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 // ---------- providers and their stored keys ----------
@@ -73,6 +76,8 @@ void cred_clear(int p) {
 }
 
 // ---------- HTTPS ----------
+static size_t to_sbuf(char *p, size_t sz, size_t n, void *ud);
+static int host_has_suffix(const char *host, const char *domain);
 
 // The console gives sockets a 64 KiB receive buffer, which caps one connection at window / RTT (about 1.2 MB/s at
 // 60 ms). Probe descending sizes without shrinking the system default, and record what the kernel granted.
@@ -111,6 +116,163 @@ static int big_rcvbuf(void *ud, curl_socket_t fd, curlsocktype purpose) {
         si->err = last_err;
     }
     return CURL_SOCKOPT_OK;
+}
+
+// DNS over HTTPS for public host names, with numeric bootstrap endpoints so resolving them never depends on DNS.
+// Non-public/local names and numeric hosts stay on the system resolver; a failed probe or DoH lookup cools down
+// and retries use the system resolver instead.
+static pthread_mutex_t g_doh_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_doh_enabled = -1; // -1 untested, 0 disabled/cooldown, 1 enabled
+static int g_doh_probing;
+static int64_t g_doh_next_probe_ms;
+static char g_doh_url[64];
+static const struct {
+    const char *url;
+    const char *probe_url;
+} kDohEndpoints[] = {
+    {"https://1.1.1.1/dns-query", "https://1.1.1.1/dns-query?name=example.com&type=A"},
+    {"https://1.0.0.1/dns-query", "https://1.0.0.1/dns-query?name=example.com&type=A"},
+    {"https://8.8.8.8/dns-query", "https://8.8.8.8/resolve?name=example.com&type=A"},
+    {"https://8.8.4.4/dns-query", "https://8.8.4.4/resolve?name=example.com&type=A"},
+};
+#define DOH_PROBE_TIMEOUT_MS 1500
+#define DOH_RETRY_COOLDOWN_MS (60 * 1000)
+
+static int doh_public_host(const char *url) {
+    char host[256];
+    net_host_of(url, host, sizeof host);
+    if (!host[0] || strchr(host, ':') || strchr(host, '%')) return 0; // IPv6 literals do not need DNS
+    size_t hl = strlen(host);
+    while (hl > 1 && host[hl - 1] == '.') host[--hl] = 0; // a root dot does not make a name public
+    struct in_addr v4;
+    if (inet_pton(AF_INET, host, &v4) == 1) return 0; // IPv4 literal
+    if (!strchr(host, '.')) return 0;                  // single-label/local name
+    if (!strcmp(host, "localhost") || !strncmp(host, "localhost.", 10)) return 0;
+    static const char *const local_suffixes[] = {".local", ".localhost", ".localdomain", ".lan", ".home",
+                                                 ".internal", ".intranet", ".corp", ".arpa"};
+    for (unsigned i = 0; i < sizeof local_suffixes / sizeof *local_suffixes; i++)
+        if (host_has_suffix(host, local_suffixes[i])) return 0;
+    return 1;
+}
+
+static int doh_status_zero(const char *body) {
+    if (!body) return 0;
+    const char *p = strstr(body, "\"Status\"");
+    if (!p) return 0;
+    p += 8;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p++ != ':') return 0;
+    while (*p == ' ' || *p == '\t') p++;
+    return *p == '0';
+}
+
+// One probe request to a numeric DoH endpoint. No DNS and no DoH are used by this request itself.
+static int doh_probe_endpoint(const char *probe_url) {
+    CURL *c = curl_easy_init();
+    if (!c) return 0;
+    sbuf body;
+    sb_init(&body);
+    const char *url = probe_url;
+    struct curl_blob blob = {(void *)cacert_pem, cacert_pem_len, CURL_BLOB_NOCOPY};
+    struct curl_slist *hdr = curl_slist_append(NULL, "Accept: application/dns-json");
+    curl_easy_setopt(c, CURLOPT_URL, url);
+    curl_easy_setopt(c, CURLOPT_CAINFO_BLOB, &blob);
+    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(c, CURLOPT_USERAGENT, APP_NAME "/" APP_VERSION);
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, (long)DOH_PROBE_TIMEOUT_MS);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, (long)DOH_PROBE_TIMEOUT_MS);
+    curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdr);
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, to_sbuf);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, &body);
+#ifdef __PROSPERO__
+    curl_easy_setopt(c, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
+#endif
+    CURLcode rc = curl_easy_perform(c);
+    long status = 0;
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+    int ok = rc == CURLE_OK && status == 200 && doh_status_zero(body.data);
+    curl_slist_free_all(hdr);
+    curl_easy_cleanup(c);
+    sb_free(&body);
+    return ok;
+}
+
+// Returns the DoH endpoint to use for this request, probing on first use or after a failure cooldown.
+static int doh_url_for_request(const char *url, char *out, size_t len) {
+    if (!len || !doh_public_host(url)) return 0;
+    int64_t now = plat_now_ms();
+    pthread_mutex_lock(&g_doh_lock);
+    if (g_doh_enabled == 1) {
+        snprintf(out, len, "%s", g_doh_url);
+        pthread_mutex_unlock(&g_doh_lock);
+        return 1;
+    }
+    if (g_doh_enabled == 0 && now < g_doh_next_probe_ms) {
+        pthread_mutex_unlock(&g_doh_lock);
+        return 0;
+    }
+    if (g_doh_probing) { // another request is probing right now: use the system resolver
+        pthread_mutex_unlock(&g_doh_lock);
+        return 0;
+    }
+    g_doh_probing = 1;
+    pthread_mutex_unlock(&g_doh_lock);
+
+    const char *chosen = NULL;
+    for (unsigned i = 0; i < sizeof kDohEndpoints / sizeof *kDohEndpoints && !chosen; i++) {
+        if (doh_probe_endpoint(kDohEndpoints[i].probe_url)) chosen = kDohEndpoints[i].url;
+    }
+
+    pthread_mutex_lock(&g_doh_lock);
+    g_doh_probing = 0;
+    if (chosen) {
+        snprintf(g_doh_url, sizeof g_doh_url, "%s", chosen);
+        g_doh_enabled = 1;
+        plat_log("doh: using %s for public names", chosen);
+        snprintf(out, len, "%s", g_doh_url);
+        pthread_mutex_unlock(&g_doh_lock);
+        return 1;
+    }
+    g_doh_enabled = 0;
+    g_doh_next_probe_ms = plat_now_ms() + DOH_RETRY_COOLDOWN_MS;
+    plat_log("doh: unavailable, using system DNS");
+    pthread_mutex_unlock(&g_doh_lock);
+    return 0;
+}
+
+int net_doh_setup(void *h, const char *url) {
+    char endpoint[sizeof g_doh_url];
+    if (!h || !url || !doh_url_for_request(url, endpoint, sizeof endpoint)) return 0;
+    curl_easy_setopt((CURL *)h, CURLOPT_DOH_URL, endpoint);
+    return 1;
+}
+
+int net_doh_is_resolve_error(int code) {
+    return code == CURLE_COULDNT_RESOLVE_HOST || code == CURLE_COULDNT_RESOLVE_PROXY;
+}
+
+int net_doh_failed(void) {
+    pthread_mutex_lock(&g_doh_lock);
+    int was_enabled = g_doh_enabled == 1;
+    g_doh_enabled = 0;
+    g_doh_next_probe_ms = plat_now_ms() + DOH_RETRY_COOLDOWN_MS;
+    pthread_mutex_unlock(&g_doh_lock);
+    if (was_enabled) plat_log("doh: lookup failed, using system DNS for %d seconds", DOH_RETRY_COOLDOWN_MS / 1000);
+    return was_enabled;
+}
+
+// Perform one easy request with DoH when available for a public host name. A resolver failure retries once through
+// the system resolver, so an unavailable DoH endpoint does not block any request.
+int net_doh_perform(void *h, const char *url) {
+    CURL *c = h;
+    int applied = net_doh_setup(c, url);
+    CURLcode rc = curl_easy_perform(c);
+    if (applied && net_doh_is_resolve_error((int)rc)) {
+        net_doh_failed();
+        curl_easy_setopt(c, CURLOPT_DOH_URL, NULL);
+        rc = curl_easy_perform(c);
+    }
+    return (int)rc;
 }
 
 void net_apply(void *h) {
@@ -239,7 +401,7 @@ static int request(const char *method, const char *url, const char *bearer, cons
         curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, total_header);
         curl_easy_setopt(c, CURLOPT_HEADERDATA, total);
     }
-    CURLcode rc = curl_easy_perform(c);
+    CURLcode rc = (CURLcode)net_doh_perform(c, url);
     long status = 0;
     if (rc == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
     else snprintf(err, errlen, "%s", curl_easy_strerror(rc));
@@ -268,7 +430,7 @@ int net_get_within(const char *url, long timeout_ms, sbuf *body) {
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, to_sbuf);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, body);
     long status = 0;
-    if (curl_easy_perform(c) == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+    if ((CURLcode)net_doh_perform(c, url) == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
     curl_easy_cleanup(c);
     return (int)status;
 }
@@ -289,11 +451,121 @@ int net_json(const char *url, const char *json, sbuf *body, char *err, size_t er
     curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, to_sbuf);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, body);
-    CURLcode rc = curl_easy_perform(c);
+    CURLcode rc = (CURLcode)net_doh_perform(c, url);
     long status = 0;
     if (rc == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
     else snprintf(err, errlen, "%s", curl_easy_strerror(rc));
     curl_slist_free_all(hdr2 ? hdr2 : hdr);
     curl_easy_cleanup(c);
+    return (int)status;
+}
+
+int net_request_json(const char *method, const char *url, const char *bearer, const char *json, long timeout_ms, sbuf *body,
+                     char *err, size_t errlen) {
+    CURL *c = curl_easy_init();
+    if (!c) {
+        snprintf(err, errlen, "curl init failed");
+        return 0;
+    }
+    struct curl_slist *hdr = curl_slist_append(NULL, "Content-Type: application/json");
+    hdr = curl_slist_append(hdr, "Accept: application/json");
+    char auth[600];
+    if (bearer) {
+        snprintf(auth, sizeof auth, "Authorization: Bearer %s", bearer);
+        hdr = curl_slist_append(hdr, auth);
+    }
+    net_apply(c);
+    curl_easy_setopt(c, CURLOPT_URL, url);
+    curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdr);
+    if (!strcmp(method, "POST")) curl_easy_setopt(c, CURLOPT_COPYPOSTFIELDS, json ? json : "{}");
+    curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, timeout_ms > 0 ? timeout_ms : 10000L);
+    curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, to_sbuf);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, body);
+    CURLcode rc = (CURLcode)net_doh_perform(c, url);
+    long status = 0;
+    if (rc == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+    else snprintf(err, errlen, "%s", curl_easy_strerror(rc));
+    if (bearer) memset(auth, 0, sizeof auth);
+    curl_slist_free_all(hdr);
+    curl_easy_cleanup(c);
+    return (int)status;
+}
+
+int net_form_within(const char *url, const char *bearer, const char *form, long timeout_ms, sbuf *body, char *err,
+                    size_t errlen) {
+    CURL *c = curl_easy_init();
+    if (!c) {
+        snprintf(err, errlen, "curl init failed");
+        return 0;
+    }
+    struct curl_slist *hdr = curl_slist_append(NULL, "Content-Type: application/x-www-form-urlencoded");
+    char auth[600];
+    if (bearer) {
+        snprintf(auth, sizeof auth, "Authorization: Bearer %s", bearer);
+        hdr = curl_slist_append(hdr, auth);
+    }
+    net_apply(c);
+    curl_easy_setopt(c, CURLOPT_URL, url);
+    curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdr);
+    curl_easy_setopt(c, CURLOPT_COPYPOSTFIELDS, form ? form : "");
+    curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, timeout_ms > 0 ? timeout_ms : 10000L);
+    curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, to_sbuf);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, body);
+    CURLcode rc = (CURLcode)net_doh_perform(c, url);
+    long status = 0;
+    if (rc == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+    else snprintf(err, errlen, "%s", curl_easy_strerror(rc));
+    if (bearer) memset(auth, 0, sizeof auth);
+    curl_slist_free_all(hdr);
+    curl_easy_cleanup(c);
+    return (int)status;
+}
+
+int net_multipart(const char *url, const char *bearer, const char *fields[][2], int n, long timeout_ms, sbuf *body,
+                  char *err, size_t errlen) {
+    static const char *const boundary = "----DebridManagerBoundary7d93";
+    sbuf payload;
+    sb_init(&payload);
+    for (int i = 0; i < n; i++) {
+        sb_printf(&payload, "--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n", boundary, fields[i][0],
+                  fields[i][1] ? fields[i][1] : "");
+    }
+    sb_printf(&payload, "--%s--\r\n", boundary);
+    if (!payload.data) {
+        snprintf(err, errlen, "out of memory");
+        return 0;
+    }
+    CURL *c = curl_easy_init();
+    if (!c) {
+        sb_free(&payload);
+        snprintf(err, errlen, "curl init failed");
+        return 0;
+    }
+    char ctype[128], auth[600];
+    snprintf(ctype, sizeof ctype, "Content-Type: multipart/form-data; boundary=%s", boundary);
+    struct curl_slist *hdr = curl_slist_append(NULL, ctype);
+    if (bearer) {
+        snprintf(auth, sizeof auth, "Authorization: Bearer %s", bearer);
+        hdr = curl_slist_append(hdr, auth);
+    }
+    net_apply(c);
+    curl_easy_setopt(c, CURLOPT_URL, url);
+    curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdr);
+    curl_easy_setopt(c, CURLOPT_POSTFIELDS, payload.data);
+    curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)payload.len);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, timeout_ms > 0 ? timeout_ms : 20000L);
+    curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, to_sbuf);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, body);
+    CURLcode rc = (CURLcode)net_doh_perform(c, url);
+    long status = 0;
+    if (rc == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+    else snprintf(err, errlen, "%s", curl_easy_strerror(rc));
+    if (bearer) memset(auth, 0, sizeof auth);
+    curl_slist_free_all(hdr);
+    curl_easy_cleanup(c);
+    sb_free(&payload);
     return (int)status;
 }

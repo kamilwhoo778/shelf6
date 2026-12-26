@@ -22,8 +22,8 @@ static json::Value parse_or_die(const char *text) {
 }
 
 TEST(sections_have_the_order_and_labels_of_the_rail) {
-	CHECK_EQ(kSectionCount, 7);
-	const char *labels[] = {"TorBox", "Real-Debrid", "Premiumize", "AllDebrid", "Downloads", "Install", "Settings"};
+	CHECK_EQ(kSectionCount, 8);
+	const char *labels[] = {"TorBox", "Real-Debrid", "Premiumize", "AllDebrid", "Search", "Downloads", "Install", "Settings"};
 	for (int i = 0; i < kSectionCount; i++)
 		CHECK_EQ(std::string(section_label(static_cast<SectionId>(i))), std::string(labels[i]));
 	CHECK_EQ(std::string(provider_id(SectionId::RealDebrid)), std::string("realdebrid"));

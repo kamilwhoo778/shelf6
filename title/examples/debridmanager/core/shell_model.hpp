@@ -14,8 +14,8 @@ namespace dm {
 // ---------- sections ----------
 
 // The sections, in the rail's order: the providers come first, so a service is one press away. Which of them are shown is core/rail.hpp's.
-enum class SectionId : int { TorBox, RealDebrid, Premiumize, AllDebrid, Downloads, Install, Settings };
-inline constexpr int kSectionCount = 7;
+enum class SectionId : int { TorBox, RealDebrid, Premiumize, AllDebrid, Search, Downloads, Install, Settings };
+inline constexpr int kSectionCount = 8;
 
 const char *section_label(SectionId id);
 // The service's id for a provider section ("torbox", "realdebrid", "premiumize", "alldebrid"), nullptr for the others

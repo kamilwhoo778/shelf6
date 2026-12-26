@@ -90,7 +90,8 @@ std::string serialise_preferences(const Preferences &p) {
 		out += std::string(first ? "" : ",") + json::quote(quick_id(static_cast<lib::Quick>(i)));
 		first = false;
 	}
-	out += "]}}\n";
+	out += "]},\"searchCachedOnly\":" + std::string(p.search_cached_only ? "true" : "false") +
+	       ",\"searchProvider\":" + json::quote(p.search_provider) + "}\n";
 	return out;
 }
 
@@ -136,15 +137,32 @@ PreferencesParse parse_preferences(const std::string &text) {
 	}
 	const json::Value &lib_node = v["library"];
 	const std::string provider = lib_node.str("provider");
+	const std::string search_provider = v.str("searchProvider");
+	bool known_search_provider = search_provider.empty();
 	for (int i = 0; i < kSectionCount; i++) {
 		const SectionId id = static_cast<SectionId>(i);
-		if (provider_id(id) && provider == provider_id(id))
+		const char *key = provider_id(id);
+		if (!key)
+			continue;
+		if (provider == key)
 			r.value.provider = id;
+		if (search_provider == key)
+			known_search_provider = true;
 	}
 	if (lib_node.has("provider") && provider_id(r.value.provider) != provider)
 		r.note += "provider ignored; ";
 	if (lib_node.has("sort") && !sort_from_id(lib_node.str("sort"), r.value.sort))
 		r.note += "sort ignored; ";
+	if (v["searchCachedOnly"].is_bool())
+		r.value.search_cached_only = v["searchCachedOnly"].as_bool();
+	else if (v.has("searchCachedOnly"))
+		r.note += "searchCachedOnly ignored; ";
+	if (v.has("searchProvider")) {
+		if (v["searchProvider"].is_string() && known_search_provider)
+			r.value.search_provider = search_provider;
+		else
+			r.note += "searchProvider ignored; ";
+	}
 	for (const json::Value &q : lib_node["quick"].items()) {
 		bool known = false;
 		for (int i = 0; i < lib::kQuickCount; i++)

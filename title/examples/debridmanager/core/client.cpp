@@ -138,6 +138,29 @@ Request pm_transfers() { return get_request("pm/transfers", kLongTotalMs); }
 Request pm_search(const std::string &query) { return get_request("pm/search?q=" + encode_component(query), kLongTotalMs); }
 Request pm_unlock(const std::string &url) { return get_request("pm/unlock?url=" + encode_component(url), kLongTotalMs); }
 
+Request search(const std::string &query, const std::string &platform, const std::string &provider, bool fresh) {
+	std::string path = "search?q=" + encode_component(query);
+	if (!platform.empty())
+		path += "&platform=" + encode_component(platform);
+	if (!provider.empty())
+		path += "&provider=" + encode_component(provider);
+	if (fresh)
+		path += "&fresh=1";
+	return get_request(std::move(path), kSearchTotalMs);
+}
+
+Request search_add(const std::string &provider, const std::string &hash, const std::string &magnet, const std::string &name, bool cached,
+                   const std::string &action) {
+	FormFields form;
+	add(form, "provider", provider);
+	add(form, "hash", hash);
+	add(form, "magnet", magnet);
+	add(form, "name", name);
+	form.emplace_back("cached", cached ? "true" : "false");
+	add(form, "action", action, true);
+	return post_request("search/add", std::move(form), kLongTotalMs);
+}
+
 Request jobs() { return get_request("jobs"); }
 
 Request job_action(const std::string &action, int id) { return post_request("jobs/" + action, {{"id", number(id)}}); }

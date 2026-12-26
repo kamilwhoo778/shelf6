@@ -21,7 +21,7 @@ namespace dm {
 
 enum class RailButton { Triangle, Square };
 
-enum class RailAction { None, Search, Sort, ClearFinished, LookAgain };
+enum class RailAction { None, Search, Sort, ClearFinished, LookAgain, Refresh };
 
 // What running a shortcut did
 enum class RailResult {
@@ -36,6 +36,8 @@ struct RailFacts {
 	bool library_ready = false;   // a provider library: signed in, the service answers, the list usable (where the content offers Sort and Search)
 	bool clear_finished = false;  // Downloads: the service answers and there are finished entries to clear
 	bool look_again = false;      // Install: the service answers
+	bool search_screen = false;   // Search: ready to open the keyboard or refresh (no dialog open)
+	bool search_busy = false;     // can still edit the query while a search is running
 };
 
 // One shortcut as the hint bar shows it
@@ -51,6 +53,7 @@ inline const char *rail_action_label(RailAction action) {
 	case RailAction::Sort: return "Sort";
 	case RailAction::ClearFinished: return "Clear finished";
 	case RailAction::LookAgain: return "Look again";
+	case RailAction::Refresh: return "Refresh";
 	case RailAction::None: break;
 	}
 	return "";
@@ -64,6 +67,11 @@ inline RailAction rail_action(SectionId id, const RailFacts &facts, RailButton b
 		return RailAction::ClearFinished;
 	if (id == SectionId::Install && facts.look_again && button == RailButton::Triangle)
 		return RailAction::LookAgain;
+	if (id == SectionId::Search && facts.search_screen) {
+		if (button == RailButton::Triangle)
+			return RailAction::Search;
+		return facts.search_busy ? RailAction::None : RailAction::Refresh;
+	}
 	return RailAction::None;
 }
 

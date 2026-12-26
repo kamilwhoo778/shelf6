@@ -14,7 +14,7 @@ using Items = std::vector<SectionId>;
 
 constexpr SectionId kTorBox = SectionId::TorBox, kRealDebrid = SectionId::RealDebrid, kPremiumize = SectionId::Premiumize,
                     kAllDebrid = SectionId::AllDebrid, kDownloads = SectionId::Downloads, kInstall = SectionId::Install,
-                    kSettings = SectionId::Settings;
+                    kSettings = SectionId::Settings, kSearch = SectionId::Search;
 
 // What GET status says: these services hold a sign-in, `refused` of them an old one
 Snapshot status(const Items &signed_in, int64_t at_ms = 1000, const Items &refused = {}) {
@@ -50,10 +50,11 @@ bool stays(const RailModel::Move &m) { return m.kind == Kind::None; }
 TEST(only_connected_services_are_shown_in_their_order) {
 	RailModel rail(std::nullopt, kTorBox);
 	rail.update(status({kAllDebrid, kTorBox}), rail.first());
-	CHECK(rail.items() == (Items{kTorBox, kAllDebrid, kDownloads, kInstall, kSettings}));
+	CHECK(rail.items() == (Items{kTorBox, kAllDebrid, kSearch, kDownloads, kInstall, kSettings}));
 	CHECK_EQ(rail.services(), 2);
 	CHECK_EQ(rail.index_of(kAllDebrid), 1);
-	CHECK_EQ(rail.index_of(kDownloads), 2);
+	CHECK_EQ(rail.index_of(kSearch), 2);
+	CHECK_EQ(rail.index_of(kDownloads), 3);
 	CHECK_EQ(rail.index_of(kPremiumize), -1);
 	rail.update(status({kTorBox, kRealDebrid, kPremiumize, kAllDebrid}, 2000), kTorBox);
 	CHECK_EQ(rail.services(), 4);
@@ -79,7 +80,7 @@ TEST(the_remembered_services_show_until_the_status_answers) {
 	RailModel rail(Items{kTorBox, kAllDebrid}, kAllDebrid);
 	CHECK(rail.ready());
 	CHECK(rail.first() == kAllDebrid);
-	CHECK(rail.items() == (Items{kTorBox, kAllDebrid, kDownloads, kInstall, kSettings}));
+	CHECK(rail.items() == (Items{kTorBox, kAllDebrid, kSearch, kDownloads, kInstall, kSettings}));
 	CHECK(stays(rail.update(no_answer(), kAllDebrid)));
 	CHECK_EQ(rail.services(), 2);
 	CHECK(stays(rail.update(status({kTorBox, kAllDebrid}), kAllDebrid)));
@@ -110,7 +111,7 @@ TEST(a_last_open_service_that_is_gone_gives_the_first_one) {
 }
 
 TEST(a_refused_or_unreachable_service_stays) {
-	const Items all{kTorBox, kAllDebrid, kDownloads, kInstall, kSettings};
+	const Items all{kTorBox, kAllDebrid, kSearch, kDownloads, kInstall, kSettings};
 	RailModel rail(Items{kTorBox, kAllDebrid}, kAllDebrid);
 	CHECK(stays(rail.update(status({kTorBox, kAllDebrid}, 1000, {kAllDebrid}), kAllDebrid)));
 	CHECK(rail.items() == all);
@@ -155,7 +156,7 @@ TEST(a_later_account_stays_in_accounts) {
 	RailModel rail(Items{kTorBox}, kTorBox);
 	rail.update(status({kTorBox}), kTorBox);
 	rail.account_added(kAllDebrid);
-	CHECK(rail.items() == (Items{kTorBox, kAllDebrid, kDownloads, kInstall, kSettings}));
+	CHECK(rail.items() == (Items{kTorBox, kAllDebrid, kSearch, kDownloads, kInstall, kSettings}));
 	CHECK(stays(rail.update(status({kTorBox}), kSettings)));
 	CHECK(stays(rail.update(status({kTorBox, kAllDebrid}, 2000), kSettings)));
 	CHECK_EQ(rail.services(), 2);
@@ -180,7 +181,7 @@ TEST(signing_out_removes_the_item) {
 	RailModel rail(Items{kTorBox, kAllDebrid}, kTorBox);
 	rail.update(status({kTorBox, kAllDebrid}), kTorBox);
 	CHECK(stays(rail.update(status({kAllDebrid}, 2000), kSettings)));
-	CHECK(rail.items() == (Items{kAllDebrid, kDownloads, kInstall, kSettings}));
+	CHECK(rail.items() == (Items{kAllDebrid, kSearch, kDownloads, kInstall, kSettings}));
 	CHECK(stays(rail.update(status({}, 3000), kSettings)));
 	CHECK_EQ(rail.services(), 0);
 }
@@ -208,10 +209,25 @@ TEST(a_player_who_already_moved_is_not_moved) {
 	CHECK(goes_to(other.update(status({kAllDebrid}), kTorBox), kAllDebrid));
 }
 
+// Without an account there is nowhere to add what a search finds
+TEST(search_is_there_as_long_as_there_is_a_service) {
+	RailModel rail(Items{}, kTorBox);
+	rail.update(status({}), rail.first());
+	CHECK_EQ(rail.index_of(kSearch), -1);
+	rail.account_added(kAllDebrid);
+	CHECK(rail.items() == (Items{kAllDebrid, kSearch, kDownloads, kInstall, kSettings}));
+	CHECK_EQ(rail.services(), 1);
+	CHECK(stays(rail.update(status({kAllDebrid}, 2000), kSearch)));
+	// signed out of the last one while the search is open
+	CHECK(goes_to(rail.update(status({}, 3000), kSearch), kDownloads));
+	CHECK(rail.items() == (Items{kDownloads, kInstall, kSettings}));
+}
+
 TEST(up_and_down_go_through_the_visible_items) {
 	RailModel rail(Items{kTorBox}, kTorBox);
-	CHECK(rail.step(kTorBox, 1) == kDownloads);
-	CHECK(rail.step(kDownloads, -1) == kTorBox);
+	CHECK(rail.step(kTorBox, 1) == kSearch);
+	CHECK(rail.step(kSearch, 1) == kDownloads);
+	CHECK(rail.step(kDownloads, -1) == kSearch);
 	CHECK(rail.step(kInstall, 1) == kSettings);
 	CHECK(rail.step(kTorBox, -1) == kTorBox);
 	CHECK(rail.step(kSettings, 1) == kSettings);

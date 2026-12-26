@@ -57,7 +57,7 @@ static int fetch(const char *url, int64_t at, unsigned char *data, size_t len) {
     curl_easy_setopt(c, CURLOPT_TIMEOUT, 30L);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, take);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, &s);
-    curl_easy_perform(c);
+    net_doh_perform(c, url);
     long code = 0;
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
     curl_easy_cleanup(c);

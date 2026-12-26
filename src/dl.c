@@ -877,6 +877,7 @@ static int probe_once(xfer *x, const char *url, const char *range_str, int range
     curl_easy_reset(h);
     net_apply_dl(h, &x->sock_info);
     curl_easy_setopt(h, CURLOPT_URL, url);
+    net_doh_setup(h, url);
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(h, CURLOPT_MAXREDIRS, 10L);
     curl_easy_setopt(h, CURLOPT_RANGE, range_str);
@@ -933,6 +934,12 @@ static int probe(xfer *x, const char *url, int64_t *total, int *ranges, char *fi
     if (probe_once(x, url, "0-0", 1, &pi, final_url, final_len, &rc) != 0) {
         snprintf(err, errlen, "cannot schedule probe");
         return -1;
+    }
+    if (net_doh_is_resolve_error((int)rc) && net_doh_failed()) {
+        if (probe_once(x, url, "0-0", 1, &pi, final_url, final_len, &rc) != 0) {
+            snprintf(err, errlen, "cannot schedule probe");
+            return -1;
+        }
     }
     if (!x->j->stop && !g_quit && pi.code == 400) {
         char hst[128];
@@ -1035,6 +1042,7 @@ static int start_slot_request(xfer *x, slot *sl, int seg_idx, int64_t start, int
     net_apply_dl(h, &x->sock_info);
     curl_easy_setopt(h, CURLOPT_BUFFERSIZE, 64L * 1024); // strictly <= WBLOCK_SIZE so pause is lossless
     curl_easy_setopt(h, CURLOPT_URL, x->url);
+    net_doh_setup(h, x->url);
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(h, CURLOPT_MAXREDIRS, 10L);
     curl_easy_setopt(h, CURLOPT_FAILONERROR, 1L);
@@ -1618,6 +1626,7 @@ static int transfer(job *j, const char *url, char *err, size_t errlen) {
 
             sl->active = 0;
             CURLcode rc = msg->data.result;
+            if (net_doh_is_resolve_error((int)rc)) net_doh_failed();
             long code = sl->resp_code;
             if (!code) curl_easy_getinfo(eh, CURLINFO_RESPONSE_CODE, &code);
             if (code) x->last_code = code;

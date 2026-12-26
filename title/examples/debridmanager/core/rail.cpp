@@ -11,6 +11,8 @@ RailModel::RailModel(std::optional<std::vector<SectionId>> remembered, SectionId
 void RailModel::set_services(const std::vector<SectionId> &services) {
 	items_ = services;
 	services_ = static_cast<int>(services.size());
+	if (services_ > 0)
+		items_.push_back(SectionId::Search);   // without an account there is nowhere to add what it finds
 	items_.insert(items_.end(), {SectionId::Downloads, SectionId::Install, SectionId::Settings});
 }
 

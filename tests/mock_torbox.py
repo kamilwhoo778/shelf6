@@ -79,6 +79,42 @@ TB_REQUESTDL = {}
 TOKEN_BYTES = {}
 ONCE_200 = set()
 
+# ---------- live search (Knaben, BTDigg, cache probes, search adds) ----------
+SH_CACHED = "a" * 40
+SH_UNCACHED = "b" * 40
+SH_DUP = "c" * 40
+SH_BT_ONLY = "d" * 40
+KN_HITS = [
+    {"hash": SH_CACHED, "title": "[PS5] Test Game One (PPSA00001) (ffpfsc)", "bytes": 60 * MIB, "seeders": 12,
+     "date": "2026-08-01", "tracker": "RuTracker.org",
+     "details": "https://rutracker.org/forum/viewtopic.php?t=1",
+     "magnetUrl": "magnet:?xt=urn:btih:" + SH_CACHED},
+    {"hash": SH_DUP, "title": "[PS5] Shared Title (PPSA00002) (ffpkg)", "bytes": 80 * MIB, "seeders": 5,
+     "date": "2026-07-15", "tracker": "1337x",
+     "details": "https://1337x.to/torrent/2",
+     "magnetUrl": "magnet:?xt=urn:btih:" + SH_DUP},
+    {"hash": SH_UNCACHED, "title": "[PS5] Test Game Two (CUSA12345) (PKG)", "bytes": 70 * MIB, "seeders": 2,
+     "date": "2026-06-01", "tracker": "RuTracker.org",
+     "details": "https://rutracker.org/forum/viewtopic.php?t=3",
+     "magnetUrl": "magnet:?xt=urn:btih:" + SH_UNCACHED},
+]
+BT_ROWS_0 = (
+    '<div class="one_result"><p class="torrent_name"><a href="/%s/shared-title">Shared Title &amp; PS5 &#39;Edition&#39;</a></p>'
+    '<div class="torrent_info"><span class="torrent_size">2 GB</span><span class="torrent_age">3 days</span></div></div>'
+    '<div class="one_result"><p class="torrent_name"><a href="/%s/btdig-only">PS4 &amp; PS5 BT Only (ffpfsc)</a></p>'
+    '<div class="torrent_info"><span class="torrent_size">512 MB</span><span class="torrent_age">5 days</span></div></div>'
+    % (SH_DUP, SH_BT_ONLY))
+SEARCH = {
+    "calls": [],
+    "knaben_status": 0, "btdig_status": 0, "tb_post_status": 0, "pm_status": 0, "rd_status": 0,
+    "pm_invalid": 0, "tb_reject_create": 0,
+    "tb_cached": {SH_CACHED: {"size": 61 * MIB, "files": ["PPSA00001-app.ffpfsc"]},
+                  SH_DUP: {"size": 81 * MIB, "files": ["game.pkg"]}},
+    "pm_cached": {SH_CACHED: {"name": "PPSA00001-app.ffpfsc", "size": 61 * MIB},
+                  SH_BT_ONLY: {"name": "game.pkg", "size": 512 * MIB}},
+    "tb_next": 900, "pm_next": 1, "rd_next": 1,
+}
+
 
 def content(start, length):
     out = bytearray()
@@ -268,6 +304,14 @@ class Handler(BaseHTTPRequestHandler):
         if "-v" in sys.argv:
             super().log_message(fmt, *args)
 
+    def send_response_only_status(self, code, html):
+        body = html.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def send_json(self, code, obj):
         body = json.dumps(obj).encode()
         self.send_response(code)
@@ -341,6 +385,26 @@ class Handler(BaseHTTPRequestHandler):
                                         "crc": 1, "download": "%s/rdfile/%d/%d/%s%s" % (host, int(time.time()), size,
                                                                                           name, extra),
                                         "streamable": 0})
+        if method == "POST" and path == "torrents/addMagnet":
+            magnet = form.get("magnet", "")
+            SEARCH["calls"].append({"src": "rd_add", "magnet": magnet})
+            if SEARCH["rd_status"]:
+                return self.rd_fail(SEARCH["rd_status"], "error", 0)
+            rid = "rd%d" % SEARCH["rd_next"]
+            SEARCH["rd_next"] += 1
+            SEARCH["rd_last"] = rid
+            RD_TORRENTS.insert(0, {"id": rid, "filename": "search magnet", "hash": "", "bytes": 0, "host": "",
+                                   "split": 0, "progress": 0, "status": "waiting_files_selection",
+                                   "added": "2026-12-26T00:00:00Z", "links": [], "files": []})
+            return self.send_json(201, {"id": rid, "uri": magnet})
+        m = re.match(r"^torrents/selectFiles/(\w+)$", path)
+        if method == "POST" and m:
+            SEARCH["calls"].append({"src": "rd_select", "id": m.group(1),
+                                    "files": form.get("files", form.get("files[]", ""))})
+            for t in RD_TORRENTS:
+                if t["id"] == m.group(1):
+                    t["status"] = "downloaded"
+            return self.send_json(204, {})
         return self.rd_fail(404, "unknown_method", 3)
 
     def pm_ok(self, obj):
@@ -353,9 +417,24 @@ class Handler(BaseHTTPRequestHandler):
     def read_body(self):
         n = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(n).decode()
-        if "json" in self.headers.get("Content-Type", ""):
+        ctype = self.headers.get("Content-Type", "")
+        if "json" in ctype:
             return json.loads(raw or "{}"), {}
+        if "multipart/form-data" in ctype:
+            m = re.search(r'boundary=([^;]+)', ctype)
+            boundary = m.group(1).strip().strip('"') if m else ""
+            parsed = {}
+            for part in raw.split("--" + boundary):
+                if "Content-Disposition" not in part:
+                    continue
+                head, _, val = part.partition("\r\n\r\n")
+                nm = re.search(r'name="([^"]+)"', head)
+                if nm:
+                    parsed[nm.group(1)] = val[:-2] if val.endswith("\r\n") else val
+            self.form_all = {k: [v] for k, v in parsed.items()}
+            return parsed, self.form_all
         parsed = parse_qs(raw)
+        self.form_all = parsed
         return {k: v[0] for k, v in parsed.items()}, parsed
 
     # ---------- signing in with a device code ----------
@@ -503,6 +582,33 @@ class Handler(BaseHTTPRequestHandler):
                 return self.pm_fail("service_down", "The host is down.")
             return self.pm_ok({"content": [{"path": p, "size": sz, "link": "%s/pmfile/%d/%s" % (host, sz, p.split("/")[-1])}
                                           for p, sz in PM_HLINKS[src]]})
+        if path == "/api/cache/check":
+            items = list(getattr(self, "form_all", {}).get("items[]", []))
+            SEARCH["calls"].append({"src": "pm_check", "items": items})
+            if SEARCH["pm_status"]:
+                return self.pm_fail("rate_limit_reached", "Too many requests.", SEARCH["pm_status"])
+            resp, fn, fs = [], [], []
+            for h in items:
+                hit = SEARCH["pm_cached"].get(h.lower())
+                resp.append(bool(hit))
+                fn.append(hit["name"] if hit else None)
+                fs.append(hit["size"] if hit else None)
+            if SEARCH["pm_invalid"]:
+                resp = resp[:-1]
+            return self.pm_ok({"response": resp, "filename": fn, "filesize": fs})
+        if path == "/api/transfer/create":
+            src = form.get("src", "")
+            SEARCH["calls"].append({"kind": "pm_create", "src": src})
+            if SEARCH.get("pm_create_status"):
+                return self.pm_fail("rate_limit_reached", "No.", SEARCH["pm_create_status"])
+            tid = "p%d" % SEARCH["pm_next"]
+            SEARCH["pm_next"] += 1
+            fid = tid + "f"
+            PM_FILES[fid] = ("game.pkg", 10 * MIB)
+            PM_TRANSFERS.append({"id": tid, "name": "search transfer", "status": "finished", "progress": 1,
+                                 "message": "", "folder_id": "", "file_id": fid, "created_at": 1764000000})
+            SEARCH["pm_last"] = tid
+            return self.pm_ok({"id": tid, "name": "search transfer", "type": "torrent"})
         return self.pm_fail("not_found", "Unknown endpoint.", 404)
 
     # ---------- AllDebrid's API ----------
@@ -617,6 +723,55 @@ class Handler(BaseHTTPRequestHandler):
         return AD_MAGNETS + [(9000 + i, "Many %d" % i, MIB, "Ready", 4, MIB, 1700000000 + i, 1700000000 + i,
                               [{"n": "many%d.bin" % i, "s": MIB, "l": ADL + "MANY%d" % i}]) for i in range(AD["many"])]
 
+    def tb_search(self, q, body):
+        if body is not None:
+            hashes = body.get("hashes") if isinstance(body, dict) else None
+            SEARCH["calls"].append({"src": "tb_check_post", "hashes": hashes})
+            if SEARCH["tb_post_status"]:
+                return self.fail(SEARCH["tb_post_status"], "HTTP_STATUS", "override")
+            if not isinstance(hashes, list) or len(hashes) > 1000:
+                return self.fail(400, "BAD_REQUEST", "hashes required")
+        else:
+            raw = q.get("hash") or ""
+            hashes = raw.split(",") if raw else []
+            SEARCH["calls"].append({"src": "tb_check_get", "hashes": hashes})
+        if not all(isinstance(h, str) and re.fullmatch(r"[0-9a-f]{40}", h) for h in hashes):
+            return self.fail(400, "BAD_REQUEST", "bad hash")
+        data = {}
+        for h in hashes:
+            c = SEARCH["tb_cached"].get(h)
+            if c:
+                data[h] = {"size": c["size"],
+                           "files": [{"name": n, "short_name": n.split("/")[-1]} for n in c["files"]]}
+        return self.send_json(200, {"success": True, "error": None, "detail": "ok", "data": data})
+
+    def tb_create(self, form):
+        SEARCH["calls"].append({"src": "tb_create", "form": form})
+        if SEARCH.get("tb_reject_create"):
+            return self.fail(400, "DOWNLOAD_BAD", "Not cached.")
+        magnet = form.get("magnet", "")
+        m = re.search(r"btih:([0-9a-fA-F]{40})", magnet)
+        if not m:
+            return self.fail(400, "BAD_REQUEST", "bad magnet")
+        h = m.group(1).lower()
+        if form.get("add_only_if_cached") == "true" and h not in SEARCH["tb_cached"]:
+            return self.fail(400, "DOWNLOAD_BAD", "Not cached.")
+        SEARCH["tb_next"] += 1
+        tid = SEARCH["tb_next"]
+        c = SEARCH["tb_cached"].get(h, {"size": 10 * MIB, "files": ["game.pkg"]})
+        files = [file_entry(i, n, c["size"] if len(c["files"]) == 1 else max(c["size"] // len(c["files"]), 1))
+                 for i, n in enumerate(c["files"])]
+        for f in files:
+            f["short_name"] = f["name"].split("/")[-1]
+        ITEMS["torrents"].append({
+            "id": tid, "hash": h, "name": form.get("name") or "search torrent",
+            "size": sum(f["size"] for f in files), "active": False, "created_at": "2026-12-26T10:00:00Z",
+            "download_state": "cached", "progress": 1, "download_speed": 0, "download_present": True,
+            "download_finished": True, "cached": True, "files": files})
+        SEARCH["tb_last"] = tid
+        return self.send_json(200, {"success": True, "error": None, "detail": "ok",
+                                    "data": {"torrent_id": tid, "queued_id": tid}})
+
     def do_POST(self):
         u = urlparse(self.path)
         form, raw = self.read_body()
@@ -628,10 +783,32 @@ class Handler(BaseHTTPRequestHandler):
             return self.rd_signin("POST", u.path[len("/oauth/v2/"):], form)
         if u.path == "/token":
             return self.pm_signin(form)
+        if u.path == "/knaben/v1":
+            SEARCH["calls"].append({"src": "knaben", "body": form})
+            if SEARCH["knaben_status"]:
+                return self.send_json(SEARCH["knaben_status"], {"error": "down"})
+            hits = KN_HITS
+            if SEARCH.get("many_hits"):
+                hits = [{"hash": "%040x" % (0x1000 + i), "title": "[PS5] Bulk Game %d (ffpfsc)" % i,
+                         "bytes": (50 + i) * MIB, "seeders": i, "date": "2026-05-01",
+                         "tracker": "RuTracker.org", "details": "https://rutracker.org/forum/viewtopic.php?t=%d" % i,
+                         "magnetUrl": "magnet:?xt=urn:btih:%040x" % (0x1000 + i)} for i in range(305)]
+            return self.send_json(200, {"hits": hits, "total": len(hits)})
         if u.path.startswith("/api/"):
             return self.pm_api("POST", u.path, parse_qs(u.query), form)
         if u.path == "/v1/api/user/auth/device/token":
             return self.tb_signin_token(form)
+        if u.path.startswith("/v1/api/"):
+            ep = u.path[len("/v1/api/"):]
+            auth = self.headers.get("Authorization", "")
+            token = auth[7:] if auth.startswith("Bearer ") else ""
+            if token != KEY:
+                return self.fail(401, "BAD_TOKEN", "Your token is invalid or has expired.")
+            if ep == "torrents/checkcached":
+                return self.tb_search({}, form)
+            if ep == "torrents/createtorrent":
+                return self.tb_create(form)
+            return self.fail(404, "ENDPOINT_NOT_FOUND", "Endpoint not found.")
 
 
     def do_GET(self):
@@ -651,6 +828,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.gitlab(u.path[len("/gitlab"):], q)
         if u.path.startswith("/api/"):
             return self.pm_api("GET", u.path, q, {})
+        if u.path == "/btdig/search":
+            SEARCH["calls"].append({"src": "btdig", "q": q.get("q", ""), "p": int(q.get("p", 0))})
+            if SEARCH["btdig_status"]:
+                return self.send_response_only_status(SEARCH["btdig_status"], "<html>down</html>")
+            page = int(q.get("p", 0))
+            body = ("<html><body>" + BT_ROWS_0 + "</body></html>") if page == 0 else "<html><body></body></html>"
+            return self.send_response_only_status(200, body)
+        if u.path == "/control/search":
+            return self.send_json(200, {"calls": list(SEARCH["calls"])})
+        if u.path == "/control/search_reset":
+            SEARCH["calls"].clear()
+            return self.send_json(200, {"ok": True})
         if u.path == "/v1/api/user/auth/device/start":
             return self.tb_signin_get(u.path[len("/v1/api/"):], q)
         m = re.match(r"^/adfile/([\d.]+)/(\d+|local)/(.+)$", u.path)
@@ -746,6 +935,13 @@ class Handler(BaseHTTPRequestHandler):
                 RD["unrestrict_down"] = int(q["rd_unrestrict_down"])
             if "rd_deny_refresh" in q:
                 RD["deny_refresh"] = int(q["rd_deny_refresh"])
+            for k in ("knaben_status", "btdig_status", "tb_post_status", "pm_status", "rd_status",
+                      "pm_create_status"):
+                if k in q:
+                    SEARCH[k] = int(q[k])
+            for k in ("pm_invalid", "tb_reject_create", "many_hits"):
+                if k in q:
+                    SEARCH[k] = int(q[k])
             return self.send_json(200, {"ok": True})
         if u.path == "/control/refused":  # requests over local_most since it was set
             return self.send_json(200, LOCAL["refused"])
@@ -793,6 +989,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(401, "BAD_TOKEN", "Your token is invalid or has expired.")
         elif ep == "user/me" and ACCOUNT["tb"] == "403":
             return self.fail(403, "ACCOUNT_LOCKED", "This account is locked.")
+        if ep == "torrents/checkcached":
+            return self.tb_search(q, None)
         if ep == "user/me":
             return self.send_json(200, {"success": True, "error": None, "detail": "ok", "data": {
                 "id": 1, "email": "tester@example.com", "plan": 2, "premium_expires_at": "2027-01-01T00:00:00Z"}})
