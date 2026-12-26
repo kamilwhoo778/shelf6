@@ -30,7 +30,7 @@ The library refreshes itself while you look at it, so a download you add in the 
 - **What it asks.** A name or a title ID is looked up on Knaben and BTDigg, two public search engines for torrents. Without a name, a filter alone lists what fits it. Debrid Manager has no games of its own and cannot check what others offer there: only add what you are allowed to download.
 - **Filters.** PS4, PS5, FPKG, PKG and PPSA are part of the question here: turning one on searches again.
 - **Where it goes.** With more than one service, choose at the top which one gets what you add. The app remembers it.
-- **Cached only.** For TorBox and Premiumize the app asks which results they already have. Those can be downloaded or installed straight away with ✕; with **Cached only** on you see nothing else. Real-Debrid and AllDebrid have no such check, so the switch is off for them.
+- **Cached only.** For TorBox and Premiumize the app asks which results they already have. ✕ on such a result adds it to your service and opens its files, just as in the library: install or download one of them, or take **Download all** or **As one ZIP**. Nothing goes to the console until you choose. With **Cached only** on you see nothing else. Real-Debrid and AllDebrid have no such check, so the switch is off for them.
 - **Everything else is added to your service**, which downloads it first. It appears in that service's library, and from there you download or install it.
 - **△** on a result shows its details, **□** searches again.
 

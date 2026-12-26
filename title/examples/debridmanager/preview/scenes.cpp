@@ -247,14 +247,18 @@ SceneSetup library_premiumize(const SceneEnv &env) { return library(env, Section
 const char *const kSearchHits =
     R"({"ok":true,"query":"","platform":"ps5","provider":"%P","cached_from_cache":false,"generated_at":1798243200,"stale":false,"sources":{"knaben":"ok","btdig":"skipped"},"hits":[)"
     R"({"hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","title":"Harbor Tales v01.080 PS5 PKG","size":52000000000,"seeders":184,"date":"2026-12-24","source":"knaben","origin":"Sample","magnet":"magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","files":["PPSA01234-base.pkg"],"checked":%C,"cached":%C},)"
-    R"({"hash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","title":"Lantern Road Deluxe Edition with a rather long name that has to be cut somewhere PS5","size":38654705664,"seeders":97,"date":"2026-12-20","source":"knaben","origin":"Sample","magnet":"magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","files":[],"checked":%C,"cached":%C},)"
+    R"({"hash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","title":"Lantern Road Deluxe Edition with a rather long name that has to be cut somewhere PS5","size":38654705664,"seeders":97,"date":"2026-12-20","source":"knaben","origin":"Sample","magnet":"magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","files":["Lantern Road Deluxe Edition/PPSA01235.7z"],"checked":%C,"cached":%C},)"
     R"({"hash":"cccccccccccccccccccccccccccccccccccccccc","title":"Paper Comet PS5","size":9663676416,"seeders":12,"date":"2026-11-02","source":"btdig","origin":"","magnet":"magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc","files":[],"checked":%C,"cached":false}]})";
-SceneSetup live_search(const SceneEnv &env, const char *provider, bool checks) {
+SceneSetup live_search(const SceneEnv &env, const char *provider, bool checks, std::function<void(FixtureService &)> more = nullptr) {
 	std::string hits = kSearchHits;
 	for (const auto &[mark, with] : {std::pair<std::string, std::string>{"%P", provider}, {"%C", checks ? "true" : "false"}})
 		for (size_t at = hits.find(mark); at != std::string::npos; at = hits.find(mark))
 			hits.replace(at, mark.size(), with);
-	return library(env, SectionId::Search, true, [hits](FixtureService &s) { s.body("search?", hits); },
+	return library(env, SectionId::Search, true, [hits, more](FixtureService &s) {
+		               s.body("search?", hits);
+		               if (more)
+			               more(s);
+	               },
 	               [checks](Snapshot &s) {
 		               if (!checks)
 			               s.status.value = parse(R"({"ok":true,"providers":{"alldebrid":{"logged_in":true}}})");
@@ -262,6 +266,46 @@ SceneSetup live_search(const SceneEnv &env, const char *provider, bool checks) {
 }
 SceneSetup search_torbox(const SceneEnv &env) { return live_search(env, "torbox", true); }
 SceneSetup search_alldebrid(const SceneEnv &env) { return live_search(env, "alldebrid", false); }
+
+// ✕ on a result that TorBox has: it is added, and its files open over the results as in the library
+SceneSetup search_files(const SceneEnv &env) {
+	return live_search(env, "torbox", true, [](FixtureService &s) {
+		s.body("search/add",
+		       R"({"ok":true,"provider":"torbox","id":"5005","added":true,"data":{"id":5005,"name":"Harbor Tales v01.080 PS5 PKG","size":52018874368,)"
+		       R"("created_at":"2026-12-26T14:07:00Z","download_state":"cached","download_present":true,"download_finished":true,"files":[)"
+		       R"({"id":0,"name":"Harbor Tales/PPSA01234-base.pkg","short_name":"PPSA01234-base.pkg","size":49392123904},)"
+		       R"({"id":1,"name":"Harbor Tales/PPSA01234-update.pkg","short_name":"PPSA01234-update.pkg","size":2608582656},)"
+		       R"({"id":2,"name":"Harbor Tales/Soft/Homebrew-Loader.pkg","short_name":"Homebrew-Loader.pkg","size":18168015},)"
+		       R"({"id":3,"name":"Harbor Tales/readme.txt","short_name":"readme.txt","size":2048}]}})");
+		s.body("install/check", R"({"ok":true,"refuse":null,"questions":[]})");
+	});
+}
+SceneSetup search_files_late(const SceneEnv &env) {
+	return live_search(env, "torbox", true, [](FixtureService &s) { s.body("search/add", R"({"ok":true,"provider":"torbox","id":"5005","added":true})"); });
+}
+SceneSetup search_files_many(const SceneEnv &env) {
+	return live_search(env, "torbox", true, [](FixtureService &s) {
+		std::string files;
+		for (int i = 1; i <= 24; i++) {
+			const std::string n = (i < 10 ? "0" : "") + std::to_string(i);
+			files += (i > 1 ? "," : "") + std::string("{\"id\":") + std::to_string(i) + ",\"name\":\"Harbor Tales/Part " + n + ".7z\",\"short_name\":\"Part " + n +
+			         ".7z\",\"size\":2147483648}";
+		}
+		s.body("search/add", R"({"ok":true,"provider":"torbox","id":"5005","added":true,"data":{"id":5005,"name":"Harbor Tales v01.080 PS5 PKG","size":51539607552,)"
+		                     R"("created_at":"2026-12-26T14:07:00Z","download_state":"cached","download_present":true,"download_finished":true,"files":[)" +
+		                         files + "]}}");
+	});
+}
+SceneSetup search_files_one(const SceneEnv &env) {
+	return live_search(env, "torbox", true, [](FixtureService &s) {
+		s.body("search/add", R"({"ok":true,"provider":"torbox","id":"5006","added":true,"data":{"id":5006,"name":"Lantern Road Deluxe Edition","size":38654705664,)"
+		                     R"("created_at":"2026-12-26T14:07:00Z","download_state":"cached","download_present":true,"download_finished":true,"files":[)"
+		                     R"({"id":0,"name":"Lantern Road Deluxe Edition/PPSA01235.7z","short_name":"PPSA01235.7z","size":38654705664}]}})");
+	});
+}
+SceneSetup search_opening(const SceneEnv &env) {
+	return live_search(env, "torbox", true, [](FixtureService &s) { s.hold("search/add"); });
+}
 
 SceneSetup library_alldebrid(const SceneEnv &env) { return library(env, SectionId::AllDebrid, true); }
 SceneSetup library_realdebrid(const SceneEnv &env) { return library(env, SectionId::RealDebrid, true); }
@@ -638,7 +682,16 @@ SceneSetup downloads_deleting(const SceneEnv &env) { return downloads_history(en
 	DM_SCENE_AT("frametime-overlay", "L3 + R3 held for a second: the frame-time readout top right (average, worst, a missed 16.7 ms flag) over the library", "", 300, frametime_overlay) \
 	DM_SCENE("library-details", "TorBox details panel of the long-named entry: Download all, As one ZIP and its files", "cross,down,down,right,cross", library_torbox) \
 	DM_SCENE("library-search", "Search with the on-screen keyboard: pkg typed, matches filtered live", "cross,triangle,up,left,cross,down,left,left,cross,left,left,left,cross", library_torbox) \
-	DM_SCENE("search-torbox", "Live search for TorBox: what it already has can be installed or downloaded at once", "cross,down,down,right,cross,down", search_torbox) \
+	DM_SCENE("search-torbox", "Live search for TorBox: what it already has opens with its files", "cross,down,down,right,cross,down", search_torbox) \
+	DM_SCENE("search-files", "Cross on a result TorBox already has: its files over the results, as in the library", "cross,down,down,right,cross,down,cross,wait20", search_files) \
+	DM_SCENE("search-files-install", "The second package of that list chosen: the library's question, for that file", "cross,down,down,right,cross,down,cross,wait20,down,down,cross,wait10", search_files) \
+	DM_SCENE("search-files-many", "More files than fit: the list follows the focus", "cross,down,down,right,cross,down,cross,wait20,down,down,down,down,down,down,down,down,down,down,down,down,down,down,wait10", search_files_many) \
+	DM_SCENE("search-files-last", "... down to the last one", "cross,down,down,right,cross,down,cross,wait20,down,down,down,down,down,down,down,down,down,down,down,down,down,down,down,down,down,down,down,down,down,down,down,down,wait10", search_files_many) \
+	DM_SCENE("search-files-one", "A result with one file in it: that file is named", "cross,down,down,right,cross,down,right,cross,wait20", search_files_one) \
+	DM_SCENE("search-files-back", "Circle on those files: back on the same result", "cross,down,down,right,cross,down,cross,wait20,circle,wait10", search_files) \
+	DM_SCENE("search-files-late", "The files are not listed yet: a toast says where to find them", "cross,down,down,right,cross,down,cross,wait10", search_files_late) \
+	DM_SCENE("search-opening", "The result is being added: the card says Opening", "cross,down,down,right,cross,down,cross,wait10", search_opening) \
+	DM_SCENE("search-add", "Cross on a result TorBox does not have: only added", "cross,down,down,right,cross,right,right,right,right,cross,down,down,cross,wait4", search_files_late) \
 	DM_SCENE("search-alldebrid", "Live search for AllDebrid: no cache checks, a result is added to the account", "cross,down,down,right,cross,down", search_alldebrid) \
 	DM_SCENE("search-providers", "Live search: the choice of the service with all four signed in", "cross,right,cross", search_torbox) \
 	DM_SCENE("library-alldebrid", "AllDebrid: torrents and saved links, View files of a torrent whose files are asked for", "cross,down,cross", library_alldebrid) \

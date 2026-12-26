@@ -335,4 +335,32 @@ TEST(search_order_cached_first_then_uncached_then_seeders_then_title) {
 	CHECK_EQ(shown[3]->hash, "05");
 }
 
+TEST(only_what_a_service_already_has_opens) {
+	const Hit cached = hit("00", "Cached", Cache::Cached, true, 1);
+	const Hit missing = hit("01", "Not cached", Cache::NotCached, true, 1);
+	const Hit unknown = hit("02", "Not checked", Cache::Unknown, false, 1);
+	const Hit old = hit("03", "Checked long ago", Cache::Cached, false, 1);
+	for (lib::Provider p : {lib::Provider::TorBox, lib::Provider::Premiumize}) {
+		CHECK(opens(cached, p));
+		CHECK(!opens(missing, p) && !opens(unknown, p) && !opens(old, p));
+	}
+	CHECK(!opens(cached, lib::Provider::RealDebrid) && !opens(cached, lib::Provider::AllDebrid));
+}
+
+TEST(one_file_is_not_shown_as_a_folder) {
+	auto shape = [](std::vector<std::string> files, const char *title = "Some game") { return shape_of(hit("00", title, Cache::Cached, true, 1, std::move(files))); };
+	CHECK(shape({"PPSA21564/PPSA21564.7z"}) == Shape::File);
+	CHECK(shape({"Game/Game.zip"}) == Shape::File && shape({"Game.RAR"}) == Shape::File);
+	CHECK(shape({"Game/Game.exfat"}) == Shape::File && shape({"Game/Game.ffpfsc"}) == Shape::File && shape({"Game.ffpkg"}) == Shape::File);
+	CHECK(shape({"Game/Game.pkg"}) == Shape::Package);
+	CHECK(shape({"Game/a.pkg", "Game/readme.txt"}) == Shape::Package);
+	CHECK(shape({"Game/a.7z", "Game/b.7z"}) == Shape::Folder);
+	// Premiumize names the whole thing only, and that can be a folder; without names there is no telling
+	CHECK(shape({"Some game v1.02"}) == Shape::Folder);
+	CHECK(shape({}) == Shape::Folder);
+	CHECK_EQ(extension(hit("00", "x", Cache::Cached, true, 1, {"PPSA21564 v1.007/PPSA21564.7z"})), "7Z");
+	CHECK(extension(hit("00", "x", Cache::Cached, true, 1, {"a.7z", "b.7z"})).empty());
+	CHECK(extension(hit("00", "x", Cache::Cached, true, 1, {"Some game v1.02"})).empty());
+}
+
 TEST_MAIN()

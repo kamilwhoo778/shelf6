@@ -125,7 +125,7 @@ Request pm_transfers();
 Request pm_search(const std::string &query);
 // Live search: GET search?q=&platform=&provider=&fresh=[0|1] (parse the answer with search::parse_reply)
 Request search(const std::string &query, const std::string &platform, const std::string &provider, bool fresh);
-// POST search/add: provider, hash, magnet, name, cached, action (add, download or install)
+// POST search/add: provider, hash, magnet, name, cached, action: add, or open to get the item itself back (also download and install)
 Request search_add(const std::string &provider, const std::string &hash, const std::string &magnet, const std::string &name, bool cached,
                    const std::string &action);
 Request pm_unlock(const std::string &url);

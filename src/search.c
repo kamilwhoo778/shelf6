@@ -1424,6 +1424,62 @@ static int pm_queue_added(const char *transfer_id, const char *title, int instal
     return 200;
 }
 
+#define ADDED_TRIES 4  // an item that is added is listed with its files a moment later
+#define ADDED_GAP_MS 700
+
+// The element of a JSON array (or the one object) whose id is this one.
+static const char *with_id(const char *rows, const char *id) {
+    char have[128];
+    if (rows && *rows == '{') return !json_str_or_num(json_find(rows, "id"), have, sizeof have) || strcmp(have, id) ? NULL : rows;
+    for (const char *r = json_array_first(rows); r; r = json_array_next(r))
+        if (json_str_or_num(json_find(r, "id"), have, sizeof have) && !strcmp(have, id)) return r;
+    return NULL;
+}
+
+// The item that was just added, as the app's library knows it: ,"data":{TorBox's item} or ,"transfers":[{Premiumize's transfer}].
+// Nothing when it is not ready to be opened yet: it is in the player's library all the same.
+static void added_item(int p, const char *key, const char *id, sbuf *out) {
+    const int64_t began = plat_now_ms();
+    for (int attempt = 0; attempt < ADDED_TRIES; attempt++) {
+        if (attempt) plat_sleep_ms(ADDED_GAP_MS);
+        char err[300] = "";
+        sbuf b;
+        sb_init(&b);
+        const char *row = NULL;
+        if (p == PROV_TORBOX) {
+            char path[256];
+            snprintf(path, sizeof path, "torrents/mylist?id=%s&bypass_cache=true", id);
+            if (tb_get(path, key, &b, err, sizeof err) == 200 && b.data) row = with_id(json_find(b.data, "data"), id);
+            if (row && ((json_bool(json_find(row, "download_present")) != 1 && json_bool(json_find(row, "download_finished")) != 1) ||
+                        !json_array_first(json_find(row, "files"))))
+                row = NULL;
+        } else if (pm_list("transfers", "", &b, err, sizeof err) == 200 && b.data) {
+            char state[32] = "", file[128] = "", folder[128] = "";
+            row = with_id(json_find(b.data, "transfers"), id);
+            if (row) {
+                json_string(json_find(row, "status"), state, sizeof state);
+                json_str_or_num(json_find(row, "file_id"), file, sizeof file);
+                json_str_or_num(json_find(row, "folder_id"), folder, sizeof folder);
+                if ((strcmp(state, "finished") && strcmp(state, "seeding")) || (!file[0] && !folder[0])) row = NULL;
+            }
+        }
+        const char *end = row ? json_end(row) : NULL;
+        if (end) {
+            sb_puts(out, p == PROV_TORBOX ? ",\"data\":" : ",\"transfers\":[");
+            sb_add(out, row, (size_t)(end - row));
+            if (p != PROV_TORBOX) sb_puts(out, "]");
+            int files = 0;
+            for (const char *f = json_array_first(json_find(row, "files")); f; f = json_array_next(f)) files++;
+            if (p == PROV_TORBOX) plat_log("search: added to torbox, %d files listed after %lld ms", files, (long long)(plat_now_ms() - began));
+            else plat_log("search: added to premiumize, its transfer is ready after %lld ms", (long long)(plat_now_ms() - began));
+        }
+        sb_free(&b);
+        if (end) return;
+    }
+    plat_log("search: added to %s, not listed with its files after %lld ms", p == PROV_TORBOX ? "torbox" : "premiumize",
+             (long long)(plat_now_ms() - began));
+}
+
 int search_add(const char *provider, const char *hash, const char *magnet, const char *name, int cached, const char *action,
                sbuf *out) {
     int p = prov_find(provider ? provider : "");
@@ -1432,8 +1488,8 @@ int search_add(const char *provider, const char *hash, const char *magnet, const
         return 400;
     }
     if (!action || !action[0]) action = "add";
-    if (strcmp(action, "add") && strcmp(action, "download") && strcmp(action, "install")) {
-        err_json(out, 400, "action must be add, download or install");
+    if (strcmp(action, "add") && strcmp(action, "open") && strcmp(action, "download") && strcmp(action, "install")) {
+        err_json(out, 400, "action must be add, open, download or install");
         return 400;
     }
     char mag[HURL];
@@ -1552,6 +1608,17 @@ int search_add(const char *provider, const char *hash, const char *magnet, const
     }
     char key2[256];
     cred_get(p, key2, sizeof key2);
+    if (!strcmp(action, "open")) { // the player chooses what to do with it, in the app
+        sb_puts(out, "{\"ok\":true,\"provider\":");
+        sb_json_str(out, provider);
+        sb_puts(out, ",\"id\":");
+        sb_json_str(out, id);
+        sb_puts(out, ",\"added\":true");
+        if (!waits) added_item(p, key2, id, out);
+        sb_puts(out, "}");
+        memset(key2, 0, sizeof key2);
+        return 200;
+    }
     int status;
     if (waits) {
         status = 409;

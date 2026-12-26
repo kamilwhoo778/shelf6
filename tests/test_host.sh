@@ -3969,6 +3969,33 @@ check "search/add: a single file from Premiumize keeps its own name" is "$(added
 added premiumize "$(printf 'f1%.0s' {1..20})" 'No Package' install > /dev/null
 check "search/add: nothing to install says so instead of a success" is "$(jq_ "d['ok'], d['added'], '.pkg' in d['error']" < "$work/sadd.json")" "False True True"
 
+# --- a cached result opens like an item of the library: it is added, and the answer holds it with all its files
+sopen() { post search/add -d "provider=$1" -d "hash=$2" --data-urlencode "name=$3" -d cached=true -d action=open -o "$work/sopen.json" -w '%{http_code}'; }
+opened() { jq_ "$1" < "$work/sopen.json"; }
+jobs_now=$(get jobs | jq_ "len(d['jobs'])") installs_now=$(get streams | jq_ "len(d['streams'])")
+c=$(sopen torbox "$tree" 'Open Game')
+check "search/add: open gives TorBox's item with every file, its size and its id" is "$c $(opened "d['ok'], d['added'], str(d['data']['id']) == d['id'], [(f['id'], f['name'], f['size'] > 0) for f in d['data']['files']]")" \
+    "200 True True True [(0, 'Tree Game/PPSA1-app/eboot.bin', True), (1, 'Tree Game/PPSA1-app/sce_sys/param.json', True), (2, 'Tree Game/extra/param.json', True)]"
+c=$(sopen premiumize "$tree" 'Open Two')
+check "search/add: open gives Premiumize's transfer, which leads to its folder" is "$c $(opened "d['ok'], d['added'], [(t['id'] == d['id'], t['status'], t['folder_id'] == d['id'] + 'd') for t in d['transfers']]")" \
+    "200 True True [(True, 'finished', True)]"
+ctl late=2
+c=$(sopen torbox "$(printf 'c%.0s' {1..40})" 'Late Game')
+check "search/add: open waits a moment for TorBox to list the files" is "$c $(opened "d['added'], [f['name'] for f in d['data']['files']]")" "200 True ['game.pkg']"
+ctl late=50
+c=$(sopen torbox "$(printf 'c%.0s' {1..40})" 'Later Game')
+check "search/add: files that are not listed yet: it is added, and that is a success" is "$c $(opened "d['ok'], d['added'], 'data' in d")" "200 True True False"
+c=$(sopen premiumize "$tree" 'Later Two')
+check "search/add: the same for a transfer Premiumize still works on" is "$c $(opened "d['ok'], d['added'], 'transfers' in d")" "200 True True False"
+ctl "late=0&list_down=50"
+c=$(sopen torbox "$tree" 'Unlisted Game')
+check "search/add: a list that fails after the adding does not make it a failure" is "$c $(opened "d['ok'], d['added'], 'data' in d")" "200 True True False"
+ctl list_down=0
+c=$(sopen realdebrid "$tree" 'RD Open')
+check "search/add: Real-Debrid has nothing to open yet: it is only added" is "$c $(opened "d['ok'], d['added'], 'data' in d, 'transfers' in d")" "200 True True False False"
+check "search/add: the log says how an opening went" bash -c "grep -q 'search: added to torbox, 3 files listed after' '$work/app.log' && grep -q 'search: added to torbox, not listed with its files after' '$work/app.log'"
+check "search/add: opening queues and installs nothing" is "$(get jobs | jq_ "len(d['jobs'])") $(get streams | jq_ "len(d['streams'])")" "$jobs_now $installs_now"
+
 # --- AllDebrid: no cache checks, and an added torrent downloads in the account
 (umask 077; printf 'ad-test-key' > "$work/app/alldebrid-key.txt")
 adsearch() { post search/add --data-urlencode provider=alldebrid --data-urlencode "name=AD Game" --data-urlencode "$1" --data-urlencode "action=$2" -o "$work/sadd.json" -w '%{http_code}'; }

@@ -82,6 +82,13 @@ inline int character_count(const std::string &s) {
 	return n;
 }
 
+// One file: a page with two lines on it
+inline void draw_file_glyph(hui::gfx::DrawList &l, float cx, float cy, hui::gfx::Color c) {
+	l.bordered_rect({cx - 18.0f, cy - 24.0f, 36.0f, 48.0f}, 6.0f, c.with_alpha(0.16f), 2.5f, c);
+	l.line(cx - 9.0f, cy - 4.0f, cx + 9.0f, cy - 4.0f, 2.5f, c);
+	l.line(cx - 9.0f, cy + 8.0f, cx + 9.0f, cy + 8.0f, 2.5f, c);
+}
+
 // A folder, drawn small: a tab and a body
 inline void draw_folder_glyph(hui::gfx::DrawList &l, float cx, float cy, hui::gfx::Color c) {
 	l.rounded_rect({cx - 19.0f, cy - 15.0f, 20.0f, 9.0f}, 4.0f, c.with_alpha(0.85f));

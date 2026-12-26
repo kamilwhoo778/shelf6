@@ -175,7 +175,7 @@ static void route_search(http_req *r) {
     sb_free(&b);
 }
 
-// POST /api/search/add: provider, hash, magnet, name, cached, action
+// POST /api/search/add: provider, hash, magnet, name, cached, action (add; open: also answers with the item; download; install)
 static void route_search_add(http_req *r) {
     char provider[16] = "", hash[64] = "", name[512] = "", action[16] = "", cached[8] = "";
     char *magnet = malloc(8192);

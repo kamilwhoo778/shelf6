@@ -1029,4 +1029,88 @@ TEST(real_debrid_pages_that_are_too_large_come_again_smaller_and_the_library_is_
 	CHECK_EQ(rig.count("rd/torrents?limit=62&page=17"), size_t(1));
 }
 
+// ---- a search result that was added: it opens as an item of the library, whether the library was ever read or not ----
+const char *const kAddedTorrent =
+    R"({"ok":true,"provider":"torbox","id":"5005","added":true,"data":{"id":5005,"name":"Retro Collection","size":300,"created_at":"2026-12-26T14:07:00Z",)"
+    R"("download_state":"cached","download_present":true,"download_finished":true,"files":[)"
+    R"({"id":0,"name":"Retro Collection/Games.7z","short_name":"Games.7z","size":100},)"
+    R"({"id":1,"name":"Retro Collection/Soft/Loader.pkg","short_name":"Loader.pkg","size":100},)"
+    R"({"id":2,"name":"Retro Collection/Soft/Player.pkg","short_name":"Player.pkg","size":100}]}})";
+
+TEST(an_added_result_opens_with_all_its_files_without_a_library) {
+	Rig rig;
+	const std::string key = rig.hub.open_added(Provider::TorBox, json::parse(kAddedTorrent).value);
+	CHECK_EQ(key, "torbox:torrents:5005");
+	const Entry *e = rig.hub.find(key);
+	CHECK(e != nullptr);
+	CHECK(capabilities(*e).multiple && capabilities(*e).zip);
+	const Inventory inv = rig.hub.inventory(*e);
+	CHECK(inv.known);
+	CHECK_EQ(inv.files.size(), size_t(3));
+	CHECK(plan_download_all(*e, inv).ok);
+	// either package can be chosen, and it is that one that is installed
+	const Plan second = plan_install_file(*e, inv, 2);
+	CHECK(second.ok);
+	CHECK_EQ(second.installs[0].id, "5005");
+	CHECK_EQ(second.installs[0].file_id, "2");
+	CHECK_EQ(rig.count("list"), size_t(0));
+}
+
+TEST(an_added_premiumize_folder_reads_its_files) {
+	Rig rig;
+	const std::string key = rig.hub.open_added(
+	    Provider::Premiumize,
+	    json::parse(R"({"ok":true,"id":"trNew","added":true,"transfers":[{"id":"trNew","name":"Aurora","status":"finished","folder_id":"fAurora","file_id":null}]})").value);
+	const Entry *e = rig.hub.find(key);
+	CHECK(e != nullptr);
+	rig.hub.load_inventory(*e);
+	CHECK(rig.hub.inventory(*e).loading);
+	rig.settle();
+	const Inventory inv = rig.hub.inventory(*rig.hub.find(key));
+	CHECK(inv.known);
+	CHECK_EQ(inv.files.size(), size_t(4));
+}
+
+TEST(an_answer_without_an_item_opens_nothing) {
+	Rig rig;
+	CHECK(rig.hub.open_added(Provider::TorBox, json::parse(R"({"ok":true,"id":"5005","added":true})").value).empty());
+	CHECK(rig.hub.open_added(Provider::RealDebrid, json::parse(R"({"ok":true,"id":"rd1","added":true})").value).empty());
+	CHECK(rig.hub.find("torbox:torrents:5005") == nullptr);
+}
+
+TEST(an_added_result_goes_with_the_sign_in) {
+	Rig rig;
+	const std::string key = rig.hub.open_added(Provider::TorBox, json::parse(kAddedTorrent).value);
+	rig.sign_out(Provider::TorBox);
+	CHECK(rig.hub.find(key) == nullptr);
+}
+
+TEST(the_library_looks_again_after_something_was_added) {
+	Rig rig;
+	int64_t now = 1000000;
+	rig.hub.set_clock([&now] { return now; });
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle();
+	LibraryHub::Screen screen;
+	screen.on[static_cast<size_t>(Provider::TorBox)] = true;
+	rig.hub.keep_fresh(screen);
+	rig.hub.left();
+	const size_t before = rig.count("list?kind=torrents");
+	now += 5000;   // far too soon for a library that is only a few seconds old
+	rig.hub.keep_fresh(screen);
+	rig.settle();
+	CHECK_EQ(rig.count("list?kind=torrents"), before);
+	rig.hub.left();
+	rig.hub.added(Provider::TorBox);
+	rig.hub.keep_fresh(screen);
+	rig.settle();
+	const size_t after = rig.count("list?kind=torrents");
+	CHECK(after > before);
+	rig.hub.left();
+	now += 5000;
+	rig.hub.keep_fresh(screen);   // once is enough
+	rig.settle();
+	CHECK_EQ(rig.count("list?kind=torrents"), after);
+}
+
 TEST_MAIN()

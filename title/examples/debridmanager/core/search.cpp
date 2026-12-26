@@ -168,11 +168,34 @@ bool probeable(lib::Provider provider) {
 	return provider == lib::Provider::TorBox || provider == lib::Provider::Premiumize;
 }
 
+bool opens(const Hit &hit, lib::Provider provider) { return probeable(provider) && hit.checked && hit.cached == Cache::Cached; }
+
 bool installable(const Hit &hit) {
 	for (const std::string &f : hit.files)
 		if (lib::is_pkg(lib::base_of(f)))
 			return true;
 	return lib::is_pkg(hit.title);
+}
+
+std::string extension(const Hit &hit) {
+	if (hit.files.size() != 1)
+		return std::string();
+	// only what games come in: the one name can also be a folder's (Premiumize gives no other), as in "Some game v1.02"
+	const std::string name = lib::lower(lib::base_of(hit.files.front()));
+	for (const char *known : {"zip", "rar", "7z", "pkg", "exfat", "ffpkg", "ffpfsc", "ffpfs", "iso"})
+		if (name.ends_with(std::string(".") + known)) {
+			std::string out = known;
+			for (char &c : out)
+				c = c >= 'a' && c <= 'z' ? static_cast<char>(c - 32) : c;
+			return out;
+		}
+	return std::string();
+}
+
+Shape shape_of(const Hit &hit) {
+	if (installable(hit))
+		return Shape::Package;
+	return extension(hit).empty() ? Shape::Folder : Shape::File;
 }
 
 void arrange(std::vector<const Hit *> &hits, bool cached_only) {

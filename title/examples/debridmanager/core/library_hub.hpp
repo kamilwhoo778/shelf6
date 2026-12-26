@@ -121,6 +121,13 @@ public:
 	const Listing &listing(lib::Provider current, bool all, const std::string &query, lib::Sort sort, const lib::QuickSet &quick = {}) const;
 	const lib::Entry *find(const std::string &key) const;
 
+	// ---- a search result that was added to the cloud ----
+	// The item in the service's answer (POST search/add, action open), kept so that it opens like any other: find(), inventory() and every
+	// plan work on it, whether its library was read or not. Its key, or empty when the answer holds no item (it is not ready yet).
+	std::string open_added(lib::Provider p, const json::Value &reply);
+	// Something was added to this provider's cloud: its library is looked at again the next time it is shown, however new the list is
+	void added(lib::Provider p) { fresh_[static_cast<int>(p)].added = true; }
+
 	// ---- details ----
 	// Starts what the entry's file list needs (Real-Debrid reads its info, a Premiumize group its folders, an AllDebrid torrent without files asks for them)
 	void load_inventory(const lib::Entry &e, bool retry = false);
@@ -197,6 +204,7 @@ private:
 		int64_t tried = 0;      // when the last refresh began (the 2 minute ticks count from here)
 		int64_t logged = -1;    // when a failure was last logged (negative: never)
 		bool shown = false;     // was on screen at the last keep_fresh
+		bool added = false;     // the search put something in this cloud since the last refresh
 		uint32_t attempt = 0;   // grows with every refresh begun and with every load: an answer of an older attempt is dropped
 		int pending = 0;        // sources of the running refresh that have not finished
 		bool failed = false;    // a source could not be checked: the library is not known current as of this refresh
@@ -267,6 +275,8 @@ private:
 	std::deque<Offer> offers_;
 	std::shared_ptr<lib::InstallRun> install_;   // the one on screen
 	int installs_ = 0;                           // runs that are adding their packages, on screen or not
+
+	std::optional<lib::Entry> added_;   // the search result opened last (open_added)
 
 	uint64_t revision_ = 1;
 	// find() by key without walking every entry: built when asked, after the library changed

@@ -5,6 +5,7 @@
 #include "core/held_step.hpp"
 #include "depth.hpp"
 #include "icons.hpp"
+#include "item_panel.hpp"
 #include "light_draw.hpp"
 #include "text_viewer.hpp"
 #include "theme.hpp"
@@ -116,6 +117,8 @@ std::string format_badge(const sr::Hit &h) {
 		return "PKG";
 	if (has("exfat"))
 		return "EXFAT";
+	if (const std::string kind = sr::extension(h); !kind.empty())
+		return kind;
 	// scene group: a trailing "-GROUP" token on the title
 	const std::string title = h.title;
 	const size_t dash = title.rfind('-');
@@ -206,8 +209,8 @@ Rect search_panel() { return {kArea.x, kArea.y + kArea.h + 14.0f - 488.0f, kArea
 
 class SearchSection final : public Section {
 public:
-	explicit SearchSection(SectionContext &context)
-	    : context_(context), viewer_(context) {
+	SearchSection(SectionContext &context, std::shared_ptr<LibraryShared> library)
+	    : context_(context), library_(std::move(library)), viewer_(context), panel_(context, library_->hub) {
 		keys_.style.theme = keyboard_theme(context_.theme);
 		keys_.style.bindings = hui::ui::KeyboardBindings::standard();
 		keys_.style.panel = false;
@@ -229,6 +232,8 @@ public:
 
 	void enter() override {
 		viewer_.close();
+		panel_.close();
+		hub().reload_settings();   // the panel's dates are written as Settings says
 		search_open_ = false;
 		started_ = false;
 		have_reply_ = false;
@@ -252,6 +257,9 @@ public:
 
 	void leave() override {
 		viewer_.close();
+		panel_.close();
+		opening_.clear();   // what is still being added is only announced
+		to_open_.clear();
 		search_open_ = false;
 		loading_ = false;
 		if (gen_)
@@ -261,7 +269,7 @@ public:
 	bool focusable() const override { return true; }
 
 	bool dialog_open() const override {
-		return provider_open_ || provider_amount_ > 0.02f || search_open_ || search_amount_ > 0.02f || viewer_.visible();
+		return provider_open_ || provider_amount_ > 0.02f || search_open_ || search_amount_ > 0.02f || viewer_.visible() || panel_.visible();
 	}
 
 	bool wants_rail() const override { return want_rail_; }
@@ -278,6 +286,8 @@ public:
 		}
 		if (viewer_.is_open())
 			return viewer_.back();
+		if (panel_.is_open())
+			return panel_.back();
 		if (search_open_) {
 			search_open_ = false;
 			if (search_requested_ || quick_.any() || !sr::request_query(query_, quick_).empty())
@@ -458,44 +468,59 @@ private:
 		cells_ = static_cast<int>(visible_.size());
 	}
 
-	void request_action(const sr::Hit &h, hui::ui::Feedback &fb) {
+	LibraryHub &hub() const { return library_->hub; }
+
+	// ✕ on a result. What the service already has opens with all its files, as in its library, and the player chooses there; anything else
+	// is only added to the cloud, where it has to download first. Nothing is downloaded to the console or installed by this press alone.
+	void choose(const sr::Hit &h, hui::ui::Feedback &fb) {
 		if (shown_providers_.empty() || !pending_.insert(h.hash).second)
 			return;
-		std::string action = "add";
-		if (sr::probeable(provider_) && h.cached == sr::Cache::Cached && h.checked)
-			action = sr::installable(h) ? "install" : "download";
-		const std::string provider_id = lib::provider_id(provider_);
-		const bool cached = h.cached == sr::Cache::Cached && h.checked;
 		const lib::Provider p = provider_;
-		context_.results.submit(api::search_add(provider_id, h.hash, h.magnet, h.title, cached, action),
-		                        [this, action, p, hash = h.hash](const ActionResult &res) {
-			                        const Reply &r = res.reply;
-			                        if (!r.ok && r.json["added"].as_bool()) {
-				                        context_.toasts.push("Added to cloud. " + (r.error.empty() ? std::string("Could not start the transfer.") : r.error), ToastKind::Error, 4.0f);
-			                        } else if (r.ok) {
-				                        std::string msg;
-				                        const char *pt = lib::provider_title(p);
-				                        const std::string choose = r.json.str("select_error");
-				                        if (!choose.empty()) {
-					                        context_.toasts.push("Added to Real-Debrid, but it does not download yet: choose its files on real-debrid.com (" + choose + ")", ToastKind::Error, 6.0f);
-					                        pending_.erase(hash);
-					                        return;
-				                        }
-				                        if (p == lib::Provider::RealDebrid)
-					                        msg = "Added to Real-Debrid";
-				                        else if (action == "install")
-					                        msg = std::string("Installing from ") + pt;
-				                        else if (action == "download")
-					                        msg = std::string("Downloading from ") + pt;
-				                        else
-					                        msg = std::string("Added to ") + pt;
-				                        context_.toasts.push(msg, ToastKind::Success, 3.0f);
-			                        } else {
-				                        context_.toasts.push(r.error.empty() ? "Could not add it to your account." : r.error, ToastKind::Error, 4.0f);
-			                        }
-			                        pending_.erase(hash);
-		                        });
-		fb.play(Cue::launch);
+		const bool open = sr::opens(h, p);
+		opening_ = open ? h.hash : std::string();
+		context_.results.submit(api::search_add(lib::provider_id(p), h.hash, h.magnet, h.title, open, open ? "open" : "add"),
+		                        [this, open, p, hash = h.hash](const ActionResult &res) { on_added(p, hash, open, res.reply); });
+		fb.play(open ? Cue::select : Cue::launch);
+	}
+
+	void on_added(lib::Provider p, const std::string &hash, bool open, const Reply &r) {
+		pending_.erase(hash);
+		const bool wanted = open && opening_ == hash;   // not when the player left, or chose another result meanwhile
+		if (wanted)
+			opening_.clear();
+		if (!r.ok) {
+			context_.toasts.push(r.error.empty() ? "Could not add it to your account." : r.error, ToastKind::Error, 4.0f);
+			return;
+		}
+		hub().added(p);
+		const std::string added = std::string("Added to ") + lib::provider_title(p);
+		const std::string choose = r.json.str("select_error");
+		if (!choose.empty()) {
+			context_.toasts.push(added + ", but it does not download yet: choose its files on real-debrid.com (" + choose + ")", ToastKind::Error, 6.0f);
+			return;
+		}
+		if (wanted) {
+			to_open_ = hub().open_added(p, r.json);
+			if (!to_open_.empty())
+				return;   // update() opens it
+			context_.toasts.push(added + ". Its files are not ready yet: you will find it in your library.", ToastKind::Info, 6.0f);
+			return;
+		}
+		context_.toasts.push(added, ToastKind::Success, 3.0f);
+	}
+
+	// The result that was added is here: its files, over the results. A player who is doing something else by now is only told.
+	void open_added(const SectionFrame &f) {
+		if (to_open_.empty())
+			return;
+		const lib::Entry *e = hub().find(to_open_);
+		if (e && f.focused && !dialog_open()) {
+			panel_.open(*e);
+			f.feedback.play(Cue::modal_open);
+		} else if (e) {
+			context_.toasts.push(std::string("Added to ") + lib::provider_title(e->provider), ToastKind::Success, 3.0f);
+		}
+		to_open_.clear();
 	}
 
 	void open_details(const sr::Hit &h, hui::ui::Feedback &fb) {
@@ -550,7 +575,11 @@ private:
 	void draw_search(const SectionDraw &d) const;
 	float draw_chip(DrawList &list, float x, float cy, const std::string &text, Color fg) const;
 	SectionContext &context_;
+	std::shared_ptr<LibraryShared> library_;   // the libraries' hub: a result that was added is an item of its library
 	TextViewer viewer_;
+	ItemPanel panel_;       // the files of the result that was opened
+	std::string opening_;   // the result whose files the player is waiting for
+	std::string to_open_;   // the key of the item that came of it
 	hui::ui::Keyboard keys_;
 	std::vector<Hint> keys_hints_;
 	std::vector<Hint> hints_;
@@ -638,7 +667,8 @@ void SearchSection::update(const SectionFrame &f) {
 
 	// The viewer also needs frames for its closing animation after Circle.
 	viewer_.update(f);
-	if (f.focused && !viewer_.visible()) {
+	const bool panel_had_pad = !viewer_.visible() && panel_.input(f);   // a question that comes up now waits for the viewer
+	if (f.focused && !viewer_.visible() && !panel_had_pad) {
 		if (provider_open_)
 			input_provider(f);
 		else if (search_open_)
@@ -646,6 +676,8 @@ void SearchSection::update(const SectionFrame &f) {
 		else
 			input_grid(f);
 	}
+
+	open_added(f);
 
 	if (grid_reset_) {
 		grid_reset_ = false;
@@ -668,6 +700,7 @@ void SearchSection::update(const SectionFrame &f) {
 			provider_highlight_.snap(row);
 	}
 	approach(search_amount_, search_open_);
+	panel_.animate(f);
 	if (search_open_ || search_amount_ > 0.02f) {
 		keys_.style.reduced_motion = reduced;
 		keys_.set_length(util::character_count(query_));
@@ -874,8 +907,7 @@ void SearchSection::input_grid(const SectionFrame &f) {
 		f.feedback.play(Cue::focus);
 	}
 	if (pad.is_pressed(Action::confirm) && static_cast<size_t>(cell_) < visible_.size())
-		request_action(*visible_[static_cast<size_t>(cell_)], f.feedback);
-
+		choose(*visible_[static_cast<size_t>(cell_)], f.feedback);
 }
 
 void SearchSection::build_hints() {
@@ -895,6 +927,11 @@ void SearchSection::build_hints() {
 	}
 	if (viewer_.is_open()) {
 		for (const Hint &h : viewer_.hints())
+			hints_.push_back(h);
+		return;
+	}
+	if (panel_.is_open()) {
+		for (const Hint &h : panel_.hints())
 			hints_.push_back(h);
 		return;
 	}
@@ -922,9 +959,7 @@ void SearchSection::build_hints() {
 }
 
 const char *SearchSection::action_label(const sr::Hit &h) const {
-	if (sr::probeable(provider_) && h.cached == sr::Cache::Cached && h.checked)
-		return sr::installable(h) ? "Install" : "Download";
-	return "Add to cloud";
+	return sr::opens(h, provider_) ? "View files" : "Add to cloud";
 }
 
 // ---------- drawing ----------
@@ -1113,8 +1148,11 @@ void SearchSection::draw_card(const SectionDraw &d, const sr::Hit &h, int index,
 	const Color ink = scope.tint(mix(k.muted, k.accent, 0.35f + 0.65f * f));
 	d.list.rounded_rect(tile, 20.0f, scope.tint(mix(k.raised, k.accent, 0.12f * f)));
 	const float icon_y = tile.cy() - (fmt.empty() ? 0.0f : 15.0f);
-	if (sr::installable(h) || fmt == "FFPKG" || fmt == "FPKG" || fmt == "PKG")
+	const sr::Shape shape = sr::shape_of(h);
+	if (shape == sr::Shape::Package || fmt == "FFPKG" || fmt == "FPKG" || fmt == "PKG")
 		draw_section_icon(d.list, context_.fonts, SectionId::Install, tile.cx(), icon_y, 46.0f, ink);
+	else if (shape == sr::Shape::File)
+		util::draw_file_glyph(d.list, tile.cx(), icon_y, ink);
 	else
 		util::draw_folder_glyph(d.list, tile.cx(), icon_y, ink);
 	if (!fmt.empty())
@@ -1141,7 +1179,7 @@ void SearchSection::draw_card(const SectionDraw &d, const sr::Hit &h, int index,
 
 	const float cy = c.y + c.h - 34.0f;
 	const bool busy = pending_.contains(h.hash);
-	const std::string state = busy ? "Adding…" : cache_label(h);
+	const std::string state = busy ? (h.hash == opening_ ? "Opening…" : "Adding…") : cache_label(h);
 	const float badge_x = tx + tw - font.measure(state, 24.0f) - 24.0f;
 	draw_chip(d.list, badge_x, cy, state, scope.tint(busy ? k.accent : cache_color(h)));
 	float x = tx;
@@ -1277,7 +1315,7 @@ void SearchSection::draw_search(const SectionDraw &d) const {
 }
 
 void SearchSection::draw(const SectionDraw &d) const {
-	const float overlay = std::max(util::shown(search_amount_), viewer_.shown());
+	const float overlay = std::max({util::shown(search_amount_), viewer_.shown(), panel_.under()});
 	d.list.push_opacity(1.0f - util::kUnderFade * overlay);
 	draw_controls(d);
 	draw_status(d);
@@ -1304,11 +1342,14 @@ void SearchSection::draw(const SectionDraw &d) const {
 		draw_provider_menu(d);
 	if (search_amount_ > 0.005f)
 		draw_search(d);
+	panel_.draw(d);
 	viewer_.draw(d);
 }
 
 } // namespace
 
-std::unique_ptr<Section> make_search_section(SectionContext &context) { return std::make_unique<SearchSection>(context); }
+std::unique_ptr<Section> make_search_section(SectionContext &context, std::shared_ptr<LibraryShared> library) {
+	return std::make_unique<SearchSection>(context, std::move(library));
+}
 
 } // namespace dm::ui

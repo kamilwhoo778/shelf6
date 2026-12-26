@@ -76,6 +76,16 @@ void arrange(std::vector<const Hit *> &hits, bool cached_only);
 // Hashes that have no verdict yet (checked is false): what a fresh search asks the service to probe
 std::vector<std::string> probe_hashes(const std::vector<Hit> &hits);
 
+// Does choosing this result open its files? A service that already has it can say what is in it at once; anything else is only added to
+// the player's cloud, where it has to download first.
+bool opens(const Hit &hit, lib::Provider provider);
+
+// What a result looks like on its card: an installable package, one other file, or a folder of them (or something that is not known)
+enum class Shape { Package, File, Folder };
+Shape shape_of(const Hit &hit);
+// The kind of file a result is when it is one file ("7Z", "ZIP"), else empty
+std::string extension(const Hit &hit);
+
 // Is this hit an installable package (.pkg file among its files, or a .pkg title)?
 bool installable(const Hit &hit);
 

@@ -116,7 +116,7 @@ std::vector<std::unique_ptr<Section>> make_sections(SectionContext &context) {
 		if (is_provider(id))
 			sections.push_back(make_library_section(context, id, library));
 		else if (id == SectionId::Search)
-			sections.push_back(make_search_section(context));
+			sections.push_back(make_search_section(context, library));
 		else if (id == SectionId::Downloads)
 			sections.push_back(make_downloads_section(context));   // debrid-manager: Task 7
 		else if (id == SectionId::Install)

@@ -17,11 +17,10 @@
 #include "../core/grid_nav.hpp"
 #include "core/held_step.hpp"
 #include "depth.hpp"
-#include "folder_picker.hpp"
 #include "icons.hpp"
+#include "item_panel.hpp"
 #include "theme.hpp"
 #include "light_draw.hpp"
-#include "space_dialog.hpp"
 #include "ui_util.hpp"
 #include "ui/components/keyboard.hpp"
 #include "ui/components/skeleton.hpp"
@@ -54,8 +53,6 @@ constexpr float kCardW = 648.0f, kCardH = 148.0f, kGapX = 24.0f, kGapY = 20.0f;
 constexpr float kHeaderH = 88.0f;
 constexpr float kFadeH = 48.0f;   // the grid dissolves over this much at its top and bottom edge
 constexpr float kBannerH = 44.0f;
-constexpr float kPanelW = 780.0f;
-constexpr float kRowH = 72.0f, kRowGap = 8.0f;
 constexpr int kSkeletonCards = 6;
 constexpr float kFooterH = 72.0f;   // the line after the last row while pages are still coming
 const GridMetrics kGridMetrics{2, kCardH, kGapY};
@@ -63,11 +60,6 @@ constexpr float kScreenW = hui::gfx::kVirtualWidth, kScreenH = hui::gfx::kVirtua
 // App::content_rect(): sections draw into SectionDraw::area, but update() is not handed it
 constexpr Rect kArea{456.0f, 142.0f, 1368.0f, 790.0f};
 
-// debrid-manager: Task 8. The confirmation offers "[] Choose folder" (the folder picker, folder_picker.hpp); the folder it chooses
-// is where this one download goes, and the service's default folder is left alone (Settings > Downloads changes that).
-constexpr bool kFolderPicker = true;
-
-const char *const kDot = "  \xC2\xB7  ";
 
 float baseline(float cy, float size) { return cy + size * 0.36f; }
 
@@ -78,18 +70,6 @@ float smooth01(float t) {
 	return t * t * (3.0f - 2.0f * t);
 }
 
-
-std::string joined(const std::vector<std::string> &parts) {
-	std::string out;
-	for (const std::string &p : parts) {
-		if (p.empty())
-			continue;
-		if (!out.empty())
-			out += kDot;
-		out += p;
-	}
-	return out;
-}
 
 // A string cut to fit, with an ellipsis
 std::string fitted(const hui::ui::FontRef &font, const std::string &text, float size, float width) { return font.font->fit(text, size, width); }
@@ -113,50 +93,6 @@ int character_count(const std::string &s) {
 }
 
 
-// A name in at most `max_lines` lines. Names are often one long token ("The.Long.Name-GROUP"), so a line also
-// breaks after . - _ / and, failing that, inside a word; the last line ends in an ellipsis when text is left over.
-std::vector<std::string> wrap_name(const hui::ui::FontRef &font, const std::string &text, float size, float width, size_t max_lines) {
-	std::vector<std::string> lines;
-	std::string line;
-	size_t last_break = std::string::npos;
-	size_t i = 0;
-	while (i < text.size()) {
-		size_t n = 1;
-		while (i + n < text.size() && (static_cast<unsigned char>(text[i + n]) & 0xC0) == 0x80)
-			n++;
-		const std::string ch = text.substr(i, n);
-		i += n;
-		if (ch == " " && line.empty())
-			continue;
-		line += ch;
-		if (ch == " " || ch == "." || ch == "-" || ch == "_" || ch == "/")
-			last_break = line.size();
-		if (font.measure(line, size) > width) {
-			std::string head, tail;
-			if (last_break != std::string::npos && last_break > 0 && last_break < line.size()) {
-				head = line.substr(0, last_break);
-				tail = line.substr(last_break);
-			} else {
-				head = line.substr(0, line.size() - n);
-				tail = ch;
-			}
-			while (!head.empty() && head.back() == ' ')
-				head.pop_back();
-			if (!head.empty())
-				lines.push_back(head);
-			line = tail;
-			last_break = std::string::npos;
-		}
-	}
-	if (!line.empty())
-		lines.push_back(line);
-	if (lines.size() > max_lines) {
-		lines.resize(max_lines);
-		lines.back() = font.font->fit(lines.back() + " \xE2\x80\xA6", size, width);
-	}
-	return lines;
-}
-
 // debrid-manager: Task 7. keyboard_theme() moved to theme.hpp: the password dialog of Downloads uses it too.
 
 // debrid-manager: Polish P3. The one glass_panel lives in ui_util.hpp (kit/ui_util.hpp)
@@ -168,11 +104,7 @@ void draw_glyph(DrawList &l, Glyph g, float cx, float cy, Color c) {
 		l.rounded_rect({cx - 24.0f, cy - 14.0f, 48.0f, 34.0f}, 7.0f, c);
 		l.rounded_rect({cx - 24.0f, cy - 22.0f, 24.0f, 12.0f}, 5.0f, c);
 		break;
-	case Glyph::File:
-		l.bordered_rect({cx - 18.0f, cy - 24.0f, 36.0f, 48.0f}, 6.0f, c.with_alpha(0.16f), 2.5f, c);
-		l.line(cx - 9.0f, cy - 4.0f, cx + 9.0f, cy - 4.0f, 2.5f, c);
-		l.line(cx - 9.0f, cy + 8.0f, cx + 9.0f, cy + 8.0f, 2.5f, c);
-		break;
+	case Glyph::File: util::draw_file_glyph(l, cx, cy, c); break;
 	case Glyph::Package:
 		l.bordered_rect({cx - 23.0f, cy - 20.0f, 46.0f, 40.0f}, 7.0f, c.with_alpha(0.16f), 2.5f, c);
 		l.line(cx - 23.0f, cy - 6.0f, cx + 23.0f, cy - 6.0f, 2.5f, c);
@@ -194,34 +126,12 @@ enum class Mode { Loading, SignedOut, Refused, Error, Empty, Grid };
 // What the one button of a state card does
 enum class Primary { None, SignIn, Retry, ClearSearch, Refresh };
 
-using Act = lib::ActSpec;   // one button of the details panel
-
-const char *hint_of(Act::What what) {
-	switch (what) {
-	case Act::What::DownloadAll: return "Download all";
-	case Act::What::Zip: return "Download as ZIP";
-	case Act::What::Download: return "Download";
-	case Act::What::Install: return "Install";
-	case Act::What::InstallAll: return "Install all";
-	case Act::What::Retry: return "Try again";
-	}
-	return "Select";
-}
-
-// One row of the file list
-struct Row {
-	std::string label;
-	int64_t size = lib::kUnknown;
-	bool pkg = false;
-	bool link = false;  // a Real-Debrid link without a file name
-};
-
 } // namespace
 
 class LibrarySection final : public Section {
 public:
 	LibrarySection(SectionContext &context, SectionId id, std::shared_ptr<LibraryShared> shared)
-	    : context_(context), id_(id), shared_(std::move(shared)), picker_(context), space_(context) {
+	    : context_(context), id_(id), shared_(std::move(shared)), panel_(context, shared_->hub) {
 		lib::provider_of(id, provider_);
 		for (hui::ui::Skeleton &s : skeleton_) {
 			s.style.theme = context_.theme;
@@ -229,11 +139,6 @@ public:
 			s.style.rows = 1;
 			s.style.row_height = 84.0f;
 		}
-		files_skeleton_.style.theme = context_.glass_theme;
-		files_skeleton_.style.kind = hui::ui::SkeletonKind::list_row;
-		files_skeleton_.style.rows = 4;
-		files_skeleton_.style.row_height = kRowH;
-		files_skeleton_.style.row_gap = kRowGap;
 		keys_.style.theme = keyboard_theme(context_.theme);
 		keys_.style.bindings = hui::ui::KeyboardBindings::standard();
 		keys_.style.panel = false;
@@ -269,22 +174,15 @@ public:
 
 	bool focusable() const override { return connected_ && status_known_ && (signed_in_ || shared_->hub.sign_in_available(provider_)); }
 	bool dialog_open() const override {
-		return confirm_open_ || sort_open_ || search_open_ || details_open_ || details_amount_ > 0.02f || confirm_amount_ > 0.02f ||
-		       sort_amount_ > 0.02f || search_amount_ > 0.02f || picker_.visible() || space_.visible() || space_picking_;
+		return sort_open_ || search_open_ || sort_amount_ > 0.02f || search_amount_ > 0.02f || panel_.visible();
 	}
 	bool wants_rail() const override { return want_rail_; }
 	std::span<const Hint> hints(bool) const override { return hints_; }
 	Rect focus_rect() const override { return focus_rect_; }
 
 	bool back() override {
-		if (picker_.is_open())
-			return picker_.back();
-		if (space_.is_open())
-			return space_.back();   // Cancel: the rest is not queued
-		if (confirm_open_) {
-			close_confirm();
-			return true;
-		}
+		if (panel_.is_open())
+			return panel_.back();
 		if (sort_open_) {
 			sort_open_ = false;
 			return true;
@@ -292,10 +190,6 @@ public:
 		if (search_open_) {
 			search_open_ = false;
 			finish_search();
-			return true;
-		}
-		if (details_open_) {
-			details_open_ = false;
 			return true;
 		}
 		return dialog_open();
@@ -420,14 +314,9 @@ private:
 		bar_ = -1;
 	}
 	void close_layers() {
-		close_confirm();
-		details_open_ = sort_open_ = search_open_ = false;
-		details_amount_ = confirm_amount_ = sort_amount_ = search_amount_ = 0.0f;
-		if (picker_.is_open())
-			picker_.back();
-		// the question is the hub's and stays there: it is shown again when a library screen is back
-		space_.close();
-		space_picking_ = false;
+		panel_.close();
+		sort_open_ = search_open_ = false;
+		sort_amount_ = search_amount_ = 0.0f;
 	}
 
 	// ---- geometry ----
@@ -461,130 +350,6 @@ private:
 		return std::clamp((depth_.scale(i) - kNeighbourScale) / (kFocusScale - kNeighbourScale), 0.0f, 1.0f);
 	}
 
-	// the details panel
-	struct PanelGeometry {
-		Rect panel;
-		std::vector<std::string> title;
-		float meta_baseline = 0;
-		float actions_y = 0;
-		float label_y = 0;   // the baseline of "Files"
-		Rect files;          // the viewport of the file list
-	};
-	PanelGeometry panel_geometry(const lib::Entry &e) const {
-		PanelGeometry g;
-		g.panel = {kArea.x + kArea.w - kPanelW, 118.0f, kPanelW, 832.0f};
-		g.title = wrap_name(context_.fonts.semibold, e.name, 32.0f, kPanelW - 64.0f, 3);
-		const float top = g.panel.y + 28.0f;
-		g.meta_baseline = top + static_cast<float>(g.title.size()) * 40.0f + 30.0f;
-		g.actions_y = g.meta_baseline + 28.0f;
-		g.label_y = g.actions_y + 64.0f + 44.0f;
-		const float list_top = g.label_y + 22.0f;
-		g.files = {g.panel.x + 16.0f, list_top, kPanelW - 32.0f, g.panel.y + g.panel.h - 24.0f - list_top};
-		return g;
-	}
-	Rect action_rect(const PanelGeometry &g, size_t i, const std::vector<Act> &acts) const {
-		float x = g.panel.x + 32.0f;
-		for (size_t k = 0; k < i; k++)
-			x += action_width(acts[k]) + 16.0f;
-		return {x, g.actions_y, action_width(acts[i]), 64.0f};
-	}
-	float action_width(const Act &a) const { return std::max(200.0f, context_.fonts.semibold.measure(a.label, 28.0f) + 64.0f); }
-
-	// ---- details ----
-	const lib::Entry *details_entry() const { return details_open_ || details_amount_ > 0.02f ? hub().find(details_key_) : nullptr; }
-	void open_details(const lib::Entry &e) {
-		details_key_ = e.key;
-		details_open_ = true;
-		action_ = 0;
-		file_ = -1;
-		file_scroll_.position.snap(0.0f);
-		hub().load_inventory(e);
-		inv_ = hub().inventory(e);
-		inv_age_ = 0.0f;
-	}
-	std::vector<Row> rows_for(const lib::Entry &e, const lib::Inventory &inv) const {
-		std::vector<Row> rows;
-		if (!inv.known || lib::capabilities(e).multiple == false)
-			return rows;
-		if (inv.paired || inv.links.empty()) {
-			for (const lib::FileEntry &f : inv.files)
-				rows.push_back({f.label.empty() ? lib::base_of(f.path) : f.label, f.size, lib::is_pkg(f.path), false});
-		} else {
-			for (size_t i = 0; i < inv.links.size(); i++)
-				rows.push_back({"Link " + std::to_string(i + 1), lib::kUnknown, false, true});
-		}
-		return rows;
-	}
-	lib::Plan plan_for(const lib::Entry &e, const lib::Inventory &inv, Act::What what) const {
-		const bool by_link = e.provider == lib::Provider::RealDebrid && !inv.paired;
-		switch (what) {
-		case Act::What::DownloadAll: return lib::plan_download_all(e, inv);
-		case Act::What::Zip: return lib::plan_zip(e);
-		case Act::What::Download: return by_link ? lib::plan_download_link(e, inv, 0) : lib::plan_download_file(e, inv, 0);
-		case Act::What::Install: return by_link ? lib::plan_install_link(e, inv, 0) : lib::plan_install_file(e, inv, 0);
-		case Act::What::InstallAll: return lib::plan_install_all(e, inv);
-		case Act::What::Retry: break;
-		}
-		return {};
-	}
-	// The user chose something that downloads or installs: confirm it first. An install is checked while its dialog is already up;
-	// `instead` is the download of the same files, offered when the PS5's side of installing is missing.
-	void ask(const lib::Plan &plan, hui::ui::Feedback &fb, lib::Plan instead = {}) {
-		if (!plan.ok) {
-			hub().start(plan);  // says why in a toast
-			fb.play(Cue::error);
-			return;
-		}
-		plan_ = plan;
-		chosen_folder_.clear();   // the service's default folder, until the picker chooses another
-		instead_ = std::move(instead);
-		if (plan.kind == lib::Plan::Kind::Install) {
-			install_view_ = {};
-			hub().begin_install(plan);
-			follow_install();
-		}
-		confirm_open_ = true;
-		confirm_focus_ = 0;
-		fb.play(Cue::modal_open);
-	}
-	void close_confirm() {
-		if (confirm_open_ && installing())
-			hub().leave_install();   // what is being added goes on without the dialog
-		confirm_open_ = false;
-	}
-	bool installing() const { return plan_.kind == lib::Plan::Kind::Install; }
-	// What the install dialog says now. Kept when the run is over, for the frames in which the dialog fades.
-	void follow_install() {
-		const lib::InstallRun *run = hub().install();
-		if (!run)
-			return;
-		InstallView v;
-		const bool several = run->total() > 1;
-		if (run->checking())
-			v.status = several ? "Checking the packages..." : "Checking the package...";
-		else if (run->adding())
-			v.status = several ? "Adding the packages..." : "Adding the package...";
-		if (run->stopped()) {
-			v.notes = {run->result()};
-			v.yes = "Try again";
-			v.no = run->no_helper() && instead_.ok ? "Download instead" : "Cancel";
-			v.can = v.bad = true;
-		} else {
-			v.notes = run->notes();
-			v.can = run->ready();
-			v.no = run->adding() ? "Close" : "Cancel";
-			v.nothing = !run->checking() && !run->adding() && !run->ready();
-			v.asks = run->asks();
-		}
-		if ((v.nothing && !install_view_.nothing) || (v.asks && !install_view_.asks))
-			confirm_focus_ = 1;   // there is nothing to say yes to, or a yes that must not be given by a second press
-		install_view_ = std::move(v);
-	}
-	// Task 8: the folder picker. It changes where `plan_` downloads to; the confirmation shows the new folder.
-	void choose_destination() {
-		picker_.open(chosen_folder_.empty() ? hub().folder() : chosen_folder_, "Download to");
-	}
-
 	// ---- sort ----
 	void open_sort(hui::ui::Feedback &fb) {
 		sort_open_ = true;
@@ -612,8 +377,6 @@ private:
 	}
 
 	void input_grid(const SectionFrame &f, const Listing &l, Mode m);
-	void input_details(const SectionFrame &f);
-	void input_confirm(const SectionFrame &f);
 	void input_sort(const SectionFrame &f);
 	void input_search(const SectionFrame &f);
 	void build_hints(Mode m, const Listing &l);
@@ -633,12 +396,8 @@ private:
 	std::string search_label() const;
 	std::array<Rect, lib::kQuickCount> quick_chip_rects(float right, float cy) const;
 	Rect quick_chip_rect(int index) const;
-	void draw_details(const SectionDraw &d) const;
-	void draw_confirm(const SectionDraw &d) const;
 	void draw_sort(const SectionDraw &d) const;
 	void draw_search(const SectionDraw &d) const;
-	float draw_chip(DrawList &list, float x, float cy, const std::string &text, Color fg) const;
-	std::string meta_line(const lib::Entry &e) const;
 
 	SectionContext &context_;
 	SectionId id_;
@@ -646,7 +405,6 @@ private:
 	std::shared_ptr<LibraryShared> shared_;
 
 	bool connected_ = false, status_known_ = false, signed_in_ = false;
-	std::string free_text_;
 	Mode mode_ = Mode::Loading;
 	Primary primary_ = Primary::None;
 	int cells_ = 0;
@@ -672,34 +430,6 @@ private:
 	std::vector<Hint> hints_;
 	std::array<hui::ui::Skeleton, kSkeletonCards> skeleton_;
 
-	// the details panel
-	bool details_open_ = false;
-	Presence details_amount_;
-	std::string details_key_;
-	lib::Inventory inv_;
-	float inv_age_ = 0.0f;
-	int action_ = 0;
-	int file_ = -1;   // -1: the buttons; else the file row
-	hui::ui::Scroller file_scroll_;
-	hui::ui::Skeleton files_skeleton_;
-
-	// the confirmation
-	bool confirm_open_ = false;
-	Presence confirm_amount_;
-	lib::Plan plan_;
-	lib::Plan instead_;           // Install: the download of the same files
-	int confirm_focus_ = 0;
-	struct InstallView {
-		std::string status;               // what it is doing, empty while the player is asked
-		std::vector<std::string> notes;   // what to know before saying yes, or why it cannot be done
-		const char *yes = "Install", *no = "Cancel";
-		bool can = false;                 // the yes button works
-		bool bad = false;                 // the notes say why it stopped
-		bool nothing = false;             // none of the packages can be installed
-		bool asks = false;                // yes answers a question
-	} install_view_;
-	std::string chosen_folder_;   // debrid-manager: Task 8: where this download goes, when the picker chose; empty: the default
-
 	// the sort menu
 	bool sort_open_ = false;
 	Presence sort_amount_;
@@ -713,11 +443,7 @@ private:
 	int scope_focus_ = 0;
 	hui::ui::Keyboard keys_;
 
-	FolderPicker picker_;   // debrid-manager: Task 8
-	// debrid-manager: smart space. A queue that did not fit asks where the rest goes (the hub keeps the question, space_offer()): this
-	// dialog shows it, and "Choose a folder..." opens the folder picker above it.
-	SpaceDialog space_;
-	bool space_picking_ = false;   // the folder picker is for the question
+	ItemPanel panel_;   // the open item: its files, and the questions before anything starts
 };
 
 // ---------- update ----------
@@ -730,7 +456,6 @@ void LibrarySection::update(const SectionFrame &f) {
 	connected_ = f.snapshot.connected();
 	status_known_ = f.snapshot.status.has();
 	signed_in_ = hub().signed_in(provider_);
-	free_text_ = strip_text(f.snapshot).space;
 	want_rail_ = false;
 
 	// The whole cloud: every signed-in provider is asked for, page after page, as soon as the library is open (the hub goes on by
@@ -779,70 +504,16 @@ void LibrarySection::update(const SectionFrame &f) {
 		cell_ = 0;
 	}
 
-	// the details panel follows its entry; one that disappeared (a sign-out) closes it
-	if (details_open_ && !hub().find(details_key_)) {
-		close_confirm();
-		details_open_ = false;
-	}
-	if (const lib::Entry *e = details_entry()) {
-		inv_age_ += dt;
-		if (inv_age_ > 0.2f) {
-			inv_ = hub().inventory(*e);
-			inv_age_ = 0.0f;
-		}
-		if (details_open_ && !inv_.known && !inv_.loading && inv_.error.empty())
-			hub().load_inventory(*e);
-	}
-
 	// ---- the pad ----
-	// debrid-manager: Task 8. The folder picker sits above the confirmation: it takes the pad while it is open
-	picker_.update(f);
-	{
-		std::string chosen;
-		if (picker_.take_chosen(chosen) && !chosen.empty()) {
-			if (space_picking_)
-				hub().choose_space_folder(chosen);   // the rest of the selection goes there
-			else
-				chosen_folder_ = chosen;
-			space_picking_ = false;
-		}
-		if (space_picking_ && !picker_.is_open())
-			space_picking_ = false;   // closed without a folder: the question is asked again
-	}
-	// debrid-manager: smart space. The hub's question (a queue that did not fit) is shown by whichever library screen is up
-	const bool space_had_pad = space_.is_open();
-	space_.update(f);
-	if (!space_had_pad && !space_.visible() && !space_picking_ && !picker_.is_open()) {
-		if (const SpaceOffer *offer = hub().space_offer()) {
-			space_.open(*offer, hub().space_offer_title());
-			context_.navigation.want_focus = true;
-			f.feedback.play(Cue::modal_open);
-		}
-	}
-	{
-		const SpaceDialog::Answer answer = space_.take_answer();
-		switch (answer.kind) {
-		case SpaceDialog::Answer::Kind::Drive: hub().choose_space(answer.index); break;
-		case SpaceDialog::Answer::Kind::Folder:
-			space_picking_ = true;
-			picker_.open(hub().folder(), "Download to");
-			break;
-		case SpaceDialog::Answer::Kind::Cancel: hub().dismiss_space(); break;
-		case SpaceDialog::Answer::Kind::None: break;
-		}
-	}
+	const bool panel_had_pad = panel_.input(f);
 	// what the screens share is what the title keeps for next time
 	shared_->prefs.sort = shared_->sort;
 	shared_->prefs.quick = shared_->quick;
-	if (f.focused && !picker_.is_open() && !space_had_pad && !space_.is_open()) {
-		if (confirm_open_)
-			input_confirm(f);
-		else if (sort_open_)
+	if (f.focused && !panel_had_pad) {
+		if (sort_open_)
 			input_sort(f);
 		else if (search_open_)
 			input_search(f);
-		else if (details_open_)
-			input_details(f);
 		else
 			input_grid(f, l, mode_);
 	}
@@ -858,20 +529,12 @@ void LibrarySection::update(const SectionFrame &f) {
 			focus_key_ = l.rows[static_cast<size_t>(cell_)]->key;
 	}
 
-	if (confirm_open_ && installing()) {
-		follow_install();
-		confirm_open_ = hub().install() != nullptr;   // all is added: the toast says so
-	}
-
 	// ---- motion ----
 	// debrid-manager: Polish P2. Panels open on the theme's spring and close faster (Reduce motion: a plain fade), core/motion.hpp
 	auto approach = [&](Presence &value, bool open) { value.step(open, dt, reduced); };
-	approach(details_amount_, details_open_);
-	approach(confirm_amount_, confirm_open_);
+	panel_.animate(f);
 	approach(sort_amount_, sort_open_);
 	approach(search_amount_, search_open_);
-	if (details_amount_ < 0.005f && !details_open_)
-		details_amount_ = 0.0f;
 
 	if (depth_.count() != cells_)
 		depth_.resize(cells_);
@@ -887,7 +550,7 @@ void LibrarySection::update(const SectionFrame &f) {
 		bar_ = -1;
 	if (bar_depth_.count() != lib::kQuickCount)
 		bar_depth_.resize(lib::kQuickCount);
-	bar_depth_.focus(f.focused && bar_ >= 0 && !details_open_ && !confirm_open_ && !sort_open_ && !search_open_ ? bar_ : -1);
+	bar_depth_.focus(f.focused && bar_ >= 0 && !panel_.is_open() && !sort_open_ && !search_open_ ? bar_ : -1);
 	bar_depth_.update(dt, reduced);
 
 	const float top = grid_top(l, mode_);
@@ -928,10 +591,6 @@ void LibrarySection::update(const SectionFrame &f) {
 		const Rect c = cell_rect(top, static_cast<int>(i), 0.0f);
 		skeleton_[i].set_bounds({c.x + 24.0f, c.y + 32.0f, c.w - 48.0f, 84.0f});
 	}
-	files_skeleton_.style.reduced_motion = reduced;
-	files_skeleton_.update(dt);
-	if (const lib::Entry *e = details_entry())
-		files_skeleton_.set_bounds(panel_geometry(*e).files);
 	sort_pill_.target(sort_row(sort_focus_));
 	sort_pill_.update(dt);
 	if (reduced)
@@ -949,23 +608,9 @@ void LibrarySection::update(const SectionFrame &f) {
 
 void LibrarySection::build_hints(Mode m, const Listing &l) {
 	hints_.clear();
-	if (picker_.is_open()) {
-		for (const Hint &h : picker_.hints())
+	if (panel_.is_open()) {
+		for (const Hint &h : panel_.hints())
 			hints_.push_back(h);
-		return;
-	}
-	if (space_.is_open()) {
-		for (const Hint &h : space_.hints())
-			hints_.push_back(h);
-		return;
-	}
-	if (confirm_open_) {
-		if (!installing())
-			hints_.push_back({Button::cross, "Start"});
-		else if (confirm_focus_ == 1 || install_view_.can)
-			hints_.push_back({Button::cross, confirm_focus_ == 1 ? install_view_.no : install_view_.yes});
-		if (kFolderPicker && !installing())
-			hints_.push_back({Button::square, "Choose folder"});
 		return;
 	}
 	if (sort_open_) {
@@ -983,23 +628,6 @@ void LibrarySection::build_hints(Mode m, const Listing &l) {
 			hints_.push_back({Button::dpad, "Choose"});
 			hints_.push_back({Button::cross, "Select"});
 		}
-		return;
-	}
-	if (details_open_) {
-		const lib::Entry *e = details_entry();
-		if (!e)
-			return;
-		const std::vector<Act> acts = lib::library_actions(*e, inv_);
-		if (file_ >= 0) {
-			const std::vector<Row> rows = rows_for(*e, inv_);
-			const bool pkg = static_cast<size_t>(file_) < rows.size() && rows[static_cast<size_t>(file_)].pkg;
-			hints_.push_back({Button::cross, pkg ? "Install" : "Download"});
-			if (pkg)
-				hints_.push_back({Button::triangle, "Download"});
-		} else if (!acts.empty()) {
-			hints_.push_back({Button::cross, hint_of(acts[static_cast<size_t>(std::min<int>(action_, static_cast<int>(acts.size()) - 1))].what)});
-		}
-		hints_.push_back({Button::dpad, "Move"});
 		return;
 	}
 	if (primary_ != Primary::None)
@@ -1097,7 +725,7 @@ void LibrarySection::input_grid(const SectionFrame &f, const Listing &l, Mode m)
 			f.feedback.play(Cue::focus);
 		}
 		if (pad.is_pressed(Action::confirm) && static_cast<size_t>(cell_) < l.rows.size()) {
-			open_details(*l.rows[static_cast<size_t>(cell_)]);
+			panel_.open(*l.rows[static_cast<size_t>(cell_)]);
 			f.feedback.play(Cue::select);
 		}
 	} else {
@@ -1116,130 +744,6 @@ void LibrarySection::input_grid(const SectionFrame &f, const Listing &l, Mode m)
 		open_sort(f.feedback);
 	else if (pad.is_pressed(Action::north))
 		open_search(f.feedback);
-}
-
-void LibrarySection::input_details(const SectionFrame &f) {
-	using hui::Action;
-	using hui::Direction;
-	const hui::InputFrame &pad = f.pad;
-	const lib::Entry *e = hub().find(details_key_);
-	if (!e) {
-		details_open_ = false;
-		return;
-	}
-	const std::vector<Act> acts = lib::library_actions(*e, inv_);
-	const std::vector<Row> rows = rows_for(*e, inv_);
-	const int n_rows = static_cast<int>(rows.size());
-	action_ = std::clamp(action_, 0, std::max(0, static_cast<int>(acts.size()) - 1));
-	if (file_ >= n_rows)
-		file_ = n_rows - 1;
-
-	const int before_file = file_, before_action = action_;
-	switch (pad.nav) {
-	case Direction::left:
-		if (file_ < 0 && action_ > 0)
-			action_--;
-		break;
-	case Direction::right:
-		if (file_ < 0 && action_ + 1 < static_cast<int>(acts.size()))
-			action_++;
-		break;
-	case Direction::down:
-		if (file_ < 0) {
-			if (n_rows > 0)
-				file_ = 0;
-		} else if (file_ + 1 < n_rows) {
-			file_++;
-		}
-		break;
-	case Direction::up:
-		if (file_ >= 0)
-			file_--;
-		break;
-	default: break;
-	}
-	if (file_ != before_file || action_ != before_action) {
-		f.feedback.play(Cue::focus);
-		if (file_ >= 0) {
-			const PanelGeometry g = panel_geometry(*e);
-			const float start = static_cast<float>(file_) * (kRowH + kRowGap);
-			file_scroll_.reveal(start, start + kRowH, g.files.h, 10.0f, static_cast<float>(n_rows) * (kRowH + kRowGap) - kRowGap);
-		}
-	}
-
-	if (pad.is_pressed(Action::confirm)) {
-		if (file_ < 0) {
-			if (acts.empty() || !acts[static_cast<size_t>(action_)].enabled) {
-				if (!acts.empty() && inv_.loading)
-					context_.toasts.push("The files are still loading.", ToastKind::Info, 3.0f);
-				f.feedback.play(Cue::error);
-				return;
-			}
-			const Act &a = acts[static_cast<size_t>(action_)];
-			if (a.what == Act::What::Retry) {
-				hub().load_inventory(*e, true);
-				inv_ = hub().inventory(*e);
-				inv_age_ = 0.0f;
-				f.feedback.play(Cue::select);
-			} else {
-				const Act::What instead = a.what == Act::What::Install ? Act::What::Download : Act::What::DownloadAll;
-				ask(plan_for(*e, inv_, a.what), f.feedback, plan_for(*e, inv_, instead));
-			}
-		} else {
-			const size_t i = static_cast<size_t>(file_);
-			const lib::Plan download = rows[i].link ? lib::plan_download_link(*e, inv_, i) : lib::plan_download_file(*e, inv_, i);
-			if (rows[i].pkg)
-				ask(lib::plan_install_file(*e, inv_, i), f.feedback, download);
-			else
-				ask(download, f.feedback);
-		}
-	} else if (pad.is_pressed(Action::north) && file_ >= 0 && rows[static_cast<size_t>(file_)].pkg) {
-		ask(lib::plan_download_file(*e, inv_, static_cast<size_t>(file_)), f.feedback);
-	}
-}
-
-void LibrarySection::input_confirm(const SectionFrame &f) {
-	using hui::Action;
-	using hui::Direction;
-	const hui::InputFrame &pad = f.pad;
-	if (pad.nav == Direction::left && confirm_focus_ > 0) {
-		confirm_focus_ = 0;
-		f.feedback.play(Cue::focus);
-	} else if (pad.nav == Direction::right && confirm_focus_ < 1) {
-		confirm_focus_ = 1;
-		f.feedback.play(Cue::focus);
-	}
-	if (kFolderPicker && pad.is_pressed(Action::west) && !installing())
-		choose_destination();
-	if (pad.is_pressed(Action::confirm) && installing()) {
-		const lib::InstallRun *run = hub().install();
-		if (confirm_focus_ == 1) {
-			const bool download = run && run->stopped() && run->no_helper() && instead_.ok;
-			close_confirm();
-			if (download)
-				ask(lib::Plan(instead_), f.feedback);
-			else
-				f.feedback.play(Cue::back);
-		} else if (run && run->stopped()) {
-			hub().retry_install();
-			f.feedback.play(Cue::select);
-		} else if (run && run->ready()) {
-			hub().confirm_install();
-			f.feedback.play(Cue::launch);
-		} else {
-			f.feedback.play(Cue::error);
-		}
-		return;
-	}
-	if (pad.is_pressed(Action::confirm)) {
-		if (confirm_focus_ == 0) {
-			hub().start(plan_, chosen_folder_);
-			f.feedback.play(Cue::launch);
-		} else {
-			f.feedback.play(Cue::back);
-		}
-		confirm_open_ = false;
-	}
 }
 
 void LibrarySection::input_sort(const SectionFrame &f) {
@@ -1301,33 +805,6 @@ void LibrarySection::input_search(const SectionFrame &f) {
 }
 
 // ---------- drawing ----------
-
-float LibrarySection::draw_chip(DrawList &list, float x, float cy, const std::string &text, Color fg) const {
-	const hui::ui::FontRef &font = context_.fonts.semibold;
-	const float w = font.measure(text, 24.0f) + 30.0f;
-	chip_fill(list, {x, cy - 18.0f, w, 36.0f}, 18.0f, fg);
-	hui::ui::text(list, font, text, x + w / 2.0f, baseline(cy, 24.0f), 24.0f, fg, Align::center);
-	return w;
-}
-
-std::string LibrarySection::meta_line(const lib::Entry &e) const {
-	std::string size;
-	if (e.size != lib::kUnknown) {
-		size = format_bytes(e.size);
-	} else if (e.group && !e.has_files && hub().files_state(e).error.empty()) {
-		size = "Calculating size...";
-	} else {
-		size = "Size unavailable";
-	}
-	std::string files;
-	const lib::Capabilities cap = lib::capabilities(e);
-	if (cap.multiple) {
-		const size_t n = e.has_files ? e.files.size() : e.source == lib::Source::RdTorrents ? e.links.size() : 0;
-		if (n > 0)
-			files = std::to_string(n) + (n == 1 ? " file" : " files");
-	}
-	return joined({size, files, lib::format_date(e.added, hub().month_first())});
-}
 
 float LibrarySection::pill_width(const hui::ui::Fonts &fonts, Button glyph, const std::string &text) {
 	const float gsize = 34.0f;
@@ -1482,14 +959,14 @@ void LibrarySection::draw_card(const SectionDraw &d, const lib::Entry &e, int in
 	} else {
 		hui::ui::text(d.list, font, fitted(font, e.name, 28.0f, tw), tx, ty, 28.0f, scope.tint(k.text));
 	}
-	hui::ui::text(d.list, context_.fonts.regular, fitted(context_.fonts.regular, meta_line(e), 24.0f, tw), tx, c.y + 84.0f, 24.0f, scope.tint(k.muted));
+	hui::ui::text(d.list, context_.fonts.regular, fitted(context_.fonts.regular, item_meta(hub(), e), 24.0f, tw), tx, c.y + 84.0f, 24.0f, scope.tint(k.muted));
 
 	// the chips: where it is from (and the provider when every provider is listed) and its state
 	float x = tx;
 	const float cy = c.y + c.h - 34.0f;
 	if (shared_->all)
-		x += draw_chip(d.list, x, cy, lib::provider_title(e.provider), scope.tint(k.accent)) + 10.0f;
-	x += draw_chip(d.list, x, cy, lib::source_label(e.source), scope.tint(k.muted)) + 10.0f;
+		x += item_chip(d.list, context_.fonts, x, cy, lib::provider_title(e.provider), scope.tint(k.accent)) + 10.0f;
+	x += item_chip(d.list, context_.fonts, x, cy, lib::source_label(e.source), scope.tint(k.muted)) + 10.0f;
 	Color tone = k.success;
 	std::string state = "Ready";
 	if (e.state == lib::State::Busy) {
@@ -1500,7 +977,7 @@ void LibrarySection::draw_card(const SectionDraw &d, const lib::Entry &e, int in
 		state = "Failed";
 	}
 	if (e.state != lib::State::Ready || e.ready)
-		draw_chip(d.list, x, cy, fitted(font, state, 24.0f, 180.0f), scope.tint(tone));
+		item_chip(d.list, context_.fonts, x, cy, fitted(font, state, 24.0f, 180.0f), scope.tint(tone));
 }
 
 // The line after the last row while pages are still coming. It is not a card and takes no focus.
@@ -1640,7 +1117,7 @@ void LibrarySection::draw_state_card(const SectionDraw &d, const Listing &l, Mod
 void LibrarySection::draw(const SectionDraw &d) const {
 	const Listing &l = listing();
 	const Mode m = mode(l);
-	d.list.push_opacity(1.0f - kUnderFade * picker_.shown());   // debrid-manager: Task 8: the folder picker's glass lets the grid fade back
+	d.list.push_opacity(1.0f - kUnderFade * panel_.under());   // debrid-manager: Task 8: the folder picker's glass lets the grid fade back
 	draw_header(d, l, m);
 	const float top = grid_top(l, m);
 	switch (m) {
@@ -1653,184 +1130,11 @@ void LibrarySection::draw(const SectionDraw &d) const {
 	}
 	d.list.pop_opacity();
 
-	if (details_amount_ > 0.005f)
-		draw_details(d);
 	if (sort_amount_ > 0.005f)
 		draw_sort(d);
 	if (search_amount_ > 0.005f)
 		draw_search(d);
-	if (confirm_amount_ > 0.005f)
-		draw_confirm(d);
-	space_.draw(d);    // debrid-manager: smart space: the question of where the rest goes, above the confirmation
-	picker_.draw(d);   // debrid-manager: Task 8: above the confirmation (and above that question)
-}
-
-void LibrarySection::draw_details(const SectionDraw &d) const {
-	const lib::Entry *e = hub().find(details_key_);
-	if (!e)
-		return;
-	const Tokens &k = tokens();
-	const float a = util::shown(details_amount_);
-	const PanelGeometry g = panel_geometry(*e);
-	DrawList &list = d.overlay;
-	list.rounded_rect({0.0f, 0.0f, kScreenW, kScreenH}, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.5f * backing_alpha(a)});
-	util::push_panel(list, g.panel, a, context_.reduced_motion);
-	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
-	glass_panel(list, paint, context_.glass_theme, g.panel);
-	util::panel_content(list, a);   // the backing leads, the content follows
-
-	float y = g.panel.y + 28.0f + 32.0f;
-	for (const std::string &line : g.title) {
-		hui::ui::text(list, context_.fonts.semibold, line, g.panel.x + 32.0f, y, 32.0f, k.text);
-		y += 40.0f;
-	}
-	std::string meta = meta_line(*e);
-	if (inv_.known && inv_.total != lib::kUnknown && e->size == lib::kUnknown)
-		meta = joined({format_bytes(inv_.total), lib::format_date(e->added, hub().month_first())});
-	hui::ui::text(list, context_.fonts.regular, fitted(context_.fonts.regular, meta, 26.0f, kPanelW - 64.0f), g.panel.x + 32.0f, g.meta_baseline, 26.0f, k.muted);
-
-	// the buttons
-	const std::vector<Act> acts = lib::library_actions(*e, inv_);
-	for (size_t i = 0; i < acts.size(); i++) {
-		const Rect r = action_rect(g, i, acts);
-		const bool on = file_ < 0 && static_cast<int>(i) == action_ && d.focused;
-		lit_button(list, paint, r, acts[i].label, acts[i].primary ? ButtonKind::primary : ButtonKind::secondary, Look{on ? 1.0f : 0.0f, 0.0f, !acts[i].enabled});
-	}
-
-	// the files
-	const std::vector<Row> rows = rows_for(*e, inv_);
-	const bool multiple = lib::capabilities(*e).multiple;
-	if (inv_.loading) {
-		hui::ui::text(list, context_.fonts.semibold, "Loading the files...", g.panel.x + 32.0f, g.label_y, 24.0f, k.muted);
-		hui::ui::Canvas canvas{list, context_.fonts, d.glass_texture, d.time};
-		files_skeleton_.draw(canvas);
-	} else if (!inv_.error.empty()) {
-		hui::ui::paragraph(list, context_.fonts.regular, "The files could not be loaded: " + inv_.error, g.panel.x + 32.0f, g.label_y - 6.0f, 26.0f, kPanelW - 64.0f,
-		                   36.0f, k.danger, 4);
-	} else if (multiple && inv_.known) {
-		const std::string label = std::to_string(rows.size()) + (rows.size() == 1 ? " file" : " files");
-		hui::ui::text(list, context_.fonts.semibold, label, g.panel.x + 32.0f, g.label_y, 24.0f, k.muted);
-		list.push_clip(g.files);
-		const float scroll = file_scroll_.offset();
-		for (size_t i = 0; i < rows.size(); i++) {
-			const Rect r{g.files.x, g.files.y + static_cast<float>(i) * (kRowH + kRowGap) - scroll, g.files.w, kRowH};
-			if (r.y + r.h < g.files.y - 4.0f || r.y > g.files.y + g.files.h + 4.0f)
-				continue;
-			const bool on = static_cast<int>(i) == file_ && d.focused;
-			if (on) {
-				list.rounded_rect(r, 18.0f, k.accent.with_alpha(0.16f));
-				list.bordered_rect(r, 18.0f, Color{0, 0, 0, 0}, 2.5f, k.accent);
-			} else {
-				list.rounded_rect(r, 18.0f, k.raised.with_alpha(0.55f));
-			}
-			float right = r.x + r.w - 22.0f;
-			if (rows[i].size != lib::kUnknown) {
-				const std::string size = format_bytes(rows[i].size);
-				hui::ui::text(list, context_.fonts.regular, size, right, baseline(r.cy(), 24.0f), 24.0f, k.muted, Align::right);
-				right -= context_.fonts.regular.measure(size, 24.0f) + 18.0f;
-			}
-			if (rows[i].pkg) {
-				const float w = draw_chip(list, right - 70.0f, r.cy(), "PKG", k.accent);
-				right -= w + 12.0f;
-			}
-			hui::ui::text(list, context_.fonts.semibold, fitted(context_.fonts.semibold, rows[i].label, 26.0f, right - r.x - 44.0f), r.x + 22.0f,
-			              baseline(r.cy(), 26.0f), 26.0f, k.text);
-		}
-		list.pop_clip();
-	}
-	list.pop_transform();
-	list.pop_opacity();
-}
-
-void LibrarySection::draw_confirm(const SectionDraw &d) const {
-	const Tokens &k = tokens();
-	const float a = util::shown(confirm_amount_);
-	DrawList &list = d.overlay;
-	list.rounded_rect({0.0f, 0.0f, kScreenW, kScreenH}, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.62f * backing_alpha(a)});
-	const bool install = installing();
-	const float w = 900.0f;
-	const float inner = w - 80.0f;
-	std::string heading;
-	if (install)
-		heading = plan_.files == 1 ? "Install on the PS5?" : "Install " + std::to_string(plan_.files) + " packages on the PS5?";
-	else if (plan_.zip)
-		heading = "Download as one ZIP?";
-	else
-		heading = plan_.files == 1 ? "Download this file?" : "Download " + std::to_string(plan_.files) + " files?";
-	const std::vector<std::string> name_lines = wrap_name(context_.fonts.semibold, plan_.title, 28.0f, inner, 2);
-	static const char *const kInstallCopy =
-	    "The PS5 installs it while it downloads: no .pkg file is saved, only the installed game takes space. Progress shows in Install and on the PS5.";
-	const std::vector<std::string> copy_lines = install ? context_.fonts.regular.font->wrap(kInstallCopy, 26.0f, inner) : std::vector<std::string>();
-	// what the check found, above the copy: as many notes as fit, then how many more there are
-	std::vector<std::string> note_lines;
-	if (install) {
-		constexpr size_t kMost = 9;
-		const std::vector<std::string> &notes = install_view_.notes;
-		for (size_t i = 0; i < notes.size(); i++) {
-			const std::vector<std::string> lines = context_.fonts.semibold.font->wrap(notes[i], 26.0f, inner);
-			if (i && note_lines.size() + lines.size() > kMost) {
-				note_lines.push_back("And " + std::to_string(notes.size() - i) + " more.");
-				break;
-			}
-			note_lines.insert(note_lines.end(), lines.begin(), lines.end());
-		}
-		if (!install_view_.status.empty())
-			note_lines.push_back(install_view_.status);
-	}
-	const float notes_h = note_lines.empty() ? 0.0f : 10.0f + 36.0f * static_cast<float>(note_lines.size());
-	const int info_lines = install ? 1 : (free_text_.empty() ? 2 : 3);
-	// heading, the name, the facts (or the install copy), then the buttons
-	const float h = 122.0f + 36.0f * static_cast<float>(name_lines.size()) + 6.0f + 40.0f * static_cast<float>(info_lines) +
-	                notes_h + (install ? 6.0f + 36.0f * static_cast<float>(copy_lines.size()) : 0.0f) + 18.0f + 64.0f + 40.0f - 10.0f;
-	const Rect r{(kScreenW - w) / 2.0f, (kScreenH - h) / 2.0f - 20.0f, w, h};
-	util::push_panel(list, r, a, context_.reduced_motion);
-	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
-	glass_panel(list, paint, context_.glass_theme, r);
-	util::panel_content(list, a);   // the backing leads, the content follows
-	const float x = r.x + 40.0f;
-	hui::ui::text(list, context_.fonts.display, heading, x, r.y + 70.0f, 36.0f, k.text);
-	float y = r.y + 122.0f;
-	for (const std::string &part : name_lines) {
-		hui::ui::text(list, context_.fonts.semibold, part, x, y, 28.0f, k.text);
-		y += 36.0f;
-	}
-	y += 6.0f;
-	auto line = [&](const char *name, const std::string &value) {
-		hui::ui::text(list, context_.fonts.regular, name, x, y, 26.0f, k.muted);
-		hui::ui::text(list, context_.fonts.semibold, fitted(context_.fonts.semibold, value, 26.0f, inner - 190.0f), x + 190.0f, y, 26.0f, k.text);
-		y += 40.0f;
-	};
-	line("Size", plan_.size != lib::kUnknown ? format_bytes(plan_.size) : std::string("Not known yet"));
-	if (install) {
-		for (size_t i = 0; i < note_lines.size(); i++) {
-			const bool status = i + 1 == note_lines.size() && !install_view_.status.empty();
-			hui::ui::text(list, status ? context_.fonts.regular : context_.fonts.semibold, note_lines[i], x, y + 4.0f, 26.0f,
-			              status ? k.accent : install_view_.bad || install_view_.nothing ? k.danger : k.text);
-			y += 36.0f;
-		}
-		y += note_lines.empty() ? 6.0f : 16.0f;
-		for (const std::string &part : copy_lines) {
-			hui::ui::text(list, context_.fonts.regular, part, x, y, 26.0f, k.muted);
-			y += 36.0f;
-		}
-	} else {
-		line("Destination", !chosen_folder_.empty() ? chosen_folder_ : (hub().folder().empty() ? std::string("The default download folder") : hub().folder()));
-		if (!free_text_.empty()) {
-			std::string free = free_text_;
-			if (free.size() > 5 && free.compare(free.size() - 5, 5, " free") == 0)
-				free.resize(free.size() - 5);
-			else if (const size_t at = free.find(" free after"); at != std::string::npos)
-				free.erase(at, 5);   // "179 GB after downloads"
-			line("Free space", free);
-		}
-	}
-	const float by = r.y + r.h - 40.0f - 64.0f;
-	const std::string go = install ? install_view_.yes : "Start", back = install ? install_view_.no : "Cancel";
-	const float bw = 220.0f, back_w = std::max(bw, context_.fonts.semibold.measure(back, 28.0f) + 64.0f);
-	lit_button(list, paint, {x, by, bw, 64.0f}, go, ButtonKind::primary, Look{confirm_focus_ == 0 ? 1.0f : 0.0f, 0.0f, install && !install_view_.can});
-	lit_button(list, paint, {x + bw + 20.0f, by, back_w, 64.0f}, back, ButtonKind::secondary, Look{confirm_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
-	list.pop_transform();
-	list.pop_opacity();
+	panel_.draw(d);   // the open item and its questions, above the rest
 }
 
 void LibrarySection::draw_sort(const SectionDraw &d) const {

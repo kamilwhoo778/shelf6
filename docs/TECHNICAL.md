@@ -138,8 +138,11 @@ already true because of the old one).
   package that was just chosen says after 12 seconds that it is not ready yet.
 - All calls share one queue of 8 a second, below AllDebrid's limits of 12 a second and 600 a minute. HTTP 429 and 503 hold every
   call back.
-- A result of the search is added with its magnet. AllDebrid has no call that says what it already has, so nothing is said
-  about that in the search, and the torrent is downloaded or installed from the library.
+- A result of the search is added with its magnet (`POST /api/search/add`). With `action=open` the answer also holds the item as its
+  library lists it, TorBox's in `data` and Premiumize's in `transfers`, and the app opens its files in the library's own panel. It
+  asks for the item up to four times, 0.7 s apart; without it the answer is still a success, because the item is in the library.
+  AllDebrid has no call that says what it already has, so nothing is said about that in the search, and the torrent is downloaded
+  or installed from the library.
 - Not included: adding links, and choosing between the qualities of a streaming video. Do that on alldebrid.com.
 
 ## Speed

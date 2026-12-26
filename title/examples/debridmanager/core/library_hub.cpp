@@ -62,6 +62,8 @@ void LibraryHub::clear(Provider p) {
 		l.version = version + 1; // an answer still on its way belongs to the old sign-in
 	}
 	epoch_++;
+	if (added_ && added_->provider == p)
+		added_.reset();
 	if (p == Provider::Premiumize) {
 		groups_.clear();
 		group_order_.clear();
@@ -253,7 +255,7 @@ void LibraryHub::keep_fresh(const Screen &screen) {
 		// the list any younger) was only just now
 		if ((selected || screen.entered || back) && now - f.at >= kStaleMs && now - f.tried >= kStaleMs)
 			due = true;
-		if (due)
+		if (due || (selected && f.added))
 			start_refresh(p);
 	}
 }
@@ -280,6 +282,7 @@ void LibraryHub::start_refresh(Provider p) {
 	Fresh &f = fresh_[static_cast<int>(p)];
 	const int64_t now = clock_();
 	f.tried = now;
+	f.added = false;
 	f.failed = false;
 	f.news = 0;
 	const uint32_t attempt = ++f.attempt;
@@ -627,9 +630,19 @@ const Entry *LibraryHub::find(const std::string &key) const {
 	}
 	auto it = index_.find(key);
 	if (it == index_.end())
-		return nullptr;
+		return added_ && added_->key == key ? &*added_ : nullptr;
 	const std::vector<Entry> &items = lists_[it->second.first].items;
 	return it->second.second < items.size() && items[it->second.second].key == key ? &items[it->second.second] : nullptr;
+}
+
+std::string LibraryHub::open_added(Provider p, const json::Value &reply) {
+	if (p != Provider::TorBox && p != Provider::Premiumize)
+		return std::string();
+	std::vector<Entry> items = lib::parse_rows(p == Provider::TorBox ? Source::Torrents : Source::PmTransfers, reply);
+	if (items.empty() || !lib::library_ready(items.front()))
+		return std::string();
+	added_ = std::move(items.front());
+	return added_->key;
 }
 
 const LibraryHub::Listing &LibraryHub::listing(Provider current, bool all, const std::string &query, lib::Sort sort, const lib::QuickSet &quick) const {
