@@ -37,6 +37,7 @@ static int ask(int p, const char *key, sbuf *user, char *err, size_t errlen) {
     case PROV_TORBOX: return tb_check_key(key, user, err, errlen);
     case PROV_RD: return rd_check_key(key, user, err, errlen);
     case PROV_PM: return pm_check_key(key, user, err, errlen);
+    case PROV_AD: return ad_check_key(key, user, err, errlen);
     }
     return -1;
 }

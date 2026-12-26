@@ -1,5 +1,5 @@
 // Debrid Manager for PS5: the resident service behind the title. It answers the title over loopback HTTP, browses
-// TorBox, Real-Debrid and Premiumize, downloads to the console and hands finished games and packages to the installer.
+// TorBox, Real-Debrid, Premiumize and AllDebrid, downloads to the console and hands finished games and packages to the installer.
 #include "app.h"
 
 #include <arpa/inet.h>
@@ -126,6 +126,7 @@ int debrid_main(void) {
     tb_init();
     rd_init();
     pm_init();
+    ad_init();
     update_init();
     plat_log("%s %s (%s) starting, data in %s", APP_NAME, APP_VERSION, plat_mode(), plat_app_dir());
     plat_set_process_name("DebridManager.elf");

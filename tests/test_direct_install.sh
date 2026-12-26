@@ -66,7 +66,7 @@ start_loader() {
 stop_loader() { kill $loader_pid; wait $loader_pid 2>/dev/null || true; }
 start_app() {
     env TORBOX_API_BASE=http://127.0.0.1:$mport/v1/api RD_API_BASE=http://127.0.0.1:$mport/rest/1.0 RD_OAUTH_BASE=http://127.0.0.1:$mport/oauth/v2 \
-        PM_API_BASE=http://127.0.0.1:$mport PM_CLIENT_ID=pm-client-1 DEBRID_SIGNIN_INTERVAL_MS=200 \
+        PM_API_BASE=http://127.0.0.1:$mport PM_CLIENT_ID=pm-client-1 AD_API_BASE=http://127.0.0.1:$mport/ad DEBRID_SIGNIN_INTERVAL_MS=200 \
         TORBOX_UPDATE_URL=http://127.0.0.1:$mport/gitlab/api/v4/projects/90242554/releases?per_page=5 \
         TORBOX_APP_DIR="$app" TORBOX_DOWNLOADS="$work/dl" TORBOX_ROOTS="$work" TORBOX_PORT=$port TORBOX_LEGACY_PORT=0 \
         DEBRID_HOMEBREW_DIR="$brew" DEBRID_SMP_PORT=$smpport DEBRID_LOADER_PORT=$lport DEBRID_TEST_USER="$user" DEBRID_TEST_APP_DB="$work/app.db" \

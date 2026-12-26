@@ -2,14 +2,14 @@
 # End-to-end test of the host build against tests/mock_torbox.py: signing in with a device code to each service,
 # lists, folder picker, downloads (multi-connection, single connection without Range, broken connections,
 # pause/resume, cancel, restart resume), Real-Debrid (token renewal, unrestricted links), Premiumize (the cloud,
-# transfers, direct links), the update check, title updates (a swap, refusals, rollback, waiting for the title,
+# transfers, direct links), AllDebrid (its sign-in and account), the update check, title updates (a swap, refusals, rollback, waiting for the title,
 # recovery after a crash), installing finished downloads through a stand-in for ShadowMountPlus (classification,
 # the queue, folders and images, guards, delete after install, auto-install, the allow-list, the console's own
 # installer without it), deleting downloaded files at the user's request (an Install item, a whole finished download, and what is refused),
 # the health endpoint, the title header, the 404 at / (no page) and the release package (tools/package_title.py).
 # Installing packages straight from their links is in tests/test_direct_install.sh.
 #
-#   tests/test_host.sh [PART...]    PART: accounts, signins, updates, files, space, installs, records, nosmp, delete (all of them without one)
+#   tests/test_host.sh [PART...]    PART: accounts, signins, alldebrid, updates, files, space, installs, records, nosmp, delete (all of them without one)
 #
 # The parts do not depend on each other: they run at the same time, each with its own services, folders and ports.
 set -euo pipefail
@@ -17,7 +17,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 bin=$here/build/host/debrid-manager
 [[ -x $bin ]] || "$here/build.sh" host
 if [[ ${DM_PART:-} == '' ]]; then
-    (($#)) || set -- accounts signins updates files space installs records nosmp delete
+    (($#)) || set -- accounts signins alldebrid updates files space installs records nosmp delete
     out=$(mktemp -d "${TMPDIR:-/tmp}/torbox-test.XXXXXX")
     jobs=() failed=0
     for p; do DM_PART=$p bash "${BASH_SOURCE[0]}" > "$out/$p.log" 2>&1 & jobs+=($!); done
@@ -29,7 +29,7 @@ if [[ ${DM_PART:-} == '' ]]; then
     echo "all host checks passed"
     exit 0
 fi
-case $DM_PART in accounts) off=0;; updates) off=1000;; files) off=2000;; space) off=3000;; installs) off=4000;; records) off=5000;; delete) off=6000;; nosmp) off=7000;; signins) off=9000;; *) echo "no part $DM_PART" >&2; exit 1;; esac
+case $DM_PART in accounts) off=0;; updates) off=1000;; files) off=2000;; space) off=3000;; installs) off=4000;; records) off=5000;; delete) off=6000;; nosmp) off=7000;; signins) off=9000;; alldebrid) off=10000;; *) echo "no part $DM_PART" >&2; exit 1;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/torbox-test.XXXXXX")
 off=$((off + ${DM_PORT_SHIFT:-0})) # a second checkout that runs its tests at the same time takes other ports
 mport=$((18765 + off)) port=$((18080 + off))
@@ -52,7 +52,7 @@ mkdir -p "$work/inst/brew/PPSA83626/assets"
 cp "$here/build/host/pkg-installer" "$work/inst/brew/PPSA83626/assets/pkg-installer.elf"
 for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:$mport/ && break; sleep 0.1; done
 app_env=(TORBOX_API_BASE=http://127.0.0.1:$mport/v1/api RD_API_BASE=http://127.0.0.1:$mport/rest/1.0 RD_OAUTH_BASE=http://127.0.0.1:$mport/oauth/v2
-    PM_API_BASE=http://127.0.0.1:$mport PM_CLIENT_ID=pm-client-1 DEBRID_SIGNIN_INTERVAL_MS=200 DEBRID_ACCOUNT_RETRY_MS=500
+    PM_API_BASE=http://127.0.0.1:$mport PM_CLIENT_ID=pm-client-1 AD_API_BASE=http://127.0.0.1:$mport/ad DEBRID_SIGNIN_INTERVAL_MS=200 DEBRID_ACCOUNT_RETRY_MS=500
     TORBOX_UPDATE_URL=http://127.0.0.1:$mport/gitlab/api/v4/projects/90242554/releases?per_page=5 TORBOX_APP_DIR=$work/app TORBOX_DOWNLOADS=$work/dl
     TORBOX_ROOTS=$work TORBOX_PORT=$port TORBOX_LOW_SPEED_TIME=2 TORBOX_STALL_MS=4000 TORBOX_RETRY_MAX_MS=500 TORBOX_LEGACY_PORT=0
     DEBRID_LOADER_PORT=$lport DEBRID_INSTALL_CONFIRM_MS=2500 TORBOX_INSTALL_QUIET_MS=1500 TORBOX_INSTALL_STALL_MS=6000 TORBOX_INSTALL_CANCEL_MS=2000 TORBOX_INSTALL_SAVE_MS=300
@@ -92,7 +92,7 @@ export -f tb_app_name
 
 check "there is no page: / answers 404" bash -c "[[ \$(curl -s -o $work/root.txt -w '%{http_code}' $base/) == 404 && \$(cat $work/root.txt) == 'not found' && \$(curl -s -o /dev/null -w '%{http_code}' -X POST $base/) == 404 ]]"
 check "no web file is served any more" bash -c "for f in index.html app.js style.css qrcodegen.js favicon.svg release-notes.txt; do [[ \$(curl -s -o /dev/null -w '%{http_code}' $base/\$f) == 404 ]] || exit 1; done"
-check "three services, Premiumize instead of AllDebrid" bash -c "[[ \$(curl -s $base/api/status | python3 -I -c 'import json,sys; print(sorted(json.load(sys.stdin)[\"providers\"]))') == \"['premiumize', 'realdebrid', 'torbox']\" ]]"
+check "four services" bash -c "[[ \$(curl -s $base/api/status | python3 -I -c 'import json,sys; print(sorted(json.load(sys.stdin)[\"providers\"]))') == \"['alldebrid', 'premiumize', 'realdebrid', 'torbox']\" ]]"
 check "not logged in at start" bash -c "[[ \$(curl -s $base/api/status | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"providers\"][\"torbox\"][\"logged_in\"])') == False ]]"
 check "POST without app header refused" bash -c "[[ \$(curl -s -o /dev/null -w '%{http_code}' -d provider=torbox $base/api/signin) == 403 ]]"
 check "health: identity, protocol, pid and port" bash -c "curl -s $base/api/health | python3 -I -c 'import json,sys; d=json.load(sys.stdin); assert d[\"ok\"] is True and d[\"app\"]==\"Debrid Manager\" and d[\"version\"]==\"2.1.0\" and d[\"protocol\"]==1 and d[\"pid\"]==$app_pid and d[\"port\"]==$port and d[\"mode\"]==\"host\" and d[\"uptime_s\"]>=0'"
@@ -146,6 +146,17 @@ EOF
 }
 wait_status() { for _ in $(seq 50); do curl -s "$base/api/status" | grep -q "$1" && return 0; sleep 0.1; done; return 1; } # until the status holds this text (5 s)
 page_up() { curl -s -m 2 "$base/api/status" | grep -q providers; }
+acc() { get status | jq_ "d['providers']['$1'].get('$2')"; } # provider, field
+user_name() { get status | jq_ "(d['providers']['$1']['user'] or {}).get('name')"; }
+wait_is() { # wanted, seconds, command...: until the command prints it
+    local want=$1 n=$2; shift 2
+    for _ in $(seq $((n * 10))); do [[ $("$@") == "$want" ]] && return 0; sleep 0.1; done
+    echo "     it is $("$@"), not $want"; return 1
+}
+sign() { get "signin?provider=$1" | jq_ "d.get('$2')"; } # provider, field
+is() { [[ $1 == "$2" ]] || { echo "     it is $1, not $2"; return 1; }; }
+again() { kill "$app_pid"; wait "$app_pid" 2>/dev/null || true; start_app; } # a service that knows nothing yet
+sign_in() { ctl "$2_signin=approved"; post signin -d provider="$1" > /dev/null; wait_is True 10 sign "$1" finished; ctl "$2_signin=pending"; }
 
 if [[ $DM_PART == accounts ]]; then
 # ---------- signing in with a device code ----------
@@ -3361,17 +3372,6 @@ fi
 
 if [[ $DM_PART == signins ]]; then
 # What the status says about each account: at once, while a service does not answer, and when it no longer accepts the sign-in.
-acc() { get status | jq_ "d['providers']['$1'].get('$2')"; } # provider, field
-user_name() { get status | jq_ "(d['providers']['$1']['user'] or {}).get('name')"; }
-wait_is() { # wanted, seconds, command...: until the command prints it
-    local want=$1 n=$2; shift 2
-    for _ in $(seq $((n * 10))); do [[ $("$@") == "$want" ]] && return 0; sleep 0.1; done
-    echo "     it is $("$@"), not $want"; return 1
-}
-sign() { get "signin?provider=$1" | jq_ "d.get('$2')"; } # provider, field
-is() { [[ $1 == "$2" ]] || { echo "     it is $1, not $2"; return 1; }; }
-again() { kill "$app_pid"; wait "$app_pid" 2>/dev/null || true; start_app; } # a service that knows nothing yet
-sign_in() { ctl "$2_signin=approved"; post signin -d provider="$1" > /dev/null; wait_is True 10 sign "$1" finished; ctl "$2_signin=pending"; }
 tbkey=$work/app/torbox-key.txt
 
 ctl tb_me=slow
@@ -3453,6 +3453,63 @@ post signin -d provider=torbox > /dev/null
 check "sign-in: a new start is not finished" is "$(sign torbox finished)" False
 post signin/cancel -d provider=torbox > /dev/null
 check "no key in the status or the logs" bash -c "! curl -s $base/api/status | grep -qE 'test-key-0000|old-key-1111' && ! grep -rqE 'test-key-0000|old-key-1111|rd-access|pm-test-token' $work/app/log.txt $work/app.log"
+fi
+
+if [[ $DM_PART == alldebrid ]]; then
+adkey=$work/app/alldebrid-key.txt
+ad_about() { get status | jq_ "(lambda u: [u.get('name'), u.get('premium'), u.get('trial'), u.get('premium_until')])(d['providers']['alldebrid']['user'] or {})"; }
+ad_calls() { curl -s "http://127.0.0.1:$mport/control/stats" | jq_ "sum(n for a, n in d['ad'].items() if '$1' in a)"; } # part of the address
+
+# ---------- signing in with a PIN ----------
+post signin -d provider=alldebrid > /dev/null
+check "AD sign-in: waits for the PIN" wait_is waiting 5 sign alldebrid phase
+check "AD sign-in: the PIN and AllDebrid's page with it" is "$(sign alldebrid user_code) $(sign alldebrid verification_url)" "ADPN https://alldebrid.com/pin/?pin=ADPN"
+check "AD sign-in: the secret that goes with the PIN is not shown" bash -c "r=\$(curl -s '$base/api/signin?provider=alldebrid'); [[ \$r == *ADPN* && \$r != *ad-check* ]]"
+check "AD sign-in: no key while the PIN waits" is "$(sign alldebrid logged_in) $(test -e "$adkey" && echo file)" "False "
+ctl ad_signin=expired
+check "AD sign-in: an expired PIN ends it" wait_is failed 5 sign alldebrid phase
+check "AD sign-in: ... and says so" is "$(sign alldebrid message)" "the code expired: try again"
+ctl ad_signin=pending; ctl ad_signin_evil=1
+post signin -d provider=alldebrid > /dev/null
+wait_is waiting 5 sign alldebrid phase || true
+check "AD sign-in: another site's address is not shown" is "$(sign alldebrid verification_url)" "https://alldebrid.com/pin/"
+post signin/cancel -d provider=alldebrid > /dev/null
+ctl ad_signin_evil=0; ctl ad_signin_fail=1
+post signin -d provider=alldebrid > /dev/null
+check "AD sign-in: no PIN to be had: it fails" wait_is failed 5 sign alldebrid phase
+check "AD sign-in: ... with AllDebrid's reason" is "$(sign alldebrid message)" "AllDebrid is being maintained: try again later"
+ctl ad_signin_fail=0
+sign_in alldebrid ad
+check "AD sign-in: approved: the key is stored (600)" is "$(cat "$adkey") $(file_mode "$adkey") $(sign alldebrid finished)" "ad-test-key 600 True"
+
+# ---------- the account ----------
+check "AD: the account is shown" wait_is "['adtester', True, False, 1893456000]" 5 ad_about
+ctl ad_user=trial; again
+check "AD: a trial is told apart" wait_is "['adtester', True, True, 1893456000]" 5 ad_about
+ctl ad_user=free; again
+check "AD: a free account is not premium" wait_is "['adtester', False, False, 0]" 5 ad_about
+ctl ad_user=ok; ctl ad_busy=2; again
+check "AD: 429 and 503 are waited out" wait_is adtester 8 user_name alldebrid
+ctl ad_user=bad; again
+check "AD: a refused key (HTTP 200) is a refused sign-in" wait_is True 5 acc alldebrid refused
+check "AD: ... and is still a stored one" is "$(acc alldebrid logged_in)" True
+ctl ad_user=ok
+check "AD: accepted again: no longer refused" wait_is False 5 acc alldebrid refused
+ctl ad_user=blocked; again
+check "AD: a new location says what to do" wait_is "AllDebrid wants you to confirm this new location. Open the e-mail it sent you, then try again." 5 acc alldebrid user_error
+check "AD: a new location is not a refusal" is "$(acc alldebrid refused)" False
+ctl ad_user=banned; again
+check "AD: a banned account says so" wait_is "AllDebrid has blocked this account." 5 acc alldebrid user_error
+check "AD: a banned account is not a refusal" is "$(acc alldebrid refused)" False
+ctl ad_user=ok
+printf 'ad-key-of-version-1-2' > "$adkey"; again
+check "AD: a key from an old install that no longer works is shown as refused" wait_is "True True" 5 eval 'echo "$(acc alldebrid logged_in) $(acc alldebrid refused)"'
+sign_in alldebrid ad
+check "AD: signing in again puts it right" wait_is "adtester False" 5 eval 'echo "$(user_name alldebrid) $(acc alldebrid refused)"'
+
+check "AD: key, PIN and its secret not in the logs or the status" bash -c "! curl -s $base/api/status | grep -qE 'ad-test-key|ad-key-of|ad-check|ADPN' && ! grep -qE 'ad-test-key|ad-key-of|ad-check|ADPN' $work/app/log.txt $work/app.log"
+post logout -d provider=alldebrid > /dev/null
+check "AD: signing out removes the key" is "$(acc alldebrid logged_in) $(test -e "$adkey" && echo file)" "False "
 fi
 
 post quit -X POST > /dev/null

@@ -3,7 +3,7 @@
 // The console asks the service for a code and the page shows it (as text and as a QR code). The user enters or
 // scans it on the service's site and approves it; the console asks the service every few seconds until it hands
 // out the key or token, which is stored on the console as before. Nothing is typed on the console: there is no
-// API key to paste any more. What each service answers is in torbox.c, realdebrid.c and premiumize.c.
+// API key to paste any more. What each service answers is in torbox.c, realdebrid.c, premiumize.c and alldebrid.c.
 //
 // The device code is a secret (whoever holds it is signed in once the user approves): it stays in the console's
 // memory, is never logged and never sent to the browser. The user code is shown, never logged.
@@ -74,15 +74,45 @@ static int interval_ms_of(const sign_code *c) {
     return clampi(c->interval, 1, 60) * 1000;
 }
 
+// The three steps that differ for each service: a code, whether it was approved (key gets what is to be stored; Real-Debrid keeps
+// its tokens in c), and storing it (0 = stored).
+static int code_start(int p, sign_code *c, char *err, size_t errlen) {
+    switch (p) {
+    case PROV_TORBOX: return tb_signin_start(c, err, errlen);
+    case PROV_RD: return rd_signin_start(c, err, errlen);
+    case PROV_PM: return pm_signin_start(c, err, errlen);
+    case PROV_AD: return ad_signin_start(c, err, errlen);
+    }
+    return -1;
+}
+
+static int code_poll(int p, sign_code *c, char *key, size_t keylen, char *err, size_t errlen) {
+    switch (p) {
+    case PROV_TORBOX: return tb_signin_poll(c, key, keylen, err, errlen);
+    case PROV_RD: return rd_signin_poll(c, err, errlen);
+    case PROV_PM: return pm_signin_poll(c, key, keylen, err, errlen);
+    case PROV_AD: return ad_signin_poll(c, key, keylen, err, errlen);
+    }
+    return POLL_ERROR;
+}
+
+static int code_save(int p, const sign_code *c, const char *key) {
+    switch (p) {
+    case PROV_RD: return rd_signin_save(c);
+    case PROV_TORBOX:
+    case PROV_PM:
+    case PROV_AD: return cred_set(p, key);
+    }
+    return -1;
+}
+
 static void *sign_worker(void *arg) { // arg: the provider and the number of the sign-in it works for
     int p = (int)((intptr_t)arg & 15), run = (int)((intptr_t)arg >> 4);
     const char *title = providers[p].title;
     sign_code c;
     char err[300] = "", key[256] = "";
     memset(&c, 0, sizeof c);
-    int r = p == PROV_TORBOX ? tb_signin_start(&c, err, sizeof err)
-             : p == PROV_RD  ? rd_signin_start(&c, err, sizeof err)
-                             : pm_signin_start(&c, err, sizeof err);
+    int r = code_start(p, &c, err, sizeof err);
     if (r) {
         plat_log("sign-in: %s could not start (%s)", title, err);
         set_phase(p, run, SIGN_FAILED, "", "", err);
@@ -99,9 +129,7 @@ static void *sign_worker(void *arg) { // arg: the provider and the number of the
     for (;;) {
         if (!wait_ms(p, run, interval_ms)) goto cancelled;
         err[0] = 0;
-        r = p == PROV_RD ? rd_signin_poll(&c, err, sizeof err)
-            : p == PROV_TORBOX ? tb_signin_poll(&c, key, sizeof key, err, sizeof err)
-                               : pm_signin_poll(&c, key, sizeof key, err, sizeof err);
+        r = code_poll(p, &c, key, sizeof key, err, sizeof err);
         if (r == POLL_OK) break;
         if (r == POLL_SLOW_DOWN) interval_ms = clampi(interval_ms + 5000, 0, MAX_INTERVAL_MS); // the service asks for more time between polls
         if (r == POLL_PENDING || r == POLL_SLOW_DOWN) silent = 0;
@@ -130,8 +158,8 @@ static void *sign_worker(void *arg) { // arg: the provider and the number of the
     pthread_mutex_lock(&g_lock);
     int still = g_slot[p].run == run;
     pthread_mutex_unlock(&g_lock);
-    int failed = -1; // both give 0 when the key is stored
-    if (still) failed = p == PROV_RD ? rd_signin_save(&c) : cred_set(p, key);
+    int failed = -1;
+    if (still) failed = code_save(p, &c, key);
     if (still && !failed) {
         accounts_forget(p); // what was known belongs to the key before this one
         pthread_mutex_lock(&g_lock);

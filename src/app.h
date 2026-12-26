@@ -79,7 +79,7 @@ const char *json_array_next(const char *elem); // element after elem, or NULL
 const char *json_end(const char *val);         // just past the value at val, or NULL
 
 // ---- providers, stored keys and HTTPS (net.c) ----
-enum { PROV_TORBOX, PROV_RD, PROV_PM, PROV_COUNT };
+enum { PROV_TORBOX, PROV_RD, PROV_PM, PROV_AD, PROV_COUNT };
 typedef struct {
     const char *id, *title, *key_file;
 } provider;
@@ -98,6 +98,7 @@ int net_is_debrid_cdn(const char *url);
 int net_is_torbox_cdn(const char *url); // the servers each service gives files from
 int net_is_rd_cdn(const char *url);
 int net_is_pm_cdn(const char *url);
+int net_is_ad_cdn(const char *url);
 void net_host_of(const char *url, char *out, size_t len);
 // method "GET" or "POST" (form = x-www-form-urlencoded body); bearer may be NULL; total gets X-Total-Count (or -1).
 // Returns the HTTP status, 0 on a transport error (err set).
@@ -159,6 +160,12 @@ int pm_directdl(const char *link, sbuf *out, char *err, size_t errlen);
 int pm_unlock(const char *link, long long idx, char *url, size_t urllen, char *name, size_t namelen, int *permanent,
               char *err, size_t errlen);
 
+// ---- AllDebrid (alldebrid.c) ----
+void ad_init(void);
+// Validates key with /v4/user: 1 valid (user gets {"name","premium","trial","premium_until"}), 0 the key was rejected, -1 any other
+// answer or none.
+int ad_check_key(const char *key, sbuf *user, char *err, size_t errlen);
+
 // ---- signing in with a device code (signin.c; each service's part is in its own file) ----
 // This is the only way an account is added: no API key is typed or pasted. The console asks the service for a
 // code, the page shows it (as text and as a QR code), the user approves it on the service's site and the console
@@ -186,6 +193,8 @@ int rd_signin_save(const sign_code *c); // stores the token and what refreshes i
 void rd_signout(void); // forgets what refreshed the token (logging out)
 int pm_signin_start(sign_code *c, char *err, size_t errlen);
 int pm_signin_poll(const sign_code *c, char *key, size_t keylen, char *err, size_t errlen);
+int ad_signin_start(sign_code *c, char *err, size_t errlen); // user_code: the PIN; device_code: the secret that goes with it
+int ad_signin_poll(const sign_code *c, char *key, size_t keylen, char *err, size_t errlen);
 
 int signin_available(int p); // Premiumize needs this build's OAuth client ID
 // Starts a sign-in for provider p (one at a time per provider): 0 started, -1 one runs already, -2 it cannot here.

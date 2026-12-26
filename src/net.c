@@ -21,6 +21,7 @@ const provider providers[PROV_COUNT] = {
     {"torbox", "TorBox", "torbox-key.txt"},
     {"realdebrid", "Real-Debrid", "realdebrid-token.txt"},
     {"premiumize", "Premiumize", "premiumize-token.txt"},
+    {"alldebrid", "AllDebrid", "alldebrid-key.txt"},
 };
 
 static pthread_mutex_t g_cred_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -189,6 +190,11 @@ int net_is_rd_cdn(const char *url) {
 
 int net_is_pm_cdn(const char *url) {
     static const char *const domains[] = {"premiumize.me", "energycdn.com", "pmcdn.net"};
+    return host_in(url, domains, sizeof domains / sizeof *domains);
+}
+
+int net_is_ad_cdn(const char *url) {
+    static const char *const domains[] = {"debrid.it", "alldebrid.com"};
     return host_in(url, domains, sizeof domains / sizeof *domains);
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mock TorBox, Real-Debrid and Premiumize APIs plus a file server with HTTP Range support, for testing on the PC.
+"""Mock TorBox, Real-Debrid, Premiumize and AllDebrid APIs plus a file server with HTTP Range support, for testing on the PC.
 
     mock_torbox.py [PORT]
 
@@ -12,13 +12,19 @@ answer 429; /control/stats gives counts of unrestrict calls per link.
 Premiumize (same shapes as https://www.premiumize.me/api) under /api: account/info, folder/list, item/details,
 transfer/list, transfer/directdl; its sign-in under /token. Tokens in PM_TOKENS (at first "pm-test-token").
 Direct links /pmfile/<size>/<name>.
+AllDebrid (same shapes as https://docs.alldebrid.com) under /ad: v4/user; its sign-in under v4.1/pin/get and v4/pin/check. Key
+"ad-test-key". Every answer is HTTP 200, an error too: {"status":"error","error":{"code","message"}}. Only a call over the limit
+is not. /control?ad_user=ok|free|trial says what the account is, =bad|blocked|banned refuses every call with AUTH_BAD_APIKEY,
+AUTH_BLOCKED or AUTH_USER_BANNED; /control?ad_busy=N makes the next N calls answer HTTP 429 and 503 in turn.
 
 Signing in with a device code (the only way the app accepts a key):
   TorBox:      GET /v1/api/user/auth/device/start, POST /v1/api/user/auth/device/token (JSON body)
   Real-Debrid: GET /oauth/v2/device/code, GET /oauth/v2/device/credentials, POST /oauth/v2/token
   Premiumize:  POST /token (response_type=device_code, then grant_type=device_code)
-A sign-in's polls answer "not yet" until /control?<tb|rd|pm>_signin=approved (then the key or the tokens are
-handed out), =denied, =expired or =slow_down; /control?<tb|rd|pm>_signin_fail=1 makes asking for a code fail.
+  AllDebrid:   GET /ad/v4.1/pin/get, POST /ad/v4/pin/check (check and pin)
+A sign-in's polls answer "not yet" until /control?<tb|rd|pm|ad>_signin=approved (then the key or the tokens are
+handed out), =denied, =expired or =slow_down (AllDebrid knows only expired); /control?<tb|rd|pm|ad>_signin_fail=1 makes asking
+for a code fail. /control?ad_signin_evil=1 makes AllDebrid's address a foreign one carrying its secret "check".
 /control?tb_signin_evil=1 makes TorBox's "complete" address a foreign one carrying the device code (the app must
 not show it). /control?rd_expire=1 invalidates every Real-Debrid access token (the app then refreshes);
 /control?rd_deny_refresh=1 makes that refresh refused; /control?rd_unrestrict_down=N makes the next N
@@ -161,8 +167,8 @@ RD["refresh"] = 0
 RD_OAUTH = {"issued": 0}
 
 # What the polls of each sign-in answer until /control changes it, and whether asking for a code fails.
-SIGN = {"tb": "pending", "rd": "pending", "pm": "pending"}
-SIGN_FAIL = {"tb": 0, "rd": 0, "pm": 0}
+SIGN = {"tb": "pending", "rd": "pending", "pm": "pending", "ad": "pending"}
+SIGN_FAIL = {"tb": 0, "rd": 0, "pm": 0, "ad": 0}
 SIGN_EXTRA = {"tb_evil": 0, "app": ""}
 # What each service says when it is asked who the user is: 200, 401, 403 or "slow" (TorBox: after 4 s); renewing too busy (HTTP 503)
 ACCOUNT = {"tb": "200", "rd": "200", "pm": "200", "rd_busy": 0, "rd_dud": 0}  # rd_dud: the tokens it gives are refused
@@ -202,6 +208,11 @@ PM_TRANSFERS = [
     {"id": "t4", "name": "Broken", "status": "error", "progress": 0.0, "message": "Host error", "folder_id": None,
      "file_id": None, "created_at": 1764300000},
 ]
+AD_KEY, AD_PIN, AD_CHECK = "ad-test-key", "ADPN", "ad-check-secret-1"
+AD = {"user": "ok", "busy": 0, "evil": 0, "calls": {}}  # calls: how often each address was asked
+AD_REFUSALS = {"bad": ("AUTH_BAD_APIKEY", "The auth apikey is invalid"),
+               "blocked": ("AUTH_BLOCKED", "This apikey is geo-blocked or ip-blocked"),
+               "banned": ("AUTH_USER_BANNED", "This account is banned")}
 RELEASE = {"tag": "v9.9.9", "upcoming": "", "status": 0, "host": "", "redirect": "", "redirect_name": "", "hops": 0}
 GITLAB_PROJECT = "90242554"
 GITLAB_HITS = {"redirect": 0, "upload": 0, "head": 0}  # the redirects followed and the files served, for the tests
@@ -455,9 +466,55 @@ class Handler(BaseHTTPRequestHandler):
                                           for p, sz in PM_HLINKS[src]]})
         return self.pm_fail("not_found", "Unknown endpoint.", 404)
 
+    # ---------- AllDebrid's API ----------
+    def ad_ok(self, data):
+        self.send_json(200, {"status": "success", "data": data})
+
+    def ad_fail(self, code, message):
+        self.send_json(200, {"status": "error", "error": {"code": code, "message": message}})
+
+    def ad_api(self, method, path, form, raw):
+        AD["calls"][path] = AD["calls"].get(path, 0) + 1
+        if AD["busy"] > 0:  # over the limit: a page of the server in front of the API, not JSON
+            AD["busy"] -= 1
+            self.send_response(503 if AD["busy"] % 2 == 0 else 429)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", "11")
+            self.end_headers()
+            return self.wfile.write(b"<p>busy</p>")
+        if (method, path) == ("GET", "v4.1/pin/get"):
+            if SIGN_FAIL["ad"]:
+                return self.ad_fail("MAINTENANCE", "Alldebrid is under maintenance, please retry later")
+            url = "https://evil.example/pin/?check=" + AD_CHECK if AD["evil"] else "https://alldebrid.com/pin/?pin=" + AD_PIN
+            return self.ad_ok({"pin": AD_PIN, "check": AD_CHECK, "expires_in": 600, "user_url": url,
+                               "base_url": "https://alldebrid.com/pin/"})
+        if (method, path) == ("POST", "v4/pin/check"):
+            if form.get("check") != AD_CHECK or form.get("pin") != AD_PIN:
+                return self.ad_fail("PIN_INVALID", "The pin is invalid")
+            if SIGN["ad"] == "expired":
+                return self.ad_fail("PIN_EXPIRED", "The pin is expired")
+            if SIGN["ad"] == "approved":
+                return self.ad_ok({"apikey": AD_KEY, "activated": True, "expires_in": 590})
+            return self.ad_ok({"activated": False, "expires_in": 590})
+        auth = self.headers.get("Authorization", "")
+        if not auth.startswith("Bearer ") or not auth[7:]:
+            return self.ad_fail("AUTH_MISSING_APIKEY", "The auth apikey was not sent")
+        refusal = AD_REFUSALS.get(AD["user"]) or (auth[7:] != AD_KEY and AD_REFUSALS["bad"])
+        if refusal:
+            return self.ad_fail(*refusal)
+        if (method, path) == ("GET", "v4/user"):
+            paid, trial = AD["user"] == "ok", AD["user"] == "trial"
+            return self.ad_ok({"user": {
+                "username": "adtester", "email": "ad@example.com", "isPremium": paid or trial, "isSubscribed": paid, "isTrial": trial,
+                "premiumUntil": 1893456000 if paid or trial else 0, "lang": "en", "preferedDomain": "com", "fidelityPoints": 1000,
+                "limitedHostersQuotas": {}, "notifications": []}})
+        return self.ad_fail("404", "Endpoint doesn't exist")
+
     def do_POST(self):
         u = urlparse(self.path)
         form, raw = self.read_body()
+        if u.path.startswith("/ad/"):
+            return self.ad_api("POST", u.path[len("/ad/"):], form, raw)
         if u.path.startswith("/rest/1.0/"):
             return self.rd_api("POST", u.path[len("/rest/1.0/"):], {}, form)
         if u.path.startswith("/oauth/v2/"):
@@ -481,6 +538,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.rd_api("GET", u.path[len("/rest/1.0/"):], q, {})
         if u.path.startswith("/oauth/v2/"):
             return self.rd_signin("GET", u.path[len("/oauth/v2/"):], q)
+        if u.path.startswith("/ad/"):
+            return self.ad_api("GET", u.path[len("/ad/"):], q, {})
         if u.path.startswith("/gitlab/"):
             return self.gitlab(u.path[len("/gitlab"):], q)
         if u.path.startswith("/api/"):
@@ -537,7 +596,7 @@ class Handler(BaseHTTPRequestHandler):
             if "once_200" in q:
                 with ACTIVE_LOCK:
                     ONCE_200.add(q["once_200"])
-            for service in ("tb", "rd", "pm"):
+            for service in ("tb", "rd", "pm", "ad"):
                 if service + "_signin" in q:
                     SIGN[service] = q[service + "_signin"]
                 if service + "_signin_fail" in q:
@@ -545,6 +604,12 @@ class Handler(BaseHTTPRequestHandler):
             for key, name in (("tb", "tb_me"), ("rd", "rd_user"), ("pm", "pm_info")):
                 if name in q:
                     ACCOUNT[key] = q[name]
+            if "ad_user" in q:
+                AD["user"] = q["ad_user"]
+            if "ad_busy" in q:
+                AD["busy"] = int(q["ad_busy"])
+            if "ad_signin_evil" in q:
+                AD["evil"] = int(q["ad_signin_evil"])
             if "rd_refresh_busy" in q:
                 ACCOUNT["rd_busy"] = int(q["rd_refresh_busy"])
             if "rd_refresh_dud" in q:
@@ -574,7 +639,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"unrestrict": RD["unrestrict"], "tb_requestdl": TB_REQUESTDL,
                                         "pm_directdl": PM["directdl"], "rd_refresh": RD["refresh"],
                                          "rd_access": sorted(RD["access"]), "tb_app": SIGN_EXTRA["app"],
-                                        "gitlab": GITLAB_HITS, "pkg": RD["pkg"]})
+                                        "gitlab": GITLAB_HITS, "pkg": RD["pkg"], "ad": AD["calls"]})
         m = re.match(r"^/rdpkg/(\d+)/(.+)$", u.path)
         if m:
             name = unquote(m.group(2))
