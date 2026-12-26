@@ -22,6 +22,7 @@ struct Account {
 	std::string title;       // "TorBox", ...
 	bool known = false;      // GET status has answered
 	bool signed_in = false;
+	bool refused = false;    // signed in, but the provider no longer accepts it: sign in again
 	bool available = true;   // sign_in_available: false when this build has no client id for the provider
 	std::string name;        // the account's name, empty when the service does not know it
 	std::string plan;        // "Premium", "Free account", "Plan" ...; empty when not known

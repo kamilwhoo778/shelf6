@@ -189,7 +189,7 @@ Glyph glyph_of(const lib::Entry &e) {
 }
 
 // What the grid, or the card in its place, is showing
-enum class Mode { Loading, SignedOut, Error, Empty, Grid };
+enum class Mode { Loading, SignedOut, Refused, Error, Empty, Grid };
 
 // What the one button of a state card does
 enum class Primary { None, SignIn, Retry, ClearSearch, Refresh };
@@ -348,6 +348,8 @@ private:
 			return Mode::Loading;
 		if (!signed_in_)
 			return Mode::SignedOut;
+		if (hub().refused(provider_) && !shared_->all)
+			return Mode::Refused;
 		if (!l.rows.empty())
 			return Mode::Grid;
 		// pages are still coming: nothing here yet is not nothing at all (no button: it fills by itself)
@@ -359,7 +361,8 @@ private:
 	}
 	Primary primary_of(Mode m, const Listing &l) const {
 		switch (m) {
-		case Mode::SignedOut: return hub().sign_in_available(provider_) ? Primary::SignIn : Primary::None;
+		case Mode::SignedOut:
+		case Mode::Refused: return hub().sign_in_available(provider_) ? Primary::SignIn : Primary::None;
 		case Mode::Error: return Primary::Retry;
 		case Mode::Empty: return filtering() ? Primary::ClearSearch : Primary::Refresh;
 		default: return Primary::None;
@@ -367,7 +370,7 @@ private:
 	}
 	bool bar_usable(Mode m) const { return m == Mode::Grid || m == Mode::Empty || (m == Mode::Loading && signed_in_); }
 	// Sort and Search are there in every state but the signed-out card and the first load before the sign-in is known
-	bool sort_and_search_on(Mode m) const { return !(m == Mode::SignedOut || (m == Mode::Loading && !signed_in_)); }
+	bool sort_and_search_on(Mode m) const { return !(m == Mode::SignedOut || m == Mode::Refused || (m == Mode::Loading && !signed_in_)); }
 	bool filtering() const { return !shared_->query.empty() || shared_->quick.any(); }
 	const char *primary_label(Primary p) const {
 		switch (p) {
@@ -434,7 +437,7 @@ private:
 		return {r.x + 16.0f, r.y + 16.0f + static_cast<float>(i) * 64.0f, r.w - 32.0f, 64.0f};
 	}
 	float banner_height(const Listing &l, Mode m) const {
-		if (m == Mode::Error || m == Mode::SignedOut)
+		if (m == Mode::Error || m == Mode::SignedOut || m == Mode::Refused)
 			return 0.0f;
 		const int n = banner_lines(l);
 		return n == 0 ? 0.0f : static_cast<float>(n) * (kBannerH + 8.0f);
@@ -1375,7 +1378,7 @@ Rect LibrarySection::quick_chip_rect(int index) const {
 
 void LibrarySection::draw_header(const SectionDraw &d, const Listing &l, Mode m) const {
 	const Tokens &k = tokens();
-	if (m == Mode::SignedOut || (m == Mode::Loading && !signed_in_))
+	if (m == Mode::SignedOut || m == Mode::Refused || (m == Mode::Loading && !signed_in_))
 		return;
 	float left = kArea.x + kArea.w;
 	const std::string sort = lib::sort_label(shared_->sort);
@@ -1588,6 +1591,9 @@ void LibrarySection::draw_state_card(const SectionDraw &d, const Listing &l, Mod
 			headline = std::string(provider) + " is not available";
 			body = "This build of Debrid Manager cannot sign in to " + std::string(provider) + ".";
 		}
+	} else if (m == Mode::Refused) {
+		headline = std::string("Sign in to ") + provider + " again";
+		body = std::string(provider) + " no longer accepts this console's sign-in.";
 	} else if (m == Mode::Error) {
 		headline = std::string("Could not load ") + (shared_->all ? "your libraries" : provider);
 		body = l.failures.empty() ? std::string("Something went wrong.") : l.failures.front().message;
@@ -1616,7 +1622,7 @@ void LibrarySection::draw_state_card(const SectionDraw &d, const Listing &l, Mod
 	const float icon_y = card.y + 92.0f;
 	d.list.circle(card.cx(), icon_y, 50.0f, k.accent.with_alpha(0.12f));
 	d.list.ring(card.cx(), icon_y, 50.0f, 2.0f, k.accent.with_alpha(0.45f));
-	if (m == Mode::Error)
+	if (m == Mode::Error || m == Mode::Refused)
 		draw_warning_icon(d.list, card.cx(), icon_y, 50.0f, k.danger);
 	else
 		draw_section_icon(d.list, context_.fonts, id_, card.cx(), icon_y, 50.0f, k.accent);

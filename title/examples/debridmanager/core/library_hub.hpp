@@ -36,6 +36,7 @@ public:
 	void update(const Snapshot &snapshot);
 
 	bool signed_in(lib::Provider p) const { return signed_in_[static_cast<int>(p)]; }
+	bool refused(lib::Provider p) const { return refused_[static_cast<int>(p)]; }   // signed in, but the provider no longer accepts it
 	// false when the build cannot sign in to the provider (the service says so in its status)
 	bool sign_in_available(lib::Provider p) const { return sign_in_available_[static_cast<int>(p)]; }
 	// The folder downloads go to: the service's default_folder
@@ -249,6 +250,7 @@ private:
 	ToastQueue &toasts_;
 	std::vector<lib::SourceList> lists_;
 	bool signed_in_[lib::kProviderCount] = {};
+	bool refused_[lib::kProviderCount] = {};
 	bool sign_in_available_[lib::kProviderCount] = {true, true, true, true};
 	bool status_known_ = false;
 	std::string folder_;

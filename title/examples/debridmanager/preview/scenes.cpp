@@ -344,6 +344,8 @@ SceneSetup settings_scene(const SceneEnv &env, const char *status_file, SectionI
 }
 
 SceneSetup settings_accounts(const SceneEnv &env) { return settings_scene(env, "status-accounts.json"); }
+SceneSetup settings_accounts_refused(const SceneEnv &env) { return settings_scene(env, "status-refused.json"); }
+SceneSetup library_refused(const SceneEnv &env) { return settings_scene(env, "status-refused.json", SectionId::AllDebrid); }
 SceneSetup settings_page(const SceneEnv &env) { return settings_scene(env, "status-accounts.json"); }
 // A console without ShadowMountPlus: the service's installs answer says so, and "Install automatically" says it needs it (the page
 // asks twice, three seconds apart, before it says so)
@@ -638,6 +640,8 @@ SceneSetup downloads_deleting(const SceneEnv &env) { return downloads_history(en
 	DM_SCENE("settings-tabs-rail", "Settings selected on the left menu, R1 pressed twice: the Display page is shown, the tab strip followed, and the hint bar says L1/R1 Switch page", "r1,r1", settings_page) \
 	DM_SCENE("settings-tabs-wrap", "In the Accounts page, L1 is pressed: it wraps to the last page, About", "cross,l1", settings_page) \
 	DM_SCENE("library-no-tabs", "R1 then L1 in TorBox: nothing changes, the section stays and the hint bar has no L1/R1", "r1,l1", library_torbox) \
+	DM_SCENE("settings-accounts-refused", "Settings > Accounts: AllDebrid no longer accepts the sign-in: Sign in again, and Square signs out", "cross,down,down,down", settings_accounts_refused) \
+	DM_SCENE("library-refused", "A library whose sign-in is no longer accepted: the card that signs in again", "cross", library_refused) \
 	DM_SCENE("settings-accounts", "Settings > Accounts: TorBox signed in with its name, plan and expiry, Real-Debrid signed out, Premiumize not available in this build", "cross,down", settings_accounts) \
 	DM_SCENE("settings-signout", "Sign out asks first, with the safe choice focused", "cross,cross", settings_accounts) \
 	DM_SCENE("signin-qr", "A provider's sign-in card: the QR code, the user code in mono, the address, the amber scan line and the waiting dots", "cross,cross", signin_qr) \

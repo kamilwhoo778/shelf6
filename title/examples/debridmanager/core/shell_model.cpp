@@ -312,6 +312,10 @@ bool provider_signed_in(const Snapshot &snapshot, SectionId id) {
 	return snapshot.status.value["providers"][key].flag("logged_in");
 }
 
+bool provider_refused(const Snapshot &snapshot, SectionId id) {
+	return provider_signed_in(snapshot, id) && snapshot.status.value["providers"][provider_id(id)].flag("refused");
+}
+
 bool any_provider_signed_in(const Snapshot &snapshot) {
 	for (int i = 0; i < kSectionCount; i++)
 		if (provider_signed_in(snapshot, static_cast<SectionId>(i)))

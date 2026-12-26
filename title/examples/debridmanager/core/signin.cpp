@@ -11,6 +11,7 @@ SigninReply parse_signin(const json::Value &doc) {
 	r.message = doc.str("message");
 	r.available = doc.flag("available", true);
 	r.logged_in = doc.flag("logged_in");
+	r.finished = doc.flag("finished", r.logged_in);
 	return r;
 }
 
@@ -90,7 +91,7 @@ void SigninFlow::poll() {
 void SigninFlow::apply(const SigninReply &reply, bool from_start) {
 	view_.polls++;
 	const bool was_active = active();
-	if (reply.logged_in && was_active && !from_start) {
+	if (reply.finished && was_active && !from_start) {
 		// The sign-in this card started has finished: the service stored the key
 		view_.phase = SigninPhase::Success;
 		view_.message.clear();
@@ -107,8 +108,10 @@ void SigninFlow::apply(const SigninReply &reply, bool from_start) {
 		until_poll_ = kStartingPollSeconds;
 	} else if (reply.phase == "failed") {
 		fail(reply.message.empty() ? "The sign-in did not finish. Try again." : reply.message);
+	} else if (was_active && !from_start && !reply.message.empty()) {
+		fail(reply.message);   // it was approved, but the key could not be stored
 	} else if (was_active && !from_start) {
-		// idle: the service stopped it (cancelled elsewhere, or it timed out) and holds no key
+		// idle: the service stopped it (cancelled elsewhere, or it timed out) 
 		view_ = SigninView();
 	}
 }

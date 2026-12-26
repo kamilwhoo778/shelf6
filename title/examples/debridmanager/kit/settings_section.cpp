@@ -108,6 +108,16 @@ struct Row {
 	bool focusable() const { return kind != Kind::Header && kind != Kind::Info; }
 };
 
+// A sign-in the provider no longer accepts, and a build that can sign in to it
+bool signs_in_again(const Account &a) { return a.refused && a.available; }
+
+// What Cross does on an account's row
+const char *account_action(const Account &a) {
+	if (signs_in_again(a))
+		return "Sign in again";
+	return a.signed_in ? "Sign out" : a.available ? "Sign in" : "Not available";
+}
+
 float header_height(bool first) { return first ? 48.0f : 78.0f; }
 
 struct Confirm {
@@ -256,6 +266,7 @@ private:
 	void toast(const std::string &text, ToastKind kind = ToastKind::Info) { context_.toasts.push(text, kind); }
 	void goto_page(Page p, hui::ui::Feedback &fb);
 	void activate(const Row &row, hui::ui::Feedback &fb);
+	void ask_sign_out(const Account &a, hui::ui::Feedback &fb);
 	void step(const Row &row, int delta, bool wrap, hui::ui::Feedback &fb);
 	void start_signin(SectionId provider, hui::ui::Feedback &fb);
 	void leave_card();
@@ -655,6 +666,16 @@ void SettingsSection::step(const Row &row, int delta, bool wrap, hui::ui::Feedba
 	fb.play(changed ? Cue::slider : Cue::error);
 }
 
+void SettingsSection::ask_sign_out(const Account &a, hui::ui::Feedback &fb) {
+	Confirm c;
+	c.heading = std::string("Sign out of ") + a.title + "?";
+	c.body = std::string("Sign out of ") + a.title + " and delete its stored key from the console?";
+	c.yes = "Sign out";
+	c.no = "Cancel";
+	c.danger = true;
+	ask(std::move(c), 0, a.section, fb);
+}
+
 void SettingsSection::activate(const Row &row, hui::ui::Feedback &fb) {
 	switch (row.id) {
 	case Id::AccTorBox:
@@ -666,14 +687,8 @@ void SettingsSection::activate(const Row &row, hui::ui::Feedback &fb) {
 			fb.play(Cue::error);
 			return;
 		}
-		if (row.account.signed_in) {
-			Confirm c;
-			c.heading = std::string("Sign out of ") + row.account.title + "?";
-			c.body = std::string("Sign out of ") + row.account.title + " and delete its stored key from the console?";
-			c.yes = "Sign out";
-			c.no = "Cancel";
-			c.danger = true;
-			ask(std::move(c), 0, sec, fb);
+		if (row.account.signed_in && !signs_in_again(row.account)) {
+			ask_sign_out(row.account, fb);
 		} else if (!row.account.available) {
 			toast(row.account.title + " sign-in is not available in this build.", ToastKind::Info);
 			fb.play(Cue::error);
@@ -843,7 +858,7 @@ void SettingsSection::update(const SectionFrame &f) {
 				cell_ = i;
 		first_cell_ = false;
 		const Account a = account_for(snapshot, pending_provider_);
-		if (a.known && !a.signed_in && a.available)
+		if (a.known && (!a.signed_in || a.refused) && a.available)
 			start_signin(pending_provider_, f.feedback);
 	}
 	if (static_cast<int>(rows_.size()) != n || depth_.count() != static_cast<int>(rows_.size()))
@@ -990,6 +1005,8 @@ void SettingsSection::input_page(const SectionFrame &f) {
 	}
 	if (pad.is_pressed(Action::confirm) && row.focusable())
 		activate(row, f.feedback);
+	else if (pad.is_pressed(Action::west) && row.kind == Row::Kind::Account && signs_in_again(row.account))
+		ask_sign_out(row.account, f.feedback);
 }
 
 void SettingsSection::input_card(const SectionFrame &f) {
@@ -1075,7 +1092,9 @@ void SettingsSection::build_hints() {
 	const Row &row = rows_[static_cast<size_t>(cell_)];
 	switch (row.kind) {
 	case Row::Kind::Account:
-		hints_.push_back({Button::cross, row.account.signed_in ? "Sign out" : (row.account.available ? "Sign in" : "Not available")});
+		hints_.push_back({Button::cross, account_action(row.account)});
+		if (signs_in_again(row.account))
+			hints_.push_back({Button::square, "Sign out"});
 		break;
 	case Row::Kind::Toggle: hints_.push_back({Button::cross, row.on ? "Turn off" : "Turn on"}); break;
 	case Row::Kind::Stepper:
@@ -1177,7 +1196,9 @@ void SettingsSection::draw_row(const SectionDraw &d, size_t index, const Rect &r
 		const float tx = left + 88.0f;
 		hui::ui::text(list, semibold, a.title, tx, r.y + 46.0f, 30.0f, scope.tint(k.text));
 		Color tone = k.muted;
-		if (a.signed_in)
+		if (a.refused)
+			tone = k.danger;
+		else if (a.signed_in)
 			tone = k.success;
 		else if (!a.available)
 			tone = k.muted;
@@ -1185,8 +1206,7 @@ void SettingsSection::draw_row(const SectionDraw &d, size_t index, const Rect &r
 		if (!a.detail.empty())
 			hui::ui::text(list, regular, fitted(regular, a.detail, 24.0f, 760.0f), tx, r.y + 118.0f, 24.0f, scope.tint(k.muted));
 		if (a.known) {
-			const std::string pill = a.signed_in ? "Sign out" : (a.available ? "Sign in" : "Not available");
-			draw_pill(list, right, r.y + 56.0f, pill, a.available, f, a.signed_in);
+			draw_pill(list, right, r.y + 56.0f, account_action(a), a.available || a.signed_in, f, a.signed_in && !signs_in_again(a));
 		}
 		return;
 	}

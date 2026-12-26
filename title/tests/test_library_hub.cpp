@@ -316,6 +316,45 @@ TEST(a_premiumize_group_that_fails_says_so_and_can_be_read_again) {
 	CHECK(rig.count("pm/folder?id=fHeist") > n);
 }
 
+TEST(a_library_loads_again_after_signing_in_again) {
+	Rig rig;
+	auto refused = [&](bool on) {
+		std::string text = snapshot_with("status-signed-in.json").status.value.dump();
+		if (on)
+			text.insert(text.find("\"logged_in\"", text.find("\"realdebrid\":{")), "\"refused\":true,");
+		rig.snap.status.value = json::parse(text).value;
+		rig.hub.update(rig.snap);
+	};
+	rig.hub.ensure(Provider::RealDebrid);
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle();
+	const size_t asked = rig.count("rd/torrents"), other = rig.count("list?kind=torrents");
+	refused(true);
+	CHECK(rig.hub.refused(Provider::RealDebrid) && !rig.hub.refused(Provider::TorBox) && rig.hub.signed_in(Provider::RealDebrid));
+	refused(false);
+	CHECK(!rig.hub.refused(Provider::RealDebrid));
+	CHECK(rig.hub.listing(Provider::RealDebrid, false, "", Sort::NameAsc).rows.empty());   // it may be another account
+	rig.hub.ensure(Provider::RealDebrid);
+	rig.hub.ensure(Provider::TorBox);
+	rig.settle();
+	CHECK_EQ(rig.count("rd/torrents"), asked + 1);
+	CHECK_EQ(rig.count("list?kind=torrents"), other);
+	CHECK_EQ(rig.hub.listing(Provider::RealDebrid, false, "", Sort::NameAsc).rows.size(), size_t(3));
+}
+
+TEST(a_list_refused_with_401_has_the_status_looked_at) {
+	Rig rig;
+	rig.service->fail("ad/magnets", "the key is not valid", 401);
+	const int before = rig.source->refreshes;
+	rig.hub.ensure(Provider::AllDebrid);
+	rig.settle();
+	CHECK_EQ(rig.source->refreshes, before + 1);
+	rig.service->fail("rd/torrents", "Real-Debrid is busy", 502);
+	rig.hub.ensure(Provider::RealDebrid);
+	rig.settle();
+	CHECK_EQ(rig.source->refreshes, before + 1);
+}
+
 TEST(real_debrid_details_read_the_torrent_info_once) {
 	Rig rig;
 	rig.hub.ensure(Provider::RealDebrid);

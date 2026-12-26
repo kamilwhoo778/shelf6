@@ -154,6 +154,8 @@ Progress installs_progress(const Snapshot &snapshot, const InstallActivity &inst
 
 // Is a provider signed in, according to GET status? (false before the first answer)
 bool provider_signed_in(const Snapshot &snapshot, SectionId id);
+// The service no longer accepts the stored sign-in (GET status: "refused"): it stays in the list and asks to sign in again
+bool provider_refused(const Snapshot &snapshot, SectionId id);
 bool any_provider_signed_in(const Snapshot &snapshot);
 
 // ---------- toasts ----------

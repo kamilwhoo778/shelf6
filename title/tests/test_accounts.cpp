@@ -122,9 +122,26 @@ TEST(an_account_without_user_details_still_reads_well) {
 	const Account a = account_for(s, SectionId::TorBox);
 	CHECK(a.signed_in);
 	CHECK_EQ(a.headline, "Signed in");
-	CHECK_EQ(a.detail, "");
+	CHECK_EQ(a.detail, "Checking the account");   // the service is still asking who it is
+	CHECK(!a.refused);
 	s.status.value = json::parse(R"({"providers":{"torbox":{"logged_in":true,"user":null,"user_error":"TorBox refused the key"}}})").value;
 	CHECK_EQ(account_for(s, SectionId::TorBox).detail, "TorBox refused the key");
+}
+
+TEST(a_refused_account_asks_for_a_new_sign_in) {
+	Snapshot s = with_status("status-signed-in.json");
+	s.status.value = json::parse(R"({"providers":{"alldebrid":{"logged_in":true,"refused":true,"user":null,"user_error":"the key is not valid"}}})").value;
+	const Account a = account_for(s, SectionId::AllDebrid);
+	CHECK(a.signed_in && a.refused);
+	CHECK_EQ(a.headline, "Sign in again");
+	CHECK_EQ(a.detail, "AllDebrid no longer accepts this console's sign-in.");
+	// also when the account's name is still known
+	s.status.value = json::parse(R"({"providers":{"torbox":{"logged_in":true,"refused":true,"user":{"name":"maya","expires":"2027-03-14T00:00:00Z"}}}})").value;
+	CHECK_EQ(account_for(s, SectionId::TorBox).headline, "Sign in again");
+	// a service that is signed out is not refused, whatever it says
+	s.status.value = json::parse(R"({"providers":{"torbox":{"logged_in":false,"refused":true}}})").value;
+	CHECK(!account_for(s, SectionId::TorBox).refused);
+	CHECK_EQ(account_for(s, SectionId::TorBox).headline, "Not signed in");
 }
 
 TEST(before_the_first_answer_nothing_is_claimed) {

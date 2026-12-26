@@ -78,13 +78,19 @@ Account account_for(const Snapshot &snapshot, SectionId provider) {
 			a.detail = "This build has no sign-in for " + a.title + ".";
 		return a;
 	}
+	a.refused = p.flag("refused");
+	if (a.refused) {
+		a.headline = "Sign in again";
+		a.detail = a.title + " no longer accepts this console's sign-in.";
+		return a;
+	}
 	const json::Value &u = p["user"];
 	if (!u.is_object()) {
 		a.headline = "Signed in";
 		const std::string err = p.str("user_error");
 		if (!err.empty())
 			a.note = err;
-		a.detail = a.note;
+		a.detail = a.note.empty() ? "Checking the account" : a.note;
 		return a;
 	}
 	a.name = u.str("name");

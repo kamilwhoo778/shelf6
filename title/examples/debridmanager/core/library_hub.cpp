@@ -38,6 +38,11 @@ void LibraryHub::update(const Snapshot &snapshot) {
 		// signing out drops what was loaded: the next sign-in starts from nothing (web: logout clears the lists)
 		if (signed_in_[i] && !logged && status_known_)
 			clear(p);
+		// ... and so does signing in again after a refusal: it may be another account
+		const bool refused = provider_refused(snapshot, lib::section_of(p));
+		if (refused_[i] && logged && !refused)
+			clear(p);
+		refused_[i] = refused;
 		signed_in_[i] = logged;
 	}
 }
@@ -105,6 +110,8 @@ void LibraryHub::submit(Source s, Request request) {
 				submit(s, std::move(*again));
 			return;
 		}
+		if (!r.reply.ok && r.reply.status == 401)
+			router_.source().refresh();   // the sign-in may be refused: the status says so
 		changed();
 		finished(s);
 		next_page(s);

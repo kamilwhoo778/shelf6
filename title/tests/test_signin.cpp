@@ -26,6 +26,10 @@ const char *kIdleLoggedIn = R"({"ok":true,"provider":"torbox","phase":"idle","us
 const char *kIdle = R"({"ok":true,"provider":"torbox","phase":"idle","user_code":"","verification_url":"","message":"","available":true,"logged_in":false})";
 const char *kFailed = R"({"ok":true,"provider":"torbox","phase":"failed","user_code":"","verification_url":"","message":"The code expired before it was approved.","available":true,"logged_in":false})";
 
+const char *kWaitingAgain = R"({"ok":true,"provider":"torbox","phase":"waiting","user_code":"KQ7M-2XD9","verification_url":"https://tor.box/link","message":"","available":true,"logged_in":true,"finished":false})";
+const char *kFinished = R"({"ok":true,"provider":"torbox","phase":"idle","user_code":"","verification_url":"","message":"","available":true,"logged_in":true,"finished":true})";
+const char *kNotSaved = R"({"ok":true,"provider":"torbox","phase":"idle","user_code":"","verification_url":"","message":"signed in, but the key could not be saved: is /data writable?","available":true,"logged_in":false,"finished":false})";
+
 struct Rig {
 	std::shared_ptr<FixedSource> source = std::make_shared<FixedSource>(Snapshot());
 	ResultRouter router{*source};
@@ -112,6 +116,30 @@ TEST(approval_ends_in_success_once) {
 	r.flow.reset();
 	CHECK(r.flow.view().phase == SigninPhase::Idle);
 	CHECK_EQ(r.flow.view().user_code, "");
+}
+
+TEST(signing_in_again_succeeds_only_when_this_sign_in_finished) {
+	Rig r;
+	r.on_start = [] { return std::optional<FixedSource::Answer>(reply(200, kWaitingAgain)); };
+	r.on_poll = [](int n) { return std::optional<FixedSource::Answer>(reply(200, n < 2 ? kWaitingAgain : kFinished)); };
+	r.flow.start();
+	r.run(3.0);   // one poll: a key is stored, the old one
+	CHECK_EQ(r.polls, 1);
+	CHECK(r.flow.view().phase == SigninPhase::Waiting);
+	CHECK_EQ(r.flow.view().user_code, "KQ7M-2XD9");
+	CHECK(!r.flow.take_success());
+	r.run(4.0);
+	CHECK(r.flow.view().phase == SigninPhase::Success);
+	CHECK(r.flow.take_success());
+}
+
+TEST(a_key_that_could_not_be_saved_is_said) {
+	Rig r;
+	r.on_poll = [](int) { return std::optional<FixedSource::Answer>(reply(200, kNotSaved)); };
+	r.flow.start();
+	r.run(3.0);
+	CHECK(r.flow.view().phase == SigninPhase::Failed);
+	CHECK_EQ(r.flow.view().message, "signed in, but the key could not be saved: is /data writable?");
 }
 
 TEST(a_provider_that_says_no_shows_why) {

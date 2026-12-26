@@ -28,7 +28,8 @@ struct SigninReply {
 	std::string address;     // verification_url
 	std::string message;
 	bool available = true;
-	bool logged_in = false;
+	bool logged_in = false;  // a key is stored: when signing in again that is the old one
+	bool finished = false;   // this sign-in stored its key (a service that does not say: logged_in)
 };
 SigninReply parse_signin(const json::Value &doc);
 

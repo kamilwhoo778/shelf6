@@ -1,0 +1,48 @@
+{
+ "ok": true,
+ "app": "Debrid Manager",
+ "version": "2.0.0",
+ "mode": "console",
+ "ip": "192.168.1.50",
+ "port": 8089,
+ "default_folder": "/data/debrid-manager/downloads",
+ "providers": {
+  "torbox": {
+   "title": "TorBox",
+   "logged_in": true,
+   "sign_in_available": true,
+   "key_file": "/data/debrid-manager/torbox.key",
+   "user": {
+    "name": "maya@example.org",
+    "plan": 2,
+    "expires": "2027-03-14T00:00:00+00:00"
+   },
+   "user_error": ""
+  },
+  "realdebrid": {
+   "title": "Real-Debrid",
+   "logged_in": false,
+   "sign_in_available": true,
+   "key_file": "/data/debrid-manager/real-debrid.key",
+   "user": null,
+   "user_error": ""
+  },
+  "premiumize": {
+   "title": "Premiumize",
+   "logged_in": false,
+   "sign_in_available": false,
+   "key_file": "/data/debrid-manager/premiumize.key",
+   "user": null,
+   "user_error": ""
+  },
+  "alldebrid": {
+   "title": "AllDebrid",
+   "logged_in": true,
+   "sign_in_available": true,
+   "key_file": "/data/debrid-manager/alldebrid.key",
+   "user": null,
+   "user_error": "AllDebrid refused the key",
+   "refused": true
+  }
+ }
+}

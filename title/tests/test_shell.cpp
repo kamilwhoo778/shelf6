@@ -396,6 +396,11 @@ TEST(provider_sign_in_reads_the_status) {
 	CHECK(!provider_signed_in(s, SectionId::RealDebrid));
 	CHECK(!provider_signed_in(s, SectionId::Premiumize));
 	CHECK(!provider_signed_in(s, SectionId::Downloads));
+	// an older service does not say "refused"
+	CHECK(!provider_refused(s, SectionId::TorBox));
+	s.status.value = json::parse("{\"providers\":{\"torbox\":{\"logged_in\":true,\"refused\":true},\"realdebrid\":{\"logged_in\":false,\"refused\":true}}}").value;
+	CHECK(provider_signed_in(s, SectionId::TorBox) && provider_refused(s, SectionId::TorBox));
+	CHECK(!provider_refused(s, SectionId::RealDebrid) && !provider_refused(s, SectionId::AllDebrid) && !provider_refused(s, SectionId::Settings));
 	CHECK(any_provider_signed_in(s));
 }
 
