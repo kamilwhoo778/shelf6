@@ -18,6 +18,7 @@
 #include "../core/motion.hpp"
 #include "../core/pngdecode.hpp"
 #include "../core/preferences.hpp"
+#include "../core/rail.hpp"
 #include "../core/title_update.hpp"
 #include "../core/version.hpp"
 #include "../core/shell_model.hpp"
@@ -30,7 +31,9 @@
 
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace dm::ui {
@@ -56,7 +59,7 @@ struct Resources {
 
 class App final : public hui::app::Concept {
 public:
-	App(hui::app::Context &context, Resources resources, std::shared_ptr<DataSource> source, SectionId first = SectionId::TorBox);
+	App(hui::app::Context &context, Resources resources, std::shared_ptr<DataSource> source, std::optional<SectionId> first = std::nullopt);
 	~App() override;
 
 	const hui::app::ConceptInfo &info() const override;
@@ -104,7 +107,8 @@ private:
 
 	// layout
 	static hui::gfx::Rect rail_rect();
-	static hui::gfx::Rect rail_item_rect(int index);
+	hui::gfx::Rect rail_item_rect(int place) const;   // the item at this place in rail_.items(), from the top
+	hui::gfx::Rect current_item_rect() const { return rail_item_rect(std::max(0, rail_.index_of(current()))); }
 	static hui::gfx::Rect strip_rect();
 	static hui::gfx::Rect content_rect();
 	std::vector<MenuItem> menu_items() const;
@@ -119,6 +123,7 @@ private:
 	void show_whats_new_once(hui::ui::Feedback &fb);
 	void close_menu(hui::ui::Feedback &fb);
 	void switch_section(int index, bool keep_zone, hui::ui::Feedback &fb);
+	void update_rail(const hui::InputFrame &input, hui::ui::Feedback &fb);
 	void update_effects(float dt);
 	bool installs_wanted() const;   // debrid-manager: Task 10b: something on screen shows installs
 	// debrid-manager: the focus light. What it is aimed at this frame: the focused item's rectangle (a zero-size box is a point: no
@@ -173,6 +178,7 @@ private:
 	StartupScreen startup_screen_;
 	TextViewer guide_{section_context_};
 
+	RailModel rail_;                      // which services the list on the left shows, and where the app goes by itself (core/rail.hpp)
 	int current_ = 0;
 	SectionSwap swap_;                    // debrid-manager: Polish P2. The content of two sections changing places
 	int swap_from_ = 0;                   // the section that is leaving while swap_ is active
@@ -191,6 +197,7 @@ private:
 	float time_ = 0.0f;      // seconds since the app opened
 	float fx_time_ = 0.0f;   // the same, but stopped under Reduce motion: fog, drift, shimmer
 	bool startup_active_ = true;
+	float rail_wait_ = 0.0f;       // seconds the startup screen has waited for the first status, connected
 	float startup_amount_ = 1.0f;  // 1: the startup screen, 0: the shell
 	float failed_amount_ = 0.0f;   // 1 while the service did not start
 	float shell_in_ = 0.0f;        // the shell's entrance, 0..1
@@ -199,6 +206,7 @@ private:
 	std::string last_error_toast_;
 
 	hui::ui::SpringRect pill_;
+	int pill_services_ = 0, pill_section_ = -1;   // the list and the section the pill was last placed for
 	FocusDepth rail_depth_{kSectionCount}; // the rail items' focus depth (core/focus_depth.hpp)
 	hui::tween::Spring ring_, install_ring_;   // the value of the ring at Downloads and at Install
 	float ring_phase_ = 0.0f;      // how far the ring's shimmer has travelled, in radians (Task 7)

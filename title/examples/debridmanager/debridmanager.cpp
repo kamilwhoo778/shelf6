@@ -126,7 +126,7 @@ public:
 		}
 
 		std::shared_ptr<dm::DataSource> source;
-		dm::SectionId first = dm::SectionId::TorBox;
+		std::optional<dm::SectionId> first;   // not set: the app chooses (core/rail.hpp)
 #if defined(DM_PREVIEW)
 		// debrid-manager: the Mac preview feeds the shell a scripted Snapshot (preview/scenes.cpp)
 		const dm::preview::SceneSetup setup = dm::preview::chosen_scene().make(dm::preview::environment());

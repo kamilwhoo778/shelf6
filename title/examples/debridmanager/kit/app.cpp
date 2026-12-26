@@ -77,8 +77,9 @@ constexpr float kHintY = 996.0f;
 
 Rect App::rail_rect() { return {kRailX, kRailY, kRailW, kRailH}; }
 
-Rect App::rail_item_rect(int index) {
-	const float y = 166.0f + static_cast<float>(index) * 88.0f + (index >= lib::kProviderCount ? 20.0f : 0.0f);
+Rect App::rail_item_rect(int place) const {
+	const bool below_the_line = rail_.services() > 0 && place >= rail_.services();
+	const float y = 166.0f + static_cast<float>(place) * 88.0f + (below_the_line ? 20.0f : 0.0f);
 	return {kRailX + 16.0f, y, kRailW - 32.0f, 80.0f};
 }
 
@@ -113,7 +114,7 @@ Rect App::menu_row_rect(int index) const {
 
 // ---------- construction ----------
 
-App::App(hui::app::Context &context, Resources resources, std::shared_ptr<DataSource> source, SectionId first)
+App::App(hui::app::Context &context, Resources resources, std::shared_ptr<DataSource> source, std::optional<SectionId> first)
     : context_(context),
       res_(resources),
       source_(std::move(source)),
@@ -128,14 +129,15 @@ App::App(hui::app::Context &context, Resources resources, std::shared_ptr<DataSo
                        installs_,   images_,         res_.backdrop_texture,
                        res_.backdrop_height > 0 ? static_cast<float>(res_.backdrop_width) / static_cast<float>(res_.backdrop_height) : 1.78f},
       sections_(make_sections(section_context_)),
-      current_(static_cast<int>(first)) {
-	// debrid-manager: Task 8. What the last run left: Reduce motion, and the provider the library was on. Without a file (the
-	// first run, the Mac preview) the settings the program started with stay.
+      rail_(prefs_.services, first ? *first : prefs_.provider),
+      current_(static_cast<int>(first ? *first : rail_.first())) {
+	if (first)
+		rail_.touched();   // a preview scene's section: nothing else is chosen
+	// debrid-manager: Task 8. What the last run left: Reduce motion. Without a file (the first run, the Mac preview) the settings the
+	// program started with stay.
 	if (prefs_file_.persistent() && loaded_.ok) {
 		context_.settings.reduced_motion = prefs_.reduce_motion;
 		context_.settings_changed = true;
-		if (first == SectionId::TorBox && is_provider(prefs_.provider))
-			current_ = static_cast<int>(prefs_.provider);
 	}
 	reduced_ = context_.settings.reduced_motion;
 	prefs_.reduce_motion = reduced_;
@@ -254,6 +256,23 @@ void App::switch_section(int index, bool keep_zone, hui::ui::Feedback &fb) {
 	(void)fb;
 }
 
+// The list on the left follows the services that are signed in, and the app goes where it says (core/rail.hpp)
+void App::update_rail(const InputFrame &input, hui::ui::Feedback &fb) {
+	if (!startup_showing() && (input.pressed != 0 || input.nav != hui::Direction::none))
+		rail_.touched();
+	// Under a dialog of Settings nothing moves: the card that says a sign-in worked is closed first
+	if (current() == SectionId::Settings && sections_[static_cast<size_t>(current_)]->dialog_open())
+		return;
+	const RailModel::Move move = rail_.update(*snapshot_, current());
+	if (rail_.ready())
+		prefs_.services = rail_.service_list();
+	if (move.kind == RailModel::Move::Kind::None)
+		return;
+	switch_section(static_cast<int>(move.kind == RailModel::Move::Kind::Accounts ? SectionId::Settings : move.section), false, fb);
+	if (move.kind == RailModel::Move::Kind::Accounts)
+		zone_ = Zone::Content;   // Settings opens on Accounts; a service is chosen there
+}
+
 App::LightAim App::light_aim() const {
 	if (startup_amount_ > 0.5f)
 		return {{960.0f, 380.0f, 0.0f, 0.0f}, 1.0f};
@@ -268,13 +287,19 @@ App::LightAim App::light_aim() const {
 		return {{c.cx(), c.cy(), 0.0f, 0.0f}, 0.8f * dim};
 	}
 	// the rail: the item that has the pad, with a smaller and gentler light
-	const Rect item = rail_item_rect(current_);
+	const Rect item = current_item_rect();
 	return {{item.x, item.y, item.w, item.h}, 0.75f * dim};
 }
 
 void App::update_effects(float dt) {
 	const float omega = graphite_amber().omega;
-	pill_.target(rail_item_rect(current_));
+	// An item that came or went above the current one moves it at once, and its pill with it
+	const Rect item = current_item_rect();
+	if (pill_services_ != rail_.services() && pill_section_ == current_)
+		pill_.snap(item);
+	pill_services_ = rail_.services();
+	pill_section_ = current_;
+	pill_.target(item);
 	const Progress downloads = downloads_progress(*snapshot_), installs = installs_progress(*snapshot_, install_activity_);
 	ring_.target = downloads.known ? static_cast<float>(downloads.fraction) : 0.0f;
 	install_ring_.target = installs.known ? static_cast<float>(installs.fraction) : 0.0f;
@@ -282,7 +307,7 @@ void App::update_effects(float dt) {
 	if (!reduced_ && started_)
 		ring_phase_ = std::fmod(ring_phase_ + dl::shimmer_speed(snapshot_->summary.speed) / 27.0f * dt, 1.7f * 1000.0f);  // wraps by whole pulse spacings: no jump
 	if (!started_ || reduced_) {
-		pill_.snap(rail_item_rect(current_));
+		pill_.snap(item);
 		ring_.snap(ring_.target);
 		install_ring_.snap(install_ring_.target);
 		rail_focus_ = zone_ == Zone::Rail ? 1.0f : 0.0f;
@@ -436,7 +461,7 @@ void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb)
 
 	if (zone_ == Zone::Rail) {
 		if (input.nav == hui::Direction::down || input.nav == hui::Direction::up) {
-			const SectionId next = step_section(current(), input.nav == hui::Direction::down ? 1 : -1);
+			const SectionId next = rail_.step(current(), input.nav == hui::Direction::down ? 1 : -1);
 			if (next != current()) {
 				switch_section(static_cast<int>(next), false, fb);
 				fb.play(Cue::focus);
@@ -486,7 +511,7 @@ void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb)
 		if (now.dialog_open())
 			zone_ = Zone::Content;
 	}
-	// debrid-manager: a section asked for Settings > Accounts (a signed-out provider's sign-in card)
+	// debrid-manager: a section asked for Settings > Accounts (a library whose sign-in is no longer accepted)
 	if (navigation_.accounts) {
 		navigation_.accounts = false;
 		switch_section(static_cast<int>(SectionId::Settings), false, fb);
@@ -501,8 +526,9 @@ void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb)
 		reduced_ = context_.settings.reduced_motion;
 		navigation_.reduce_motion.reset();
 	}
-	if (navigation_.celebrate) {
-		navigation_.celebrate = false;
+	if (navigation_.signed_in) {
+		rail_.account_added(*navigation_.signed_in);
+		navigation_.signed_in.reset();
 		celebrate_ = 6.0f;
 	}
 	// debrid-manager: cleaning up. The service accepted a deletion of downloaded files: follow it
@@ -557,6 +583,7 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 	reduced_ = context_.settings.reduced_motion;
 	// debrid-manager: Task 8: the preferences follow what the user has set; the keeper writes them once they hold still
 	prefs_.reduce_motion = reduced_;
+	update_rail(input, feedback);
 	keeper_.update(dt, prefs_);
 	celebrate_ = std::max(0.0f, celebrate_ - dt);
 	time_ += dt;
@@ -621,7 +648,10 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 	const bool failed = snapshot_->daemon.state == DaemonState::Failed;
 	if (startup_active_) {
 		anim_.update(dt, connected, failed, reduced_);
-		if (connected && anim_.state() == mark::MarkState::Done)
+		// The list on the left is shown with the services in it: that waits for the first status, but not for long
+		constexpr float kRailWait = 3.0f;
+		rail_wait_ = connected ? rail_wait_ + dt : 0.0f;
+		if (connected && anim_.state() == mark::MarkState::Done && (rail_.ready() || rail_wait_ >= kRailWait))
 			startup_active_ = false;
 	} else if (failed) {
 		startup_active_ = true;
@@ -948,9 +978,10 @@ void App::draw_rail(DrawList &list, float) const {
 	}
 
 	const Progress downloads = downloads_progress(*snapshot_), installs = installs_progress(*snapshot_, install_activity_);
-	for (int i = 0; i < kSectionCount; i++) {
-		const SectionId id = static_cast<SectionId>(i);
-		const Rect r = rail_item_rect(i);
+	for (int place = 0; place < static_cast<int>(rail_.items().size()); place++) {
+		const SectionId id = rail_.items()[static_cast<size_t>(place)];
+		const int i = static_cast<int>(id);
+		const Rect r = rail_item_rect(place);
 		// the neighbours of the focused item step back and dim a little
 		DepthScope scope(list, r, rail_depth_, i);
 		// how much of the pill is under this item right now: 1 on it, 0 two items away
@@ -958,7 +989,7 @@ void App::draw_rail(DrawList &list, float) const {
 		const Color on_pill = mix(k.accent, k.accent_text, on_rail);
 		const Color ink = scope.tint(mix(k.muted, on_pill, under));
 		const float icon_x = r.x + 36.0f, icon_y = r.cy();
-		// the status column: signed-in dots and the active count sit on one vertical line at the row's right end
+		// the status column: a warning dot and the active count sit on one vertical line at the row's right end
 		const float column_x = r.x + r.w - 26.0f;
 		draw_section_icon(list, fonts, id, icon_x, icon_y, 44.0f, ink);
 		const Progress progress = id == SectionId::Downloads ? downloads : id == SectionId::Install ? installs : Progress();
@@ -978,18 +1009,15 @@ void App::draw_rail(DrawList &list, float) const {
 			hui::ui::text(list, fonts.semibold, count, column_x, base(icon_y, 24.0f), 24.0f, mix(k.accent_text, k.accent, under * on_rail), Align::center);
 		}
 		hui::ui::text(list, fonts.semibold, section_label(id), r.x + 80.0f, base(r.cy(), 26.0f), 26.0f, scope.tint(mix(k.text, on_pill, under)));
-		if (is_provider(id)) {
-			// signed in or not, at a glance
-			if (provider_signed_in(*snapshot_, id)) {
-				list.circle(column_x, r.cy(), 10.0f, mix(k.card, k.accent_text, under * on_rail).with_alpha(under > 0.5f ? 0.9f : 0.0f));
-				list.circle(column_x, r.cy(), 7.5f, scope.tint(k.success));
-			} else {
-				list.ring(column_x, r.cy(), 8.0f, 2.0f, scope.tint(mix(k.control, k.accent_text, under * on_rail)));
-			}
+		if (provider_refused(*snapshot_, id)) {
+			// every service here is signed in: a dot says that its sign-in is no longer accepted
+			list.circle(column_x, r.cy(), 10.0f, mix(k.card, k.accent_text, under * on_rail).with_alpha(under > 0.5f ? 0.9f : 0.0f));
+			list.circle(column_x, r.cy(), 7.5f, scope.tint(k.danger));
 		}
 	}
-	// the dividers between the groups
-	list.rounded_rect({rail.x + 20.0f, rail_item_rect(lib::kProviderCount - 1).y + 80.0f + 14.0f, rail.w - 40.0f, 1.5f}, 0.0f, k.line);
+	// the line between the services and the rest
+	if (rail_.services() > 0)
+		list.rounded_rect({rail.x + 20.0f, rail_item_rect(rail_.services() - 1).y + 80.0f + 14.0f, rail.w - 40.0f, 1.5f}, 0.0f, k.line);
 	list.pop_transform();
 }
 

@@ -1,5 +1,5 @@
 // The title's own preferences, kept in its own save data (never in /data/debrid-manager, which belongs to the service):
-// Reduce motion, and the library's last provider, sort order and quick filters.
+// Reduce motion, the services signed in to, and the library's last provider, sort order and quick filters.
 //
 // The file is JSON at /data/debrid-manager-title/preferences.json on the console (kPreferencesPath: the title's own folder,
 // made on the first write, outside the install folder a title update replaces), written atomically: a temporary file in the
@@ -7,13 +7,15 @@
 // of one. Loading never fails: a missing, unreadable or corrupt file gives the defaults; one field that is wrong gives
 // that field's default and keeps the others.
 //
-//   {"version":1,"reduce_motion":false,"last_seen_version":"2.0.0","library":{"provider":"torbox","sort":"date-desc","quick":["ps5","pkg"]}}
+//   {"version":1,"reduce_motion":false,"last_seen_version":"2.2.0","services":["torbox"],"library":{"provider":"torbox","sort":"date-desc","quick":["ps5","pkg"]}}
 #pragma once
 
 #include "library.hpp"
 #include "shell_model.hpp"
 
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace dm {
 
@@ -27,9 +29,13 @@ struct Preferences {
 	// The title version What's new was last shown for ("" on a first run). A title update starts the next run with a newer
 	// version than this one, which is the cue to show What's new once and store the new version here.
 	std::string last_seen_version;
+	// The services that were signed in to when the app last knew: the list on the left shows them until the service answers. Left out
+	// of the file while that is not known (a first run, a file of a version before 2.2.0).
+	std::optional<std::vector<SectionId>> services;
 
 	bool operator==(const Preferences &o) const {
-		if (reduce_motion != o.reduce_motion || provider != o.provider || sort != o.sort || last_seen_version != o.last_seen_version)
+		if (reduce_motion != o.reduce_motion || provider != o.provider || sort != o.sort || last_seen_version != o.last_seen_version ||
+		    services != o.services)
 			return false;
 		for (int i = 0; i < lib::kQuickCount; i++)
 			if (quick.on[i] != o.quick.on[i])

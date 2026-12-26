@@ -19,6 +19,7 @@
 #include "../core/source.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -38,7 +39,7 @@ struct SceneEnv {
 // the section it opens on, and the Reduce motion setting
 struct SceneSetup {
 	std::shared_ptr<dm::DataSource> source;
-	dm::SectionId section = dm::SectionId::TorBox;
+	std::optional<dm::SectionId> section;   // what is on screen; not set: the app chooses, as on the console
 	bool reduced_motion = false;
 	bool frame_readout = false;   // Polish P6: the frame-time readout is shown
 };

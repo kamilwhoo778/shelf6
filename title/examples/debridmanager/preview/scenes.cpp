@@ -73,7 +73,7 @@ Snapshot waiting() {
 	return s;
 }
 
-SceneSetup with(Snapshot first, SectionId section = SectionId::TorBox) {
+SceneSetup with(Snapshot first, std::optional<SectionId> section = std::nullopt) {
 	SceneSetup setup;
 	setup.source = std::make_shared<FixedSource>(std::move(first));
 	setup.section = section;
@@ -116,7 +116,8 @@ SceneSetup startup_reduced(const SceneEnv &) {
 	return setup;
 }
 
-SceneSetup shell_empty(const SceneEnv &) { return with(connected()); }
+// No account: what the list on the left holds then
+SceneSetup rail_none(const SceneEnv &) { return with(connected(), SectionId::Downloads); }
 
 SceneSetup shell_downloads_active(const SceneEnv &) {
 	Snapshot s = connected();
@@ -140,7 +141,7 @@ SceneSetup shell_update_failed(const SceneEnv &) {
 	Snapshot s = connected();
 	s.daemon.warning = "The running service is older than this app. Start a payload loader, or update Debrid Manager in Payload Manager, then "
 	                   "reopen Debrid Manager.";
-	return with(s);
+	return with(s, SectionId::Downloads);
 }
 
 // ---- the provider libraries (Task 6): a FixtureService answers from title/tests/fixtures/ ----
@@ -241,7 +242,6 @@ SceneSetup frametime_overlay(const SceneEnv &env) {
 	setup.frame_readout = true;
 	return setup;
 }
-SceneSetup library_signed_out(const SceneEnv &env) { return library(env, SectionId::TorBox, false); }
 SceneSetup library_premiumize(const SceneEnv &env) { return library(env, SectionId::Premiumize, true); }
 SceneSetup library_alldebrid(const SceneEnv &env) { return library(env, SectionId::AllDebrid, true); }
 SceneSetup library_realdebrid(const SceneEnv &env) { return library(env, SectionId::RealDebrid, true); }
@@ -329,7 +329,7 @@ Snapshot settings_snapshot(const SceneEnv &env, const char *status_file) {
 	return s;
 }
 
-SceneSetup settings_scene(const SceneEnv &env, const char *status_file, SectionId section = SectionId::Settings, std::function<void(FixtureService &)> tune = nullptr,
+SceneSetup settings_scene(const SceneEnv &env, const char *status_file, std::optional<SectionId> section = SectionId::Settings, std::function<void(FixtureService &)> tune = nullptr,
                           bool reduced = false) {
 	auto source = std::make_shared<FixedSource>(settings_snapshot(env, status_file));
 	auto service = std::make_shared<FixtureService>(env.fixtures_dir);
@@ -344,6 +344,12 @@ SceneSetup settings_scene(const SceneEnv &env, const char *status_file, SectionI
 }
 
 SceneSetup settings_accounts(const SceneEnv &env) { return settings_scene(env, "status-accounts.json"); }
+// No account: the app opens this page by itself, with "Connect a service". And all four connected
+SceneSetup accounts_none(const SceneEnv &env) { return settings_scene(env, "status-signed-out.json", std::nullopt); }
+SceneSetup accounts_four(const SceneEnv &env) { return settings_scene(env, "status-signed-in.json"); }
+// The list on the left with one service, and with all four
+SceneSetup rail_one(const SceneEnv &env) { return settings_scene(env, "status-accounts.json", std::nullopt); }
+SceneSetup rail_four(const SceneEnv &env) { return settings_scene(env, "status-signed-in.json", SectionId::Downloads); }
 SceneSetup settings_accounts_refused(const SceneEnv &env) { return settings_scene(env, "status-refused.json"); }
 SceneSetup library_refused(const SceneEnv &env) { return settings_scene(env, "status-refused.json", SectionId::AllDebrid); }
 SceneSetup settings_page(const SceneEnv &env) { return settings_scene(env, "status-accounts.json"); }
@@ -372,8 +378,8 @@ SceneSetup settings_update_progress(const SceneEnv &env) { return title_update_s
 SceneSetup settings_update_ready(const SceneEnv &env) { return title_update_scene(env, "title-update-ready.json"); }
 SceneSetup settings_update_failed(const SceneEnv &env) { return title_update_scene(env, "title-update-failed.json"); }
 
-// The library of a signed-out TorBox: its sign-in card opens Settings > Accounts and starts the sign-in, whose card shows the
-// code the service handed out. With `done`, the service reports the account signed in on the first poll (two seconds in), and
+// No account yet: the app opened Settings > Accounts, and Cross on TorBox starts the sign-in, whose card shows the code the
+// service handed out. With `done`, the service reports the account signed in on the first poll (two seconds in), and
 // its status then names the account.
 SceneSetup signin_scene(const SceneEnv &env, bool done, bool reduced = false) {
 	auto source = std::make_shared<FixedSource>(settings_snapshot(env, "status-signed-out.json"));
@@ -398,7 +404,6 @@ SceneSetup signin_scene(const SceneEnv &env, bool done, bool reduced = false) {
 	}
 	SceneSetup setup;
 	setup.source = source;
-	setup.section = SectionId::TorBox;
 	setup.reduced_motion = reduced;
 	return setup;
 }
@@ -592,7 +597,11 @@ SceneSetup downloads_deleting(const SceneEnv &env) { return downloads_history(en
 	DM_SCENE("startup-no-loader", "No payload loader answers: the sentence alone in the normal text colour (no headline), Getting started (Cross) and Try again (Square)", "", startup_no_loader) \
 	DM_SCENE("startup-getting-started", "Getting started opened from the screen: what to run, the two steps and the Payload Manager alternative", "cross,wait20", startup_no_loader) \
 	DM_SCENE("startup-reduced", "Starting with Reduce motion on: the mark rests", "", startup_reduced) \
-	DM_SCENE("shell-empty", "Connected, nothing signed in: the shell on its first section", "", shell_empty) \
+	DM_SCENE("rail-none", "No account: the list on the left holds Downloads, Install and Settings, without a line", "", rail_none) \
+	DM_SCENE("rail-one", "One account: the app opens on its library, the list holds that service, the line, and the rest", "", rail_one) \
+	DM_SCENE("rail-four", "All four services in the list, with Downloads chosen below the line", "", rail_four) \
+	DM_SCENE("accounts-none", "No account: the app opens Settings > Accounts by itself, under Connect a service", "", accounts_none) \
+	DM_SCENE("accounts-four", "Settings > Accounts with all four services signed in", "cross,down,down,down", accounts_four) \
 	DM_SCENE("shell-downloads-active", "Connected, two active transfers: ring, badge and status summary", "", shell_downloads_active) \
 	DM_SCENE("shell-update-failed", "No payload loader to replace an older service: the service stays, the warning in the strip and a toast in full", "", shell_update_failed) \
 	DM_SCENE("library-torbox", "TorBox library: two columns of cards, the card with a very long name focused", "cross,down,down,right", library_torbox) \
@@ -609,7 +618,6 @@ SceneSetup downloads_deleting(const SceneEnv &env) { return downloads_history(en
 	DM_SCENE_AT("frametime-overlay", "L3 + R3 held for a second: the frame-time readout top right (average, worst, a missed 16.7 ms flag) over the library", "", 300, frametime_overlay) \
 	DM_SCENE("library-details", "TorBox details panel of the long-named entry: Download all, As one ZIP and its files", "cross,down,down,right,cross", library_torbox) \
 	DM_SCENE("library-search", "Search with the on-screen keyboard: pkg typed, matches filtered live", "cross,triangle,up,left,cross,down,left,left,cross,left,left,left,cross", library_torbox) \
-	DM_SCENE("library-signed-out", "TorBox signed out: the sign-in card that opens Settings > Accounts", "cross", library_signed_out) \
 	DM_SCENE("library-alldebrid", "AllDebrid: torrents and saved links, View files of a torrent whose files are asked for", "cross,down,cross", library_alldebrid) \
 	DM_SCENE("library-premiumize", "Premiumize: cloud folders as download groups, View files of the Aurora group", "cross,down,cross", library_premiumize) \
 	DM_SCENE("library-realdebrid", "Real-Debrid: torrents and history in one library", "cross,right", library_realdebrid) \
@@ -644,10 +652,12 @@ SceneSetup downloads_deleting(const SceneEnv &env) { return downloads_history(en
 	DM_SCENE("library-refused", "A library whose sign-in is no longer accepted: the card that signs in again", "cross", library_refused) \
 	DM_SCENE("settings-accounts", "Settings > Accounts: TorBox signed in with its name, plan and expiry, Real-Debrid signed out, Premiumize not available in this build", "cross,down", settings_accounts) \
 	DM_SCENE("settings-signout", "Sign out asks first, with the safe choice focused", "cross,cross", settings_accounts) \
-	DM_SCENE("signin-qr", "A provider's sign-in card: the QR code, the user code in mono, the address, the amber scan line and the waiting dots", "cross,cross", signin_qr) \
-	DM_SCENE("signin-qr-reduced", "The same card with Reduce motion: no scan line, still dots", "cross,cross", signin_qr_reduced) \
-	DM_SCENE("signin-success", "The account came in: the check mark and the burst of amber sparks, mid-burst", "cross,cross,wait20", signin_success) \
-	DM_SCENE("signin-success-reduced", "The same with Reduce motion: the still check mark, no sparks", "cross,cross,wait20", signin_success_reduced) \
+	DM_SCENE("signin-qr", "A provider's sign-in card: the QR code, the user code in mono, the address, the amber scan line and the waiting dots", "cross", signin_qr) \
+	DM_SCENE("signin-qr-reduced", "The same card with Reduce motion: no scan line, still dots", "cross", signin_qr_reduced) \
+	DM_SCENE("signin-success", "The account came in: the check mark and the burst of amber sparks, mid-burst", "cross,wait20", signin_success) \
+	DM_SCENE("signin-qr-alldebrid", "The same card for AllDebrid, the last of the four", "cross,wait2,circle,wait2,down,down,down,cross", signin_qr) \
+	DM_SCENE("signin-first-done", "Done on the card of the first account ever: the app opens that service's library", "cross,wait60,cross,wait8", signin_success) \
+	DM_SCENE("signin-success-reduced", "The same with Reduce motion: the still check mark, no sparks", "cross,wait20", signin_success_reduced) \
 	DM_SCENE("settings-downloads", "Settings > Downloads: the folder, unpack, archives, the two Installing toggles, connections, files at a time and the date format", "cross,up,right,down,down,down,down,down,down", settings_page) \
 	DM_SCENE("settings-downloads-no-smp", "Settings > Downloads without ShadowMountPlus: Install automatically says it needs it", "cross,up,right,down,down,down,down,down,down,wait32", settings_downloads_no_smp) \
 	DM_SCENE("folder-picker", "The folder picker: drives, breadcrumbs, folders and the files already in this one (dimmed)", "cross,up,right,down,cross", settings_page) \
@@ -701,7 +711,6 @@ SceneSetup downloads_deleting(const SceneEnv &env) { return downloads_history(en
 	DM_SCENE("rail-search", "Triangle on the left menu of TorBox opens Search: the keyboard is up and the focus is in the content", "triangle", library_torbox) \
 	DM_SCENE("rail-search-closed", "Circle closes that Search: the cards have the focus again, as after a Search opened there", "triangle,circle", library_torbox) \
 	DM_SCENE("rail-sort", "Square on the left menu of TorBox opens Sort", "square", library_torbox) \
-	DM_SCENE("rail-library-signed-out", "TorBox signed out, focus on the left menu: no Sort or Search in the hint bar, and the buttons do nothing", "triangle,square", library_signed_out) \
 	DM_SCENE("rail-downloads", "Downloads with finished entries, focus on the left menu: the hint bar adds Clear finished", "", downloads_mixed) \
 	DM_SCENE("rail-downloads-empty", "Downloads with nothing in it, focus on the left menu: no Clear finished", "triangle", downloads_empty) \
 	DM_SCENE("rail-install", "Install, focus on the left menu: the hint bar adds Look again, and Triangle looks", "triangle", install_ready)

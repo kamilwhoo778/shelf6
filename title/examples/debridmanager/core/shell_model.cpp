@@ -33,11 +33,6 @@ const char *provider_id(SectionId id) {
 	}
 }
 
-SectionId step_section(SectionId current, int delta) {
-	int n = std::clamp(static_cast<int>(current) + delta, 0, kSectionCount - 1);
-	return static_cast<SectionId>(n);
-}
-
 // ---------- tabs ----------
 
 int tab_after(const Tabs &tabs, int delta, bool dialog_open) {

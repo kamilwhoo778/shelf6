@@ -13,7 +13,7 @@ namespace dm {
 
 // ---------- sections ----------
 
-// The rail, top to bottom. The providers come first so a signed-in service is one press away.
+// The sections, in the rail's order: the providers come first, so a service is one press away. Which of them are shown is core/rail.hpp's.
 enum class SectionId : int { TorBox, RealDebrid, Premiumize, AllDebrid, Downloads, Install, Settings };
 inline constexpr int kSectionCount = 7;
 
@@ -21,8 +21,6 @@ const char *section_label(SectionId id);
 // The service's id for a provider section ("torbox", "realdebrid", "premiumize", "alldebrid"), nullptr for the others
 const char *provider_id(SectionId id);
 inline bool is_provider(SectionId id) { return provider_id(id) != nullptr; }
-// Moving the rail highlight with up/down: stops at the ends instead of wrapping
-SectionId step_section(SectionId current, int delta);
 
 // ---------- tabs ----------
 

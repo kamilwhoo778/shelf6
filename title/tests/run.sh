@@ -51,7 +51,7 @@ done
 # debrid-manager: the shell's pure logic joins the list: model, data sources, PNG reader, mark geometry,
 # and (Task 6) the provider library model and hub, (Task 7) the downloads model, speed history and toasts
 core_sources=("$core"/json.cpp "$core"/http.cpp "$core"/daemon.cpp "$core"/client.cpp "$core"/worker.cpp
-    "$core"/shell_model.cpp "$core"/source.cpp "$core"/pngdecode.cpp "$core"/mark_geometry.cpp
+    "$core"/shell_model.cpp "$core"/rail.cpp "$core"/source.cpp "$core"/pngdecode.cpp "$core"/mark_geometry.cpp
     "$core"/library.cpp "$core"/library_hub.cpp
     "$core"/downloads.cpp "$core"/speed_history.cpp "$core"/transitions.cpp "$core"/downloads_monitor.cpp)
 # debrid-manager: Task 8: settings and accounts (QR code, sign-in, settings, folder browser, preferences, burst, update, notes).

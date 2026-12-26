@@ -44,6 +44,28 @@ Preferences busy_prefs() {
 
 } // namespace
 
+TEST(preferences_keep_the_services) {
+	Preferences p = busy_prefs();
+	CHECK(!parse_preferences(serialise_preferences(p)).value.services);   // unknown stays unknown
+	p.services = std::vector<SectionId>{SectionId::TorBox, SectionId::AllDebrid};
+	const std::string text = serialise_preferences(p);
+	CHECK(text.find("\"last_seen_version\":\"2.1.0\",\"services\":[\"torbox\",\"alldebrid\"],\"library\":") != std::string::npos);
+	const PreferencesParse r = parse_preferences(text);
+	CHECK(r.ok && r.value == p);
+	CHECK_EQ(r.note, "");
+	p.services = std::vector<SectionId>{};   // no account: known, and empty
+	CHECK(serialise_preferences(p).find("\"services\":[],") != std::string::npos);
+	CHECK(parse_preferences(serialise_preferences(p)).value == p);
+	CHECK(p != busy_prefs());
+	// an unknown id, one that is no service and a second mention are left out; the order is the list's
+	const PreferencesParse odd = parse_preferences("{\"version\":1,\"services\":[\"alldebrid\",\"other\",7,\"torbox\",\"torbox\",\"settings\"]}");
+	CHECK(odd.ok && odd.value.services && *odd.value.services == (std::vector<SectionId>{SectionId::TorBox, SectionId::AllDebrid}));
+	CHECK(odd.note.find("a service ignored") != std::string::npos);
+	const PreferencesParse wrong = parse_preferences("{\"version\":1,\"services\":\"torbox\"}");
+	CHECK(wrong.ok && !wrong.value.services);
+	CHECK(wrong.note.find("services ignored") != std::string::npos);
+}
+
 TEST(preferences_round_trip) {
 	const Preferences p = busy_prefs();
 	const std::string text = serialise_preferences(p);

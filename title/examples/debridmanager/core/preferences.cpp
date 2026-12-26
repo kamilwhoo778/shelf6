@@ -73,8 +73,15 @@ bool whats_new_due(const std::string &last_seen_version, const std::string &titl
 }
 
 std::string serialise_preferences(const Preferences &p) {
+	std::string services;
+	if (p.services) {
+		for (const SectionId id : *p.services)
+			if (provider_id(id))
+				services += std::string(services.empty() ? "" : ",") + json::quote(provider_id(id));
+		services = ",\"services\":[" + services + "]";
+	}
 	std::string out = "{\"version\":" + std::to_string(kPreferencesVersion) + ",\"reduce_motion\":" + (p.reduce_motion ? "true" : "false") +
-	                  ",\"last_seen_version\":" + json::quote(p.last_seen_version) + ",\"library\":{\"provider\":" + json::quote(provider_id(p.provider) ? provider_id(p.provider) : "torbox") +
+	                  ",\"last_seen_version\":" + json::quote(p.last_seen_version) + services + ",\"library\":{\"provider\":" + json::quote(provider_id(p.provider) ? provider_id(p.provider) : "torbox") +
 	                  ",\"sort\":" + json::quote(sort_id(p.sort)) + ",\"quick\":[";
 	bool first = true;
 	for (int i = 0; i < lib::kQuickCount; i++) {
@@ -108,6 +115,25 @@ PreferencesParse parse_preferences(const std::string &text) {
 		r.value.last_seen_version = v["last_seen_version"].as_string();
 	else if (v.has("last_seen_version"))
 		r.note += "last_seen_version ignored; ";
+	if (v["services"].is_array()) {
+		bool named[kSectionCount] = {};
+		for (const json::Value &s : v["services"].items()) {
+			bool known = false;
+			for (int i = 0; i < kSectionCount && s.is_string(); i++) {
+				const char *id = provider_id(static_cast<SectionId>(i));
+				if (id && s.as_string() == id)
+					named[i] = known = true;
+			}
+			if (!known)
+				r.note += "a service ignored; ";
+		}
+		r.value.services.emplace();
+		for (int i = 0; i < kSectionCount; i++)
+			if (named[i])
+				r.value.services->push_back(static_cast<SectionId>(i));
+	} else if (v.has("services")) {
+		r.note += "services ignored; ";
+	}
 	const json::Value &lib_node = v["library"];
 	const std::string provider = lib_node.str("provider");
 	for (int i = 0; i < kSectionCount; i++) {

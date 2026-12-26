@@ -118,6 +118,7 @@ const char *account_action(const Account &a) {
 	return a.signed_in ? "Sign out" : a.available ? "Sign in" : "Not available";
 }
 
+constexpr float kHeaderDetailH = 46.0f;   // a line of text under a header
 float header_height(bool first) { return first ? 48.0f : 78.0f; }
 
 struct Confirm {
@@ -234,7 +235,7 @@ public:
 private:
 	// ---- rows ----
 	void build_rows(const Snapshot &snapshot);
-	void add_header(const std::string &label);
+	void add_header(const std::string &label, const std::string &detail = std::string());
 	Row &add(Row row);
 	float tab_x(int i) const;
 	float tab_w(int i) const;
@@ -357,7 +358,7 @@ Row &SettingsSection::add(Row row) {
 	// the height follows what the row says
 	const hui::ui::FontRef &regular = context_.fonts.regular;
 	switch (row.kind) {
-	case Row::Kind::Header: row.height = header_height(rows_.empty()); break;
+	case Row::Kind::Header: row.height = header_height(rows_.empty()) + (row.detail.empty() ? 0.0f : kHeaderDetailH); break;
 	case Row::Kind::Info: row.height = 62.0f; break;
 	case Row::Kind::Account: row.height = row.account.detail.empty() ? 112.0f : 142.0f; break;
 	default: {
@@ -378,11 +379,12 @@ Row &SettingsSection::add(Row row) {
 	return rows_.back();
 }
 
-void SettingsSection::add_header(const std::string &label) {
+void SettingsSection::add_header(const std::string &label, const std::string &detail) {
 	Row r;
 	r.kind = Row::Kind::Header;
 	r.id = Id::Header;
 	r.label = label;
+	r.detail = detail;
 	add(std::move(r));
 }
 
@@ -431,7 +433,10 @@ void SettingsSection::build_rows(const Snapshot &snapshot) {
 
 	switch (page_) {
 	case Page::Accounts: {
-		add_header("Connected accounts");
+		if (snapshot.status.has() && !any_provider_signed_in(snapshot))
+			add_header("Connect a service", "Choose the service you have an account with. You can add more later.");
+		else
+			add_header("Connected accounts");
 		for (int i = 0; i < lib::kProviderCount; i++) {
 			const SectionId sec = static_cast<SectionId>(i);
 			Row r;
@@ -565,12 +570,12 @@ void SettingsSection::start_signin(SectionId provider, hui::ui::Feedback &fb) {
 			flows_[j]->cancel();
 	card_provider_ = provider;
 	flows_[i]->start();
+	card_view_ = flows_[i]->view();   // what it says now: a card that still says Idle is taken for one that was stopped, and closes
 	card_.open(provider);
 	card_focus_ = 0;
 	fb.play(Cue::modal_open);
 }
 
-	card_view_ = flows_[i]->view();   // what it says now: a card that still says Idle is taken for one that was stopped, and closes
 void SettingsSection::leave_card() {
 	const int i = static_cast<int>(card_provider_);
 	if (i >= 0 && i < lib::kProviderCount) {
@@ -839,7 +844,7 @@ void SettingsSection::update(const SectionFrame &f) {
 		if (flows_[i]->take_success()) {
 			card_provider_ = static_cast<SectionId>(i);
 			card_.celebrate();
-			context_.navigation.celebrate = true;
+			context_.navigation.signed_in = card_provider_;
 			context_.source.refresh();
 			f.feedback.play(Cue::connect);
 			f.feedback.rumble(0.30f, 0.22f);
@@ -1160,9 +1165,11 @@ void SettingsSection::draw_row(const SectionDraw &d, size_t index, const Rect &r
 
 	if (row.kind == Row::Kind::Header) {
 		const std::string text = hui::ui::upper(row.label);
-		const float by = r.y + r.h - 22.0f;
+		const float by = r.y + r.h - 22.0f - (row.detail.empty() ? 0.0f : kHeaderDetailH);
 		list.rounded_rect({r.x + 4.0f, by - 20.0f, 4.0f, 24.0f}, 2.0f, k.accent);
 		hui::ui::text(list, semibold, text, r.x + 22.0f, by, 24.0f, k.muted, Align::left, 2.5f);
+		if (!row.detail.empty())
+			hui::ui::text(list, regular, row.detail, r.x + 22.0f, by + 37.0f, 26.0f, k.text);
 		return;
 	}
 	if (row.kind == Row::Kind::Info) {

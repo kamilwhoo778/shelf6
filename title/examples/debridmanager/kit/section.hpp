@@ -49,7 +49,7 @@ namespace dm::ui {
 struct Navigation {
 	bool accounts = false;               // open Settings > Accounts for `provider`
 	SectionId provider = SectionId::TorBox;
-	// A signed-out provider's sign-in card: Settings > Accounts, with the provider chosen
+	// The card of a library whose sign-in is no longer accepted: Settings > Accounts, with the provider chosen
 	void open_accounts(SectionId p) {
 		accounts = true;
 		provider = p;
@@ -57,8 +57,9 @@ struct Navigation {
 	// debrid-manager: Task 9. "Close Debrid Manager to finish the update" was chosen: the shell closes the title the way the OPTIONS
 	// menu's Close does
 	bool close_title = false;
-	// debrid-manager: Task 8. An account was signed in: the light bar glows amber for a while (the shell reads it once and clears it)
-	bool celebrate = false;
+	// debrid-manager: Task 8. An account was signed in (the shell reads it once and clears it): its item appears in the list on the
+	// left, and the light bar glows amber for a while
+	std::optional<SectionId> signed_in;
 	// Settings > Display changed Reduce motion: the shell applies it and keeps it in the preferences
 	std::optional<bool> reduce_motion;
 	// debrid-manager: smart space. A question opened by itself (a queue that did not fit asks where the rest goes, a minute after the
