@@ -568,7 +568,7 @@ class Handler(BaseHTTPRequestHandler):
         for h in hashes:
             c = SEARCH["tb_cached"].get(h)
             if c:
-                data[h] = {"cached": True, "size": c["size"],
+                data[h] = {"size": c["size"],
                            "files": [{"name": n, "short_name": n.split("/")[-1]} for n in c["files"]]}
         return self.send_json(200, {"success": True, "error": None, "detail": "ok", "data": data})
 

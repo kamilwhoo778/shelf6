@@ -773,7 +773,10 @@ static void parse_tb_reply(int status, const char *body, char hashes[][HASH_LEN]
         if (is_obj) {
             const char *row = json_find(data, hashes[i]);
             if (row && *row == '{') {
-                if (json_bool(json_find(row, "cached")) == 1) cached = 1;
+                // TorBox object replies list cached torrents by hash without a cached member; an explicit
+                // cached:false is respected when present. Hashes absent from data are uncached.
+                int cf = json_bool(json_find(row, "cached"));
+                cached = cf != 0;
                 size = json_num(json_find(row, "size"), json_num(json_find(row, "size_bytes"), -1));
                 for (const char *fe = json_array_first(json_find(row, "files")); fe && nfiles < HFILES;
                      fe = json_array_next(fe)) {
