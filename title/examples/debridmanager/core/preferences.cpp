@@ -83,7 +83,8 @@ std::string serialise_preferences(const Preferences &p) {
 		out += std::string(first ? "" : ",") + json::quote(quick_id(static_cast<lib::Quick>(i)));
 		first = false;
 	}
-	out += "]}}\n";
+	out += "]},\"searchCachedOnly\":" + std::string(p.search_cached_only ? "true" : "false") +
+	       ",\"searchProvider\":" + json::quote(p.search_provider) + "}\n";
 	return out;
 }
 
@@ -119,6 +120,19 @@ PreferencesParse parse_preferences(const std::string &text) {
 		r.note += "provider ignored; ";
 	if (lib_node.has("sort") && !sort_from_id(lib_node.str("sort"), r.value.sort))
 		r.note += "sort ignored; ";
+	if (v["searchCachedOnly"].is_bool())
+		r.value.search_cached_only = v["searchCachedOnly"].as_bool();
+	else if (v.has("searchCachedOnly"))
+		r.note += "searchCachedOnly ignored; ";
+	if (v.has("searchProvider")) {
+		const std::string sp = v.str("searchProvider");
+		if (!v["searchProvider"].is_string())
+			r.note += "searchProvider ignored; ";
+		else if (sp.empty() || sp == "torbox" || sp == "realdebrid" || sp == "premiumize")
+			r.value.search_provider = sp;
+		else
+			r.note += "searchProvider ignored; ";
+	}
 	for (const json::Value &q : lib_node["quick"].items()) {
 		bool known = false;
 		for (int i = 0; i < lib::kQuickCount; i++)

@@ -15,6 +15,7 @@ const char *section_label(SectionId id) {
 	case SectionId::TorBox: return "TorBox";
 	case SectionId::RealDebrid: return "Real-Debrid";
 	case SectionId::Premiumize: return "Premiumize";
+	case SectionId::Search: return "Search";
 	case SectionId::Downloads: return "Downloads";
 	case SectionId::Install: return "Install";
 	case SectionId::Settings: return "Settings";

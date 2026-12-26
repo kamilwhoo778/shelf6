@@ -14,8 +14,8 @@ namespace dm {
 // ---------- sections ----------
 
 // The rail, top to bottom. The three providers come first so a signed-in service is one press away.
-enum class SectionId : int { TorBox, RealDebrid, Premiumize, Downloads, Install, Settings };
-inline constexpr int kSectionCount = 6;
+enum class SectionId : int { TorBox, RealDebrid, Premiumize, Search, Downloads, Install, Settings };
+inline constexpr int kSectionCount = 7;
 
 const char *section_label(SectionId id);
 // The service's id for a provider section ("torbox", "realdebrid", "premiumize"), nullptr for the others

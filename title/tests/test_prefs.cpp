@@ -44,10 +44,51 @@ Preferences busy_prefs() {
 
 } // namespace
 
+TEST(search_preferences_default_tolerate_absence_and_reject_unknown_provider) {
+	const Preferences d;
+	CHECK(d.search_cached_only);
+	CHECK(d.search_provider.empty());
+	// a file from before live search, with no search members at all
+	const PreferencesParse old = parse_preferences(R"({"version":1,"library":{"provider":"torbox","sort":"date-desc","quick":[]}})");
+	CHECK(old.ok);
+	CHECK(old.value.search_cached_only);
+	CHECK(old.value.search_provider.empty());
+	CHECK_EQ(old.note, "");
+	// search members round trip
+	Preferences p;
+	p.search_cached_only = false;
+	p.search_provider = "realdebrid";
+	const PreferencesParse round = parse_preferences(serialise_preferences(p));
+	CHECK(round.ok);
+	CHECK(round.value == p);
+	CHECK(!round.value.search_cached_only);
+	CHECK_EQ(round.value.search_provider, "realdebrid");
+	for (const char *id : {"torbox", "realdebrid", "premiumize"}) {
+		const PreferencesParse ok = parse_preferences(std::string(R"({"version":1,"searchProvider":")") + id + R"("})");
+		CHECK(ok.ok);
+		CHECK_EQ(ok.value.search_provider, std::string(id));
+		CHECK_EQ(ok.note, "");
+	}
+	// wrong types are ignored with a note, defaults kept
+	const PreferencesParse bad_bool = parse_preferences(R"({"version":1,"searchCachedOnly":"no","searchProvider":"torbox"})");
+	CHECK(bad_bool.ok);
+	CHECK(bad_bool.value.search_cached_only);
+	CHECK_EQ(bad_bool.value.search_provider, "torbox");
+	CHECK(bad_bool.note.find("searchCachedOnly ignored") != std::string::npos);
+	const PreferencesParse bad_provider = parse_preferences(R"({"version":1,"searchProvider":"github"})");
+	CHECK(bad_provider.ok);
+	CHECK(bad_provider.value.search_provider.empty());
+	CHECK(bad_provider.note.find("searchProvider ignored") != std::string::npos);
+	const PreferencesParse wrong_type = parse_preferences(R"({"version":1,"searchProvider":42})");
+	CHECK(wrong_type.ok);
+	CHECK(wrong_type.value.search_provider.empty());
+	CHECK(wrong_type.note.find("searchProvider ignored") != std::string::npos);
+}
+
 TEST(preferences_round_trip) {
 	const Preferences p = busy_prefs();
 	const std::string text = serialise_preferences(p);
-	CHECK_EQ(text, "{\"version\":1,\"reduce_motion\":true,\"last_seen_version\":\"2.1.0\",\"library\":{\"provider\":\"premiumize\",\"sort\":\"size-asc\",\"quick\":[\"ps5\",\"fpkg\"]}}\n");
+	CHECK_EQ(text, "{\"version\":1,\"reduce_motion\":true,\"last_seen_version\":\"2.1.0\",\"library\":{\"provider\":\"premiumize\",\"sort\":\"size-asc\",\"quick\":[\"ps5\",\"fpkg\"]},\"searchCachedOnly\":true,\"searchProvider\":\"\"}\n");
 	const PreferencesParse r = parse_preferences(text);
 	CHECK(r.ok);
 	CHECK(r.value == p);
@@ -55,7 +96,7 @@ TEST(preferences_round_trip) {
 	// the defaults round trip too
 	const Preferences d;
 	CHECK(parse_preferences(serialise_preferences(d)).value == d);
-	CHECK_EQ(serialise_preferences(d), "{\"version\":1,\"reduce_motion\":false,\"last_seen_version\":\"\",\"library\":{\"provider\":\"torbox\",\"sort\":\"date-desc\",\"quick\":[]}}\n");
+	CHECK_EQ(serialise_preferences(d), "{\"version\":1,\"reduce_motion\":false,\"last_seen_version\":\"\",\"library\":{\"provider\":\"torbox\",\"sort\":\"date-desc\",\"quick\":[]},\"searchCachedOnly\":true,\"searchProvider\":\"\"}\n");
 	// every sort and provider
 	for (int i = 0; i < lib::kSortCount; i++) {
 		Preferences q;

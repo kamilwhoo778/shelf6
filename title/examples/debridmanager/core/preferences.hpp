@@ -27,9 +27,14 @@ struct Preferences {
 	// The title version What's new was last shown for ("" on a first run). A title update starts the next run with a newer
 	// version than this one, which is the cue to show What's new once and store the new version here.
 	std::string last_seen_version;
+	// Live search: the Cached only pill (default on, TorBox and Premiumize) and the last provider chip chosen ("", "torbox",
+	// "realdebrid", "premiumize")
+	bool search_cached_only = true;
+	std::string search_provider;
 
 	bool operator==(const Preferences &o) const {
-		if (reduce_motion != o.reduce_motion || provider != o.provider || sort != o.sort || last_seen_version != o.last_seen_version)
+		if (reduce_motion != o.reduce_motion || provider != o.provider || sort != o.sort || last_seen_version != o.last_seen_version ||
+		    search_cached_only != o.search_cached_only || search_provider != o.search_provider)
 			return false;
 		for (int i = 0; i < lib::kQuickCount; i++)
 			if (quick.on[i] != o.quick.on[i])
