@@ -19,7 +19,8 @@
 #define HORIGIN 128
 #define HFILES 8
 #define HFILELEN 256
-#define MAX_HITS 300
+#define MAX_HITS 1200
+#define KNABEN_PAGE_SIZE 300
 #define VERDICT_TTL 300
 #define STALE_SECS 900
 
@@ -441,64 +442,73 @@ static void response_json(sbuf *out, const char *query, const char *platform, co
 
 // ---------- Knaben ----------
 
-static void knaben_query(char *url, size_t urlen, const char *q, int size) {
-    snprintf(url, urlen, "%s", knaben_base());
-    (void)q;
-    (void)size;
-}
-
 static int knaben_fetch(const char *q, int size, search_list *list) {
-    sbuf req;
-    sb_init(&req);
-    sb_puts(&req, "{\"query\":");
-    sb_json_str(&req, q);
-    sb_printf(&req,
-              ",\"search_field\":\"title\",\"search_type\":\"100%%\",\"categories\":[7000000,7015000],"
-              "\"order_by\":\"seeders\",\"order_direction\":\"desc\",\"from\":0,\"size\":%d,"
-              "\"hide_unsafe\":false,\"hide_xxx\":true}",
-              size);
+    if (size <= 0 || size > MAX_HITS) size = MAX_HITS;
     char base[512];
-    knaben_query(base, sizeof base, q, size);
-    sbuf body;
-    sb_init(&body);
-    char err[200] = "";
-    int status = net_request_json("POST", base, NULL, req.data, 8000, &body, err, sizeof err);
-    sb_free(&req);
-    if (!status || status >= 400) {
-        sb_free(&body);
-        return status == 0 ? 0 : status;
-    }
-    int before = list->n;
-    const char *hits = body.data ? json_find(body.data, "hits") : NULL;
-    for (const char *row = json_array_first(hits); row; row = json_array_next(row)) {
-        hit h;
-        hit_reset(&h);
-        if (json_valid_hash_field(row, "hash", h.hash)) {
-            json_string(json_find(row, "title"), h.title, sizeof h.title);
-            snprintf(h.source, sizeof h.source, "knaben");
-            char origin[HORIGIN] = "";
-            json_string(json_find(row, "tracker"), origin, sizeof origin);
-            if (!origin[0]) json_string(json_find(row, "origin"), origin, sizeof origin);
-            snprintf(h.origin, sizeof h.origin, "%s", origin);
-            h.size_bytes = json_num(json_find(row, "bytes"), json_num(json_find(row, "size"), -1));
-            h.seeders = (int)json_num(json_find(row, "seeders"), -1);
-            json_string(json_find(row, "date"), h.date, sizeof h.date);
-            json_string(json_find(row, "details"), h.details, sizeof h.details);
-            if (json_string(json_find(row, "magnetUrl"), h.magnet, sizeof h.magnet)) {
-                // some rows keep the magnet under links[]
-                for (const char *l = json_array_first(json_find(row, "links")); l; l = json_array_next(l)) {
-                    char link[512];
-                    if (!json_string(l, link, sizeof link) && !strncmp(link, "magnet:", 7)) {
-                        snprintf(h.magnet, sizeof h.magnet, "%s", link);
-                        break;
+    snprintf(base, sizeof base, "%s", knaben_base());
+    int from = 0;
+    while (from < size && list->n < MAX_HITS) {
+        int page_size = size - from;
+        if (page_size > KNABEN_PAGE_SIZE) page_size = KNABEN_PAGE_SIZE;
+        sbuf req;
+        sb_init(&req);
+        sb_puts(&req, "{\"query\":");
+        sb_json_str(&req, q);
+        sb_printf(&req,
+                  ",\"search_field\":\"title\",\"search_type\":\"100%%\",\"categories\":[7000000,7015000],"
+                  "\"order_by\":\"seeders\",\"order_direction\":\"desc\",\"from\":%d,\"size\":%d,"
+                  "\"hide_unsafe\":false,\"hide_xxx\":true}",
+                  from, page_size);
+        sbuf body;
+        sb_init(&body);
+        char err[200] = "";
+        int status = 0;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            body.len = 0;
+            if (body.data) body.data[0] = 0;
+            status = net_request_json("POST", base, NULL, req.data, 8000, &body, err, sizeof err);
+            if (status && status < 500) break;
+            if (attempt == 0) plat_sleep_ms(200);
+        }
+        sb_free(&req);
+        if (!status || status >= 400) {
+            sb_free(&body);
+            return status == 0 ? 0 : status;
+        }
+        int rows = 0;
+        const char *hits = body.data ? json_find(body.data, "hits") : NULL;
+        for (const char *row = json_array_first(hits); row; row = json_array_next(row)) {
+            rows++;
+            hit h;
+            hit_reset(&h);
+            if (json_valid_hash_field(row, "hash", h.hash)) {
+                json_string(json_find(row, "title"), h.title, sizeof h.title);
+                snprintf(h.source, sizeof h.source, "knaben");
+                char origin[HORIGIN] = "";
+                json_string(json_find(row, "tracker"), origin, sizeof origin);
+                if (!origin[0]) json_string(json_find(row, "origin"), origin, sizeof origin);
+                snprintf(h.origin, sizeof h.origin, "%s", origin);
+                h.size_bytes = json_num(json_find(row, "bytes"), json_num(json_find(row, "size"), -1));
+                h.seeders = (int)json_num(json_find(row, "seeders"), -1);
+                json_string(json_find(row, "date"), h.date, sizeof h.date);
+                json_string(json_find(row, "details"), h.details, sizeof h.details);
+                if (json_string(json_find(row, "magnetUrl"), h.magnet, sizeof h.magnet)) {
+                    // some rows keep the magnet under links[]
+                    for (const char *l = json_array_first(json_find(row, "links")); l; l = json_array_next(l)) {
+                        char link[512];
+                        if (!json_string(l, link, sizeof link) && !strncmp(link, "magnet:", 7)) {
+                            snprintf(h.magnet, sizeof h.magnet, "%s", link);
+                            break;
+                        }
                     }
                 }
+                add_hit(list, &h);
             }
-            add_hit(list, &h);
         }
+        sb_free(&body);
+        if (rows < page_size) break;
+        from += rows;
     }
-    sb_free(&body);
-    (void)before;
     return 200;
 }
 
@@ -1066,10 +1076,9 @@ int search_json(const char *q, const char *platform, const char *provider, int f
     int kn_status = 202, bt_status = 202;
     if (!q[0]) {
         char query[128];
-        int size = 300;
         if (!strcmp(platform, "ps4")) snprintf(query, sizeof query, "PS4 PKG");
         else snprintf(query, sizeof query, "PS5");
-        kn_status = knaben_fetch(query, size, list);
+        kn_status = knaben_fetch(query, MAX_HITS, list);
         source_word(kn_status, list->knaben, sizeof list->knaben);
     } else {
         // Typed searches ask Knaben and BTDigg at the same time, so a slow index cannot hold up or hide

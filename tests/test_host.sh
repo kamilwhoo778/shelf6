@@ -3383,7 +3383,7 @@ r=$(get "search?q=&platform=&provider=torbox&fresh=1")
 check "search: empty query browses Knaben for PS5 (size 300), not BTDigg" bash -c "python3 -I -c 'import json,sys
 r=json.loads(sys.argv[1]); calls=json.loads(sys.argv[2])[\"calls\"]
 kn=[c for c in calls if c.get(\"src\")==\"knaben\"]; bt=[c for c in calls if c.get(\"src\")==\"btdig\"]
-assert len(kn)==1 and kn[0][\"body\"][\"query\"]==\"PS5\" and kn[0][\"body\"][\"size\"]==300
+assert len(kn)==1 and kn[0][\"body\"][\"query\"]==\"PS5\" and kn[0][\"body\"][\"size\"]==300 and kn[0][\"body\"][\"from\"]==0
 assert kn[0][\"body\"][\"categories\"]==[7000000,7015000] and kn[0][\"body\"][\"order_by\"]==\"seeders\" and kn[0][\"body\"][\"order_direction\"]==\"desc\"
 assert bt==[] and r[\"cached_from_cache\"] is False and r[\"sources\"]=={\"knaben\":\"ok\",\"btdig\":\"skipped\"}' '$r' \"\$(scalls)\""
 check "search: empty query returns normalised hits with hashes, sizes, source and magnet" bash -c "python3 -I -c 'import json,sys
@@ -3410,7 +3410,7 @@ r=$(get "search?q=&platform=ps4&provider=&fresh=1")
 check "search: platform=ps4 empty query asks Knaben for PS4 PKG (size 300), no probe when no provider" bash -c "python3 -I -c 'import json,sys
 r=json.loads(sys.argv[1]); c=json.loads(sys.argv[2])[\"calls\"]
 kn=[x for x in c if x.get(\"src\")==\"knaben\"]
-assert len(kn)==1 and kn[0][\"body\"][\"query\"]==\"PS4 PKG\" and kn[0][\"body\"][\"size\"]==300
+assert len(kn)==1 and kn[0][\"body\"][\"query\"]==\"PS4 PKG\" and kn[0][\"body\"][\"size\"]==300 and kn[0][\"body\"][\"from\"]==0
 assert not any(x.get(\"src\",\"\").startswith(\"tb_check\") or x.get(\"src\",\"\").startswith(\"pm_check\") for x in c)
 assert all(h[\"checked\"] is False and h[\"cached\"] is None for h in r[\"hits\"])' '$r' \"\$(scalls)\""
 
@@ -3455,22 +3455,27 @@ r=json.loads(sys.argv[1]); c=json.loads(sys.argv[2])[\"calls\"]
 assert r[\"cached_from_cache\"] is False
 assert any(x.get(\"src\")==\"knaben\" for x in c) and any(x.get(\"src\")==\"btdig\" for x in c)' '$r' \"\$(scalls)\""
 
-# --- TorBox POST rejection falls back to GET chunks of 100
+# --- Knaben pagination and result cap
 ctl many_hits=1
 sreset
-r=$(get "search?q=many-hits&provider=torbox&fresh=1")
-check "search: results capped at 300 hits (305 offered)" bash -c "python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); assert len(r[\"hits\"])==300 and all(h[\"hash\"][:4]==\"0000\" for h in r[\"hits\"])' '$r'"
+r=$(get "search?q=&platform=&provider=&fresh=1")
+check "search: empty query paginates Knaben and caps results at 1200 hits (1205 offered)" bash -c "python3 -I -c 'import json,sys
+r=json.loads(sys.argv[1]); assert len(r[\"hits\"])==1200 and all(h[\"hash\"][:4]==\"0000\" for h in r[\"hits\"])' '$r'"
+check "search: Knaben requests pages from 0, 300, 600 and 900 with size 300 for the PS5 catalogue" bash -c "python3 -I -c 'import json,sys
+kn=[x[\"body\"] for x in json.loads(sys.argv[1])[\"calls\"] if x.get(\"src\")==\"knaben\"]
+assert [(x[\"from\"],x[\"size\"]) for x in kn]==[(0,300),(300,300),(600,300),(900,300)]
+assert all(x[\"query\"]==\"PS5\" for x in kn)' \"\$(scalls)\""
 ctl tb_post_status=405
 sreset
-r=$(get "search?q=many-hits&provider=torbox&fresh=1")
+r=$(get "search?q=&platform=&provider=torbox&fresh=1")
 ctl tb_post_status=0
-check "search: TorBox POST rejected 405 falls back to GET hash chunks of at most 100" bash -c "python3 -I -c 'import json,sys
+check "search: TorBox POST rejected 405 falls back to GET hash chunks of at most 100 for every page result" bash -c "python3 -I -c 'import json,sys
 r=json.loads(sys.argv[1]); c=json.loads(sys.argv[2])[\"calls\"]
 assert any(x.get(\"src\")==\"tb_check_post\" for x in c)
 gets=[x[\"hashes\"] for x in c if x.get(\"src\")==\"tb_check_get\"]
-assert [len(g) for g in gets]==[100,100,100], [len(g) for g in gets]
+assert [len(g) for g in gets]==[100]*12, [len(g) for g in gets]
 assert all(h==h.lower() and len(h)==40 for g in gets for h in g)
-assert len(r[\"hits\"])==300 and all(h[\"checked\"] for h in r[\"hits\"])' '$r' \"\$(scalls)\""
+assert len(r[\"hits\"])==1200 and all(h[\"checked\"] for h in r[\"hits\"])' '$r' \"\$(scalls)\""
 ctl many_hits=0
 
 # --- Premiumize probe
