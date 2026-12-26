@@ -1,6 +1,6 @@
 # Debrid Manager for PS5
 
-**Your TorBox, Real-Debrid and Premiumize libraries on the PS5, downloaded and installed with the controller.**
+**Your TorBox, Real-Debrid, Premiumize and AllDebrid libraries on the PS5, downloaded and installed with the controller.**
 
 Debrid Manager is a full-screen app on the PS5 home screen. Sign in to your debrid accounts, browse what is in your cloud, download it to the console and install it, without a PC or a phone page in between. Downloads run in a background service, so they carry on when you close the app or start a game.
 
@@ -13,7 +13,7 @@ Debrid Manager is a full-screen app on the PS5 home screen. Sign in to your debr
 
 ## What it does
 
-- **Made for the controller.** The whole app is driven with the controller, and the buttons you can press are always shown at the bottom of the screen. The left menu moves with up and down, and L1 and R1 switch the pages of Settings.
+- **Made for the controller.** The whole app is driven with the controller, and the buttons you can press are always shown at the bottom of the screen. The left menu shows only the services you are signed in to; it moves with up and down, and L1 and R1 switch the pages of Settings.
 - **Your whole library, loaded for you.** The cloud library of each connected service loads by itself, page after page, and keeps itself current while you look at it, so new downloads show up. There is no Load more button. Search it, sort it by title, size or date, and narrow it with PS4, PS5, FPKG, PKG and PPSA filters (these look at names, they do not check a package). L2 and R2 move a screen at a time. Go to top and Refresh library are in OPTIONS.
 - **Sign in without typing.** Scan the QR code on the screen with a phone and approve it there.
 - **Downloads that keep going.** Download one file or a whole item. Downloads continue with the app closed. On the author's wired PS5 a 17.4 GB package finished in 190 seconds, about 91 MB/s, with the app closed. Your speed depends on the provider, your network and the storage you save to.
@@ -27,7 +27,7 @@ Debrid Manager is a full-screen app on the PS5 home screen. Sign in to your debr
 - A jailbroken PS5 that runs homebrew, set up the usual way (kstuff or HEN).
 - An ELF loader listening on port 9021, such as elfldr or etaHEN. The app uses it to start its background service, so it should be running before you open the app. If none answers, the app says so, offers a **Getting started** page and carries on by itself once one does. Payload Manager can load the service at start instead ([how](docs/GETTING-STARTED.md#no-payload-loader)).
 - [ShadowMountPlus](https://github.com/drakmor/shadowMountPlus). It puts the app on the home screen, and it is what installs game folders and disk images and does auto-install. Packages can still be installed through the console's installer without it.
-- An account with TorBox, Real-Debrid or Premiumize. The subscription is separate from this app.
+- An account with TorBox, Real-Debrid, Premiumize or AllDebrid. The subscription is separate from this app.
 
 ## Install
 
@@ -70,4 +70,4 @@ Debrid Manager is a fork of [TorBox for PS5](https://github.com/roieeedouek/torb
 
 Debrid Manager is MIT licensed ([LICENSE](LICENSE)). The lines that still come from TorBox for PS5, which was published without a licence, stay with their authors; [NOTICE](NOTICE) lists where they are, together with the UnRAR notice. The credits and the licences of the libraries and the interface kit it uses are in the [technical reference](docs/TECHNICAL.md#credits-and-license). The app lists them under Settings, About.
 
-Debrid Manager is not affiliated with or endorsed by Sony, TorBox, Real-Debrid or Premiumize.
+Debrid Manager is not affiliated with or endorsed by Sony, TorBox, Real-Debrid, Premiumize or AllDebrid.

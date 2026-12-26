@@ -33,7 +33,7 @@ Effects signal state only: focus, activity and completion.
 
 ## The shell and the controller
 
-A left rail lists TorBox, Real-Debrid, Premiumize, Downloads, Install and Settings. The status strip at the top shows the section, the service state, the free space of the download folder and the active transfers with their combined speed. The hint bar at the bottom always shows what each button does in the current context.
+A left rail lists the services the console is signed in to (in the order TorBox, Real-Debrid, Premiumize, AllDebrid), a line, and Downloads, Install and Settings. Without a service there is no line, and the app opens Settings → Accounts under **Connect a service**. Items close up: there are no gaps and no greyed-out services. Signing in adds the item at once, signing out removes it, and a slow or unreachable service never does. The list of the last run is shown until the service has answered. A dot appears only when something is wrong: the service no longer accepts the sign-in. Which items there are, where the app starts and when it moves by itself is worked out in one place, `core/rail.cpp`. The status strip at the top shows the section, the service state, the free space of the download folder and the active transfers with their combined speed. The hint bar at the bottom always shows what each button does in the current context.
 
 | Button | Does |
 | --- | --- |
@@ -48,7 +48,7 @@ A left rail lists TorBox, Real-Debrid, Premiumize, Downloads, Install and Settin
 
 ## One item model
 
-TorBox torrents, web downloads and usenet share a library. Real-Debrid torrents and download history share another. Premiumize cloud objects use the same item summary and file view as TorBox, with overall size, file count, Download all and per-file actions. A provider-side container packages the files of an item; there is no cloud folder navigation.
+TorBox torrents, web downloads and usenet share a library. Real-Debrid torrents and download history share another, and so do AllDebrid torrents and saved links. Premiumize cloud objects use the same item summary and file view as TorBox, with overall size, file count, Download all and per-file actions. A provider-side container packages the files of an item; there is no cloud folder navigation.
 
 Premiumize group inventories are cached and loaded with at most two metadata requests in flight. Internal paths are flattened in the file list and retained by Download all. Totals include all included files. Missing sizes remain unavailable; failed, cyclic or oversized inventories cannot be presented as complete. Finished transfers are reconciled with cloud items using stable container and file IDs.
 

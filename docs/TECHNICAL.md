@@ -9,7 +9,7 @@ Two programs make up Debrid Manager, and a small helper that the service starts 
 
 - **The title** (`PPSA83626`, `title/`): the full-screen interface. It draws the screens, takes the controller and
   nothing else. It never downloads, never holds a provider credential and never writes `/data/debrid-manager`.
-  Its own state is a few preferences (sort order, filters, Reduce motion) in its save data.
+  Its own state is a few preferences (sort order, filters, Reduce motion, which services the list on the left showed last).
 - **The service** (`debrid-manager.elf`, `src/`): a resident payload that owns the queue, transfers, extraction,
   direct installs, installs through ShadowMountPlus, the provider requests and link refresh, the credentials and the
   title's updates. Provider resolution stays here so that retries and resumed downloads work while the title is
@@ -33,8 +33,8 @@ and every call it makes is in this table, with the tests, ShadowMountPlus's use 
 | Route | What it is for |
 |---|---|
 | `GET health` | the service is there, its version, protocol, port and when the title was last seen |
-| `GET status` | which services are signed in and who the user is, the default folder |
-| `GET list`, `GET rd/*`, `GET pm/*` | the libraries (TorBox, Real-Debrid, Premiumize) |
+| `GET status` | which services are signed in and who the user is (see *The account status*), the default folder |
+| `GET list`, `GET rd/*`, `GET pm/*`, `GET ad/*` | the libraries (TorBox, Real-Debrid, Premiumize, AllDebrid) |
 | `GET/POST signin`, `POST signin/cancel`, `POST logout` | device-code sign-in |
 | `POST download`, `POST install`, `POST install/check`, `POST install/answer`, `POST stream`, `GET streams`, `POST stream/remove`, `POST stream/clear` | downloads and direct installs |
 | `POST installer/attach` | the installer helper only, with its one-time key (see *Direct install*) |
@@ -65,6 +65,24 @@ On the console the live title is `/data/homebrew/PPSA83626`; during an update th
 `.PPSA83626.staged` and keeps `.PPSA83626.previous`.
 
 ## Services in detail
+
+### The account status
+
+`GET status` answers at once from what the console knows, and never waits for a service. `src/accounts.c` asks each service in
+the background who the user is, and keeps the answer. For each service `providers.<id>` holds:
+
+| Field | Meaning |
+|---|---|
+| `logged_in` | a sign-in is stored on the console. The app lists a service on the left when this is true, and only then |
+| `refused` | the service rejected the stored key itself. Only signing in again helps; the app says so and offers it |
+| `user` | who the user is, or `null` until the service has said so |
+| `user_error` | why that is not known, in readable words; empty while the service is still being asked |
+
+`refused` is set only by an answer about the key: HTTP 401 from TorBox, HTTP 401 from Real-Debrid after renewing the token also
+failed, "authentication failed" from Premiumize, `AUTH_BAD_APIKEY` or `AUTH_MISSING_APIKEY` from AllDebrid. A failed connection, a
+403, an ended subscription or a blocked address never sets it: the service stays as it was, with its own message. An answer that
+accepts the key clears it. `GET signin` has `finished`: this sign-in has stored its key (when signing in again, `logged_in` is
+already true because of the old one).
 
 ### TorBox
 
@@ -104,6 +122,24 @@ On the console the live title is `/data/homebrew/PPSA83626`; during an update th
   limit reached".
 - Not included: adding transfers. Do that on premiumize.me.
 
+### AllDebrid
+
+- The sign-in is AllDebrid's PIN: the QR code opens alldebrid.com with the PIN filled in, and approving it there hands the console a
+  key of its own. No client ID is needed. The key can be removed on alldebrid.com, under the account's API keys.
+- AllDebrid answers with HTTP 200 also when it refuses something, so the app goes by the error code in the answer, never by the
+  HTTP status, and shows it as text, for example "This needs a premium AllDebrid account" or "AllDebrid does not allow this
+  connection (VPN or server)".
+- *Torrents* and *saved links* are one library, newest first. AllDebrid gives the whole list at once: page 1 asks for it, the other
+  pages come from memory. What is in a torrent is a separate question, asked for 50 torrents at a time and remembered, because a
+  finished torrent does not change. A list waits at most 10 seconds for that; what is missing comes with the next one, or when the
+  torrent is opened.
+- A file's direct link is asked for when its download or install starts, and again on every retry; none is kept on disk. A file that
+  AllDebrid still has to prepare is asked for every 5 seconds: a download or a queued install waits up to 2 minutes for it, and a
+  package that was just chosen says after 12 seconds that it is not ready yet.
+- All calls share one queue of 8 a second, below AllDebrid's limits of 12 a second and 600 a minute. HTTP 429 and 503 hold every
+  call back.
+- Not included: adding torrents or links, and choosing between the qualities of a streaming video. Do that on alldebrid.com.
+
 ## Speed
 
 Measured on the console (firmware 13.60) on the owner's network:
@@ -118,7 +154,10 @@ Measured on the console (firmware 13.60) on the owner's network:
 This is about downloads. Direct installs find their own number (see *Direct install*).
 
 **16 connections (or *Auto*, which ends up at 16) is the best setting.** Real-Debrid is already at its best with 8.
-The server you get matters more than the setting. Premiumize was not measured.
+The server you get matters more than the setting.
+
+Whatever the setting is, a download never uses more connections than were measured on the console without one refused request:
+8 for Premiumize, and 6 for AllDebrid, which has not been measured yet. Real-Debrid says itself how many a file may have.
 
 - The console gives sockets a 64 KiB receive buffer by default, which held one connection at about 1.2 MB/s. The
   app asks for up to 2 MiB; the console grants 512 KiB.
@@ -174,6 +213,7 @@ service that is asked too much stops answering, or limits the account.
 | TorBox | 16 | 32 to 64 MiB |
 | Premiumize | 8 | 128 MiB |
 | Real-Debrid | 8 | 32 to 64 MiB |
+| AllDebrid (not measured yet) | 6 | 8 MiB |
 | any other server | 6 | 4 to 32 MiB |
 
 With fewer it finds out by itself what is best (`tuner` in `src/stream.c`):
@@ -273,6 +313,7 @@ to another folder, unpacking and the offer of another drive (`src/dl.c`, `src/ex
 /data/debrid-manager/realdebrid-token.txt    Real-Debrid access token (unencrypted, mode 600)
 /data/debrid-manager/realdebrid-refresh.txt  what renews that token (unencrypted, mode 600)
 /data/debrid-manager/premiumize-token.txt    Premiumize access token (unencrypted, mode 600)
+/data/debrid-manager/alldebrid-key.txt       AllDebrid API key (unencrypted, mode 600)
 /data/debrid-manager/server.lock             which copy of the server runs (its process number)
 /data/debrid-manager/queue.tsv               unfinished downloads: ids, folders and hoster links; never keys or direct links
 /data/debrid-manager/settings.txt            connections, files at a time
@@ -820,10 +861,11 @@ At release time `payloads.json` is regenerated from the exact release ELF (`tool
 
 ## Tests and code map
 
-`tests/mock_torbox.py` imitates the TorBox, Real-Debrid and Premiumize APIs, the three device code sign-ins and
+`tests/mock_torbox.py` imitates the TorBox, Real-Debrid, Premiumize and AllDebrid APIs, the four sign-ins with a code and
 GitLab's release list (with its redirecting asset addresses and uploads), and serves test files with Range support, broken connections, throttling and errors.
 `tests/test_host.sh` runs the PC build against it: signing in to each service with a device code, Real-Debrid's
-token renewal, Premiumize's cloud, transfers and hoster links, rest mode (the service's socket reopened, a running
+token renewal, Premiumize's cloud, transfers and hoster links, AllDebrid's torrents, saved links and links that are prepared
+first, the account status (slow, refused and unreachable services), rest mode (the service's socket reopened, a running
 download finishing, a download that waited to retry asking for a new link), a new copy replacing the running one,
 lists and paging, the folder browser, single and multi-connection downloads, resume after pause and after a
 restart, readable errors, partial files kept when a server misbehaves, in-order USB writes, the log (no secrets in
@@ -841,13 +883,15 @@ download speeds above were measured on a console.
 ```
 src/main.c       start-up: one copy at a time, stopping an older server
 src/httpd.c      small HTTP/1.1 server (a thread per connection); reopens its socket after rest mode; stop signals
-src/api.c        JSON API: health, status, signin, logout, list, rd/*, pm/*, dirs, mkdir, download, jobs/*, settings,
+src/api.c        JSON API: health, status, signin, logout, list, rd/*, pm/*, ad/*, dirs, mkdir, download, jobs/*, settings,
                  sha256, title/update, installs/*, quit; no page (`/` is a 404)
 src/signin.c     signing in with a device code: asking each service, polling, storing the key
 src/net.c        providers, key storage, HTTPS client (libcurl), socket tuning
 src/torbox.c     TorBox client and its part of the sign-in
 src/realdebrid.c Real-Debrid client, its sign-in and the token renewal
 src/premiumize.c Premiumize client and its part of the sign-in
+src/alldebrid.c  AllDebrid client and its part of the sign-in
+src/accounts.c   who is signed in where, asked in the background; which sign-in is no longer accepted
 src/dl.c         queue and downloads: curl_multi on one thread, connection control, link refresh, resume
 src/stream.c     serves a package to the console's installer: reads ahead from the service, renews its link
 src/tbservers.c  TorBox's download servers: which one to try when one does not answer
@@ -875,6 +919,8 @@ APIs used:
   `/rest/1.0/user`, `/torrents`, `/torrents/info/{id}`, `/downloads`, `/unrestrict/link`.
 - Premiumize: `POST /token` (sign-in); `/api/account/info`, `/api/folder/list`, `/api/item/details`,
   `/api/transfer/list`, `/api/transfer/directdl`.
+- AllDebrid: `/v4.1/pin/get`, `/v4/pin/check` (sign-in); `/v4/user`, `/v4.1/magnet/status`, `/v4/magnet/files`, `/v4/user/links`,
+  `/v4/link/unlock`, `/v4/link/delayed`.
 - GitLab: the latest releases of this project (update check, `api/v4/projects/90242554/releases`) and its assets `PPSA83626.zip`, `PPSA83626.zip.sha256` and `SHA256SUMS`, from gitlab.com only.
 - ShadowMountPlus: `POST /api/v1/scan` with `{"reset_attempts":true}` after a title update (best effort); for installing:
   `version`, `packages`, `packages/icon`, `packages/queue`, `sources/install`, `games/info`,

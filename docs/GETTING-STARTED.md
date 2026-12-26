@@ -11,7 +11,7 @@ Have a jailbroken PS5 with these running:
 - a **payload loader** that accepts ELF files on port 9021 (for example elfldr or etaHEN). The app uses it to start the background service, and the service uses it to install packages, so the loader must be running before you open the app. After a console restart, start the loader first.
 - **ShadowMountPlus**, which puts homebrew titles from `/data/homebrew` on the home screen. The Install screen uses it too. Without it, `.pkg` files can still be installed through the console's own installer, but game folders and disk images need it.
 
-You also need a network connection and at least one TorBox, Real-Debrid or Premiumize account. A phone is handy for approving the sign-in, but nothing is typed or opened on it except the code.
+You also need a network connection and at least one TorBox, Real-Debrid, Premiumize or AllDebrid account. A phone is handy for approving the sign-in, but nothing is typed or opened on it except the code.
 
 ## Install the app
 
@@ -53,10 +53,12 @@ You can also let Payload Manager do it: add Debrid Manager to Payload Manager an
 
 ## Connect a service
 
-1. Open **Settings → Accounts** (or choose **Sign in** on a service's own screen, which takes you there).
-2. Pick TorBox, Real-Debrid or Premiumize and press ✕ to sign in. A card shows a QR code and a short code.
+1. Without an account the app opens on **Connect a service** by itself. To add another one later, open **Settings → Accounts**.
+2. Pick TorBox, Real-Debrid, Premiumize or AllDebrid and press ✕ to sign in. A card shows a QR code and a short code.
 3. Scan the QR code with a phone, or open the address shown on a phone or PC and type the code. Approve access on the service's site.
-4. The card shows a check mark when the service is connected. Repeat for other accounts.
+4. The card shows a check mark when the service is connected, and the service appears in the list on the left. After your first account, **Done** opens its library. Repeat for other accounts.
+
+The list on the left holds only the services you are signed in to. If a service no longer accepts the sign-in, it stays in the list with a red dot, and its screen takes you to **Settings → Accounts** to sign in again.
 
 The code expires after a short time; choose **Try again** for a new one. Signing out of one service leaves the others connected, and asks first. Credentials are stored on the console; see [Security notes](TECHNICAL.md#security-notes).
 
@@ -87,6 +89,6 @@ Version 2.0 replaces the web page that older versions served in the console brow
 - Your accounts, queue and settings stay in `/data/debrid-manager` and carry over. Downloads stay in their folders.
 - The app now carries the matching service and replaces an older running one by itself. **Settings → Service and updates** can still install a newer service through Payload Manager's source.
 
-If you are coming from TorBox for PS5 1.2.0 or earlier, stop its server first and remove its old tile if installed. Debrid Manager moves the old app data to `/data/debrid-manager` on first start, including queue and settings. Premiumize takes the place of AllDebrid, and the account sign-in flow changes to device codes.
+If you are coming from TorBox for PS5 1.2.0 or earlier, stop its server first and remove its old tile if installed. Debrid Manager moves the old app data to `/data/debrid-manager` on first start, including queue and settings. The account sign-in flow changes to device codes.
 
 Next: [find and manage downloads](USER-GUIDE.md).

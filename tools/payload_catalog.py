@@ -22,7 +22,7 @@ catalog = {
         "version": tag[1:],
         "last_update": datetime.date.today().isoformat(),
         "checksum": hashlib.sha256(payload.read_bytes()).hexdigest(),
-        "description": "Browse and download files from TorBox, Real-Debrid and Premiumize on PS5.",
+        "description": "Browse and download files from TorBox, Real-Debrid, Premiumize and AllDebrid on PS5.",
         "category": "Tools",
         "author": "JohninNL",
         "source": repo,
