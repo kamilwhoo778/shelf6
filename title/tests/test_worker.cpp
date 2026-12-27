@@ -795,6 +795,8 @@ TEST(worker_against_the_fake_service_over_real_sockets) {
 		got.insert(got.end(), r.begin(), r.end());
 		return !got.empty();
 	}));
+	if (got.empty())   // too late (a busy computer): the check above says so
+		return;
 	CHECK_EQ(got[0].id, id);
 	CHECK(got[0].reply.ok);
 	CHECK_EQ(got[0].reply.json.str("body"), std::string("k=v"));
