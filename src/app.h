@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define APP_NAME "Debrid Manager" // shown in the title, the page and the notifications
-#define APP_VERSION "2.3.1"
+#define APP_VERSION "2.4.0"
 #define DM_PROTOCOL 1 // the version of the loopback API the title and this service agree on
 #define APP_TITLE_ID "PPSA83626"
 #define APP_REPO "johninnld/debrid-manager-ps5" // the project on gitlab.com whose releases the update check reads
@@ -138,6 +138,9 @@ void accounts_json(int prov, sbuf *out); // "logged_in":bool,"user":{...}|null,"
 
 // ---- TorBox (torbox.c) ----
 void tb_init(void);
+int tb_web_add(const char *link, sbuf *result, char *err, size_t errlen);
+int tb_web_cached(const char *link);
+void tb_web_status(long long id, sbuf *result);
 int tb_get(const char *path_and_query, const char *key, sbuf *body, char *err, size_t errlen);
 int tb_get_public(const char *path_and_query, long timeout_ms, sbuf *body); // without an account; the HTTP status, 0 = no answer
 // Validates key with user/me: 1 valid (user gets {"name","plan","expires"}), 0 the key was rejected, -1 any other answer or none.
@@ -162,7 +165,7 @@ int rd_info(const char *id, sbuf *out, char *err, size_t errlen);
 // Hoster link -> direct download URL (+ file name, max chunks). *permanent: retrying will not help.
 // Adds a magnet and selects all files (search). id gets the torrent id; select_err gets a selectFiles failure. 0 ok.
 int rd_search_add(const char *magnet, char *id, size_t idlen, char *select_err, size_t sellen, char *err, size_t errlen);
-int rd_unrestrict(const char *link, char *url, size_t urllen, char *name, size_t namelen, int *chunks, int *permanent,
+int rd_unrestrict(const char *link, char *url, size_t urllen, char *name, size_t namelen, int *chunks, long long *filesize, int *permanent,
                   char *err, size_t errlen);
 
 // ---- Premiumize (premiumize.c) ----
@@ -178,7 +181,8 @@ int pm_list(const char *what, const char *id, sbuf *out, char *err, size_t errle
 int pm_file_link(const char *id, char *url, size_t urllen, char *name, size_t namelen, int *permanent, char *err,
                  size_t errlen);
 // A hoster link -> what Premiumize would download for it: out gets {"ok":true,"content":[{"path","size"}]}.
-int pm_directdl(const char *link, sbuf *out, char *err, size_t errlen);
+int pm_directdl(const char *link, int gfs, sbuf *out, char *err, size_t errlen);
+int pm_energy_link(const char *url);
 // The direct download link for entry idx (0-based) of that answer (+ file name).
 // Adds a magnet to the user's cloud (search): starts a transfer, id gets the transfer's id. 0 ok.
 int pm_search_add(const char *magnet, char *id, size_t idlen, char *err, size_t errlen);
@@ -200,7 +204,7 @@ int ad_files(const char *id, sbuf *out, char *err, size_t errlen); // one torren
 // most, while keep_on(ud) says so (NULL: until the service stops). keep_on is called only then, first at once and then every 100 ms.
 // 0 ok, -1 with err ("" when keep_on ended it); *permanent: trying again will not help.
 int ad_unlock(const char *link, int wait_s, int (*keep_on)(void *), void *ud, char *url, size_t urllen, char *name, size_t namelen,
-              int *permanent, char *err, size_t errlen);
+              long long *filesize, int *permanent, char *err, size_t errlen);
 #define AD_PREPARING "AllDebrid is preparing this file" // what is said meanwhile
 #define AD_PATIENT_S 120 // how long a download or an install in the queue waits for that
 #define AD_PRESSED_S 12  // ... and someone who just pressed a button: the app gives up after 20
@@ -414,7 +418,7 @@ int http_send_raw(int fd, const void *data, size_t len); // 0 = all sent
 void api_handle(http_req *req);
 
 // ---- streaming to the PS5 package installer (stream.c) ----
-// Where a package comes from: a link as /api/install takes it (kind rd, pm, pmfile, ad, url or a TorBox kind), or, with local,
+// Where a package comes from: a link as /api/install takes it (kind rd, pm, pmgfs (index:link), pmfile, ad, url or a TorBox kind), or, with local,
 // a file on this console (link is its path).
 typedef struct {
     char kind[12], *link, name[256];
@@ -423,7 +427,7 @@ typedef struct {
     int (*keep_on)(void *); // ... while this says so (see ad_unlock); may be NULL
     void *ud;
 } inst_source;
-// Makes a link servable at /stream/<token>/<name> (kind rd, pm, pmfile, ad, url, or a TorBox kind with link "item:file");
+// Makes a link servable at /stream/<token>/<name> (kind rd, pm, pmgfs (index:link), pmfile, ad, url, or a TorBox kind with link "item:file");
 // name may be NULL (the provider's or the link's name). out gets the stream as JSON, token_out (33) its token.
 int stream_create(const char *kind, const char *link, const char *name, sbuf *out, char *token_out, char *err,
                   size_t errlen);

@@ -90,6 +90,7 @@ struct Entry {
 	std::string host;          // Real-Debrid history: where the link came from
 	// the files the list itself carried: TorBox. Others fill in from the details (Real-Debrid) or the group
 	std::vector<FileEntry> files;
+	bool hosted = false;      // temporary Browse inventory, resolved from a host link
 	bool has_files = false;    // `files` is the provider's own list
 	// Real-Debrid torrents
 	std::vector<std::string> links;
@@ -118,6 +119,8 @@ int64_t reply_total(const json::Value &reply);
 std::optional<Entry> ready_transfer(Provider provider, const json::Value &info);
 // Is the entry ready to list? (web: libraryReady)
 bool library_ready(const Entry &e);
+std::optional<Entry> hoster_entry(Provider provider, const std::string &key, const std::string &title,
+                                  const std::string &link, const json::Value &response);
 
 // ---------- sorting and search ----------
 

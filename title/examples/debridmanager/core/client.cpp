@@ -137,6 +137,15 @@ Request ad_files(const std::string &id) { return get_request("ad/files?id=" + en
 Request pm_folder(const std::string &id) { return get_request(id.empty() ? "pm/folder" : "pm/folder?id=" + encode_component(id), kLongTotalMs); }
 Request pm_transfers() { return get_request("pm/transfers", kLongTotalMs); }
 Request pm_search(const std::string &query) { return get_request("pm/search?q=" + encode_component(query), kLongTotalMs); }
+// Keep slow hoster requests off the polling thread.
+static Request in_own_lane(Request r) {
+	r.own_lane = true;
+	return r;
+}
+Request web_status(const std::string &id) { return in_own_lane(post_request("browse/web-status", {{"id", id}}, kLongTotalMs)); }
+Request browse_hoster(const std::string &provider, const std::string &url, bool cache) {
+	return in_own_lane(post_request(cache ? "browse/web-cache" : "browse/hoster", {{"provider", provider}, {"url", url}}, kSearchAddTotalMs));
+}
 Request pm_unlock(const std::string &url) { return get_request("pm/unlock?url=" + encode_component(url), kLongTotalMs); }
 
 Request search(const std::string &query, const std::string &platform, const std::string &provider, bool fresh) {
@@ -224,10 +233,6 @@ Request stream_remove(const std::string &id, bool force) {
 Request streams_clear() { return post_request("stream/clear", {}); }
 
 // Signing in: what the card waits for must not wait behind a list that a provider is slow to give
-static Request in_own_lane(Request r) {
-	r.own_lane = true;
-	return r;
-}
 Request signin_status(const std::string &provider) { return in_own_lane(get_request("signin?provider=" + encode_component(provider))); }
 Request signin_start(const std::string &provider) { return in_own_lane(post_request("signin", {{"provider", provider}}, kLongTotalMs)); }
 Request signin_cancel(const std::string &provider) { return in_own_lane(post_request("signin/cancel", {{"provider", provider}})); }

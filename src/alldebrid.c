@@ -697,7 +697,7 @@ static int wait_prepared(long long id, int64_t until, int (*keep_on)(void *), vo
 }
 
 int ad_unlock(const char *link, int wait_s, int (*keep_on)(void *), void *ud, char *url, size_t urllen, char *name, size_t namelen,
-              int *permanent, char *err, size_t errlen) {
+              long long *filesize, int *permanent, char *err, size_t errlen) {
     const int64_t until = plat_now_ms() + (int64_t)wait_s * 1000;
     *permanent = 0;
     url[0] = 0;
@@ -718,6 +718,7 @@ int ad_unlock(const char *link, int wait_s, int (*keep_on)(void *), void *ud, ch
         const char *d = ad_data(&b);
         const long long prepared = json_num(json_find(d, "delayed"), 0);
         if (name) field(d, "filename", name, namelen);
+        if (filesize) *filesize = json_num(json_find(d, "filesize"), -1);
         if (field(d, "link", url, urllen) && is_web(url)) rc = 0;
         else if (prepared > 0) rc = wait_prepared(prepared, until, keep_on, ud, url, urllen, permanent, err, errlen);
         else if (json_array_first(json_find(d, "streams"))) {

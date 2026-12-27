@@ -1147,7 +1147,7 @@ enum { T_OK, T_STOPPED, T_RETRY, T_FATAL, T_RELINK, T_NOSPACE };
 
 // A link that is turned into a direct one when the download starts, and again when that has expired.
 static int is_hoster(const char *kind) {
-    return !strcmp(kind, "rd") || !strcmp(kind, "pm") || !strcmp(kind, "pmfile") || !strcmp(kind, "ad");
+    return !strcmp(kind, "rd") || !strcmp(kind, "pm") || !strcmp(kind, "pmgfs") || !strcmp(kind, "pmfile") || !strcmp(kind, "ad");
 }
 
 static int transfer(job *j, const char *url, char *err, size_t errlen) {
@@ -1973,17 +1973,24 @@ static int hoster_resolve(job *j, char *url, size_t urllen, char *err, size_t er
     int conns = CONNS_PM;
     const char *link = j->url ? j->url : "";
     int rc;
-    if (!strcmp(j->kind, "pm")) rc = pm_unlock(link, j->file_id, url, urllen, name, sizeof name, permanent, err, errlen);
+    if (!strcmp(j->kind, "pm") || !strcmp(j->kind, "pmgfs")) {
+        rc = pm_unlock(link, j->file_id, url, urllen, name, sizeof name, permanent, err, errlen);
+        if (!rc && !strcmp(j->kind, "pmgfs") && (!pm_energy_link(url) || !strcmp(link, url))) {
+            *permanent = 1;
+            snprintf(err, errlen, "Premiumize could not resolve this host link.");
+            return -1;
+        }
+    }
     else if (!strcmp(j->kind, "pmfile")) rc = pm_file_link(link, url, urllen, name, sizeof name, permanent, err, errlen);
     else if (!strcmp(j->kind, "ad")) {
         conns = CONNS_AD;
-        rc = ad_unlock(link, AD_PATIENT_S, job_waits, j, url, urllen, name, sizeof name, permanent, err, errlen);
+        rc = ad_unlock(link, AD_PATIENT_S, job_waits, j, url, urllen, name, sizeof name, NULL, permanent, err, errlen);
         pthread_mutex_lock(&g_lock);
         if (!strcmp(j->note, AD_PREPARING)) j->note[0] = 0;
         pthread_mutex_unlock(&g_lock);
     } else {
         conns = 0;
-        rc = rd_unrestrict(link, url, urllen, name, sizeof name, &conns, permanent, err, errlen);
+        rc = rd_unrestrict(link, url, urllen, name, sizeof name, &conns, NULL, permanent, err, errlen);
     }
     if (rc) return -1;
     pthread_mutex_lock(&g_lock);

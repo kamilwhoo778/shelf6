@@ -23,7 +23,7 @@ TEST(catalog_defaults_to_ps5_and_feed_verdicts_are_ignored) {
 	auto rows = browse::parse(csv);
 	CHECK_EQ(rows.size(), size_t(4));
 	CHECK(default_platform == Platform::PS5);
-	CHECK_EQ(platforms.size(), size_t(4));
+	CHECK_EQ(platforms.size(), size_t(6));
 	if (rows.size() != 4) return;
 	CHECK_EQ(rows[0].description, "A, \"quoted\"\r\nstory");
 	CHECK_EQ(rows[0].cached | rows[0].checked, 0);
@@ -65,6 +65,183 @@ TEST(platform_tabs_keep_ports_of_the_same_game_and_their_cache_verdicts_separate
 	}
 	CHECK_EQ(std::string(label(rows[4].platform)), "PS3");
 	CHECK_EQ(std::string(label(rows[5].platform)), "PS2");
+}
+
+TEST(vr_tags_are_exact_and_share_the_console_release) {
+	auto csv = source();
+	csv.replace(csv.find("platform,"), 9, "platform,platforms,");
+	size_t at = csv.find('\n') + 1;
+	for (const std::string tags : {"PS5; PSVR2", "PS5; PSVR; PSVR2", "PS5", "PS4; PSVR"}) {
+		csv.insert(at + 4, tags + ",");
+		at = csv.find("\r\nPS", at) + 2;
+	}
+	auto rows = browse::parse(csv);
+	CHECK_EQ(rows.size(), size_t(4));
+	if (rows.size() != 4) return;
+	CHECK(rows[0].on(Platform::PS5) && rows[0].on(Platform::PSVR2) && !rows[0].on(Platform::PSVR));
+	CHECK(rows[1].on(Platform::PSVR) && rows[1].on(Platform::PSVR2));
+	CHECK(rows[3].on(Platform::PSVR) && !rows[3].on(Platform::PSVR2));
+	CHECK(apply_batch(rows, torbox, 0, 4, json::parse("[[],null,null,null]").value));
+	CHECK_EQ(filter(rows, Platform::PSVR2, torbox, "", "", Sort::Name).size(), size_t(1));
+	CHECK(filter(rows, Platform::PSVR, torbox, "", "", Sort::Name).empty());
+	CHECK_EQ(platform_info(rows, Platform::PSVR).releases, size_t(2));
+	CHECK_EQ(platform_info(rows, Platform::PSVR2).releases, size_t(2));
+}
+
+TEST(gfs_links_follow_connected_accounts_without_polluting_torrent_cache) {
+	const std::string csv =
+	    "platform,title,title_id,package_key,link_id,download_url,raw_hostname,link_name,catalog,version,supports_torbox,supports_premiumize,supports_real_debrid,supports_all_debrid\n"
+	    "PS5,Aurora,PPSA12345,p1,1,https://gofile.io/d/demo,gofile.io,Base,pfs,1.0,1,1,0,0\n"
+	    "PS5,Aurora,PPSA12345,p1,2,https://www.mediafire.com/demo,mediafire.com,Update,pfs,1.1,1,1,1,1\n"
+	    "PSVR2,Aurora,PPSA12345,p2,3,https://archive.org/demo,archive.org,Part 1,psvr2,1.0,1,0,0,0\n"
+	    "PSVR2,Aurora,PPSA12345,p2,4,https://archive.org/demo2,archive.org,Part 2,psvr2,1.0,1,0,0,0\n"
+	    "PS5,Other,PPSA12346,p3,5,https://archive.org/x,archive.org,No,fpkg,1,0,0,0,0\n"
+	    "PS5,Other,PPSA12346,p3,6,https://mega.nz/file/invalid,mega.nz,No,fpkg,1,1,1,1,1\n"
+	    "PS5,Other,PPSA12346,p3,7,https://example.com/x,mediafire.com,No,fpkg,1,1,1,1,1\n";
+	auto links = parse_gfs(csv);
+	CHECK_EQ(links.size(), size_t(4));
+	if (links.size() != 4) return;
+	CHECK(links[0].queued(lib::Provider::Premiumize));
+	CHECK(!links[1].queued(lib::Provider::Premiumize));
+	CHECK(links[1].queued(lib::Provider::TorBox));
+	CHECK(!links[1].queued(lib::Provider::RealDebrid));
+	CHECK(!links[1].queued(lib::Provider::AllDebrid));
+	CHECK(!host_link("https://gofile.io@other.example/path", "gofile.io"));
+	CHECK(!host_link("http://gofile.io/path", "gofile.io"));
+	CHECK(parse_gfs(csv + "PSVR,\"broken").empty());
+	CHECK(filter(links, Platform::PS5, 0, "", "", Sort::Name).empty());
+	CHECK(filter(links, Platform::PSVR2, 0, "", "", Sort::Name, real_debrid).empty());
+	const auto vr = filter(links, Platform::PSVR2, gfs_only, "", "", Sort::Name, torbox);
+	CHECK_EQ(vr.size(), size_t(1));
+	if (!vr.empty()) CHECK_EQ(vr[0].releases.size(), size_t(2));
+	auto rows = browse::parse(source());
+	append_gfs(rows, std::move(links));
+	CHECK_EQ(rows[4].id, rows[0].id);
+	CHECK_EQ(rows[4].description, rows[0].description);
+	CHECK(rows[4].hash.empty());
+	CHECK(!apply_batch(rows, torbox, 3, 2, json::parse("[[],[]]").value));
+	CHECK_EQ(rows[3].checked, 0);
+	CHECK(filter(rows, Platform::PS5, torbox, "", "", Sort::Name, torbox).empty());
+	auto rd = filter(rows, Platform::PS5, gfs_only | real_debrid, "update", "", Sort::Name, 15);
+	CHECK_EQ(rd.size(), size_t(1));
+	if (rd.size() == 1) {
+		CHECK(rd[0].releases == std::vector<size_t>{5});
+		CHECK_EQ(rd[0].supported, real_debrid);
+	}
+	CHECK_EQ(filter(rows, Platform::PS5, torrents_only, "", "", Sort::Name, 15).size(), size_t(2));
+}
+
+TEST(multipart_gfs_release_preserves_the_alias_order_and_separate_mirror) {
+	const std::string header = "platform,title,title_id,package_key,link_id,link_name,raw_hostname,download_url,download_urls,part_count,is_multipart,hoster_key,hoster_domains,supports_torbox,supports_premiumize,supports_real_debrid,supports_all_debrid\n";
+	const std::string base = "PSVR2,Example,PPSA12345,same,";
+	const std::string host = ",vikingfile,vik1ngfile.site; vikingfile.com,1,0,0,0\n";
+	const std::string one = "https://vikingfile.com/f/part1", two = "https://vik1ngfile.site/f/part2";
+	const std::string mirror = base + R"(11,Viki mirror,vik1ngfile.site,https://vik1ngfile.site/f/mirror,"[""https://vik1ngfile.site/f/mirror""]",1,0)" + host;
+	const auto csv = header + base + R"(10,Viki,vikingfile.com,https://vikingfile.com/f/part1,"[""https://vikingfile.com/f/part1"",""https://vik1ngfile.site/f/part2""]",2,1)" + host + mirror;
+	const auto rows = parse_gfs(csv);
+	CHECK_EQ(rows.size(), size_t(2));
+	if (rows.size() != 2) return;
+	CHECK(rows[0].links == (std::vector<std::string>{one, two}));
+	CHECK(rows[0].key(0) != rows[0].key(1));
+	CHECK_EQ(rows[1].links.size(), size_t(1));
+	const auto games = filter(rows, Platform::PSVR2, gfs_only, "", "", Sort::Name, torbox);
+	CHECK_EQ(games.size(), size_t(1));
+	if (!games.empty()) CHECK_EQ(games.front().releases.size(), size_t(2));
+	const auto legacy = header +
+	    base + "12,Viki pt.2,vik1ngfile.site," + two + ",,1,0" + host +
+	    mirror + base + "10,Viki pt.1,vikingfile.com," + one + ",,1,0" + host;
+	auto grouped = parse_gfs(legacy);
+	CHECK_EQ(grouped.size(), size_t(2));
+	if (grouped.size() == 2) {
+		CHECK_EQ(grouped.back().name, "Viki");
+		CHECK(grouped.back().links == rows[0].links);
+	}
+	for (const auto &replace : {std::pair{"2,1,vikingfile", "3,1,vikingfile"},
+	                           std::pair{"vik1ngfile.site/f/part2", "other.invalid/f/part2"},
+	                           std::pair{"vik1ngfile.site/f/part2", "vikingfile.com/f/part1"}}) {
+		auto broken = csv;
+		broken.replace(broken.find(replace.first), std::string(replace.first).size(), replace.second);
+		const auto parsed = parse_gfs(broken);
+		CHECK_EQ(parsed.size(), size_t(1));
+		if (!parsed.empty()) CHECK_EQ(parsed[0].name, "Viki mirror");
+	}
+}
+
+TEST(mega_uses_the_exported_support_flag_and_requires_a_key) {
+	const std::string header = "platform,title,title_id,package_key,link_id,link_name,raw_hostname,download_url,supports_torbox,supports_premiumize,supports_real_debrid,supports_all_debrid\n";
+	for (const std::string flag : {"0", "1"}) {
+		auto rows = parse_gfs(header + "PSVR,Example,CUSA12345,one,1,Mega,mega.nz,https://mega.nz/file/demo#key,1,1,1," + flag + "\n"
+		                              "PSVR,Example,CUSA12345,one,2,Mega,mega.nz,https://mega.nz/file/missing,1,1,1,1\n");
+		CHECK_EQ(rows.size(), size_t(1));
+		CHECK_EQ(filter(rows, Platform::PSVR, gfs_only, "", "", Sort::Name, all_debrid).size(), size_t(flag == "1"));
+	}
+}
+
+TEST(web_download_rechecks_the_existing_id_and_processing_is_not_ready) {
+	WebDownload web{"105"};
+	CHECK(web.due(0));
+	web.begin();
+	CHECK(!web.due(5000));
+	web.finish(1000, true);
+	CHECK(!web.due(3999));
+	CHECK(web.due(4000));
+	web.begin();
+	web.finish(4300, true);
+	CHECK(!web.due(12299));
+	CHECK(web.due(12300));
+	web.begin();
+	web.finish(13000, true);
+	CHECK(!web.due(90000));
+	CHECK_EQ(api::web_status(web.id).path, "browse/web-status");
+	CHECK_EQ(encode_form(api::web_status(web.id).form), "id=105");
+	CHECK_EQ(api::browse_hoster("torbox", "https://archive.org/demo", true).path, "browse/web-cache");
+	CHECK(api::browse_hoster("torbox", "https://archive.org/demo").total_ms > 60000);
+	const auto finished = json::parse(R"({"data":{"id":105,"download_finished":true,"download_state":"processing","files":[{"id":2,"name":"file.pkg"}]}})").value;
+	CHECK(!lib::hoster_entry(lib::Provider::TorBox, "gfs:105", "Example", "", finished));
+	web.opened = true;
+	CHECK(!web.due(99000));
+}
+
+TEST(hosted_files_use_the_library_install_and_download_plans) {
+	using P = lib::Provider;
+	const auto direct = json::parse(R"({"content":[{"path":"sample.pkg","size":12345}]})").value;
+	const std::string url = "https://1fichier.com/?demo";
+	for (P provider : {P::RealDebrid, P::AllDebrid, P::Premiumize}) {
+		auto e = lib::hoster_entry(provider, "gfs:1", "Example", url, direct);
+		CHECK(e.has_value());
+		if (!e) continue;
+		auto inv = lib::inventory_of(*e);
+		const auto actions = lib::library_actions(*e, inv);
+		CHECK(actions[0].what == lib::ActSpec::What::Install);
+		const auto plan = lib::plan_install_file(*e, inv, 0);
+		CHECK(plan.ok);
+		if (!plan.ok) continue;
+		const auto &s = plan.installs[0];
+		CHECK_EQ(s.kind, provider == P::Premiumize ? "pmgfs" : provider == P::AllDebrid ? "ad" : "rd");
+		CHECK_EQ(s.url, url);
+		CHECK_EQ(s.name, "sample.pkg");
+		CHECK_EQ(lib::plan_download_file(*e, inv, 0).jobs[0].url, url);
+	}
+	const auto mixed = json::parse(R"({"content":[{"path":"docs.zip","size":4},{"path":"a/patch.pkg","size":7}]})").value;
+	auto pm = lib::hoster_entry(P::Premiumize, "gfs:2", "Package", url, mixed);
+	CHECK(pm.has_value());
+	if (!pm) return;
+	auto inv = lib::inventory_of(*pm);
+	CHECK(!lib::plan_install_all(*pm, inv).ok);
+	CHECK(!lib::plan_install_file(*pm, inv, 0).ok);
+	CHECK_EQ(lib::plan_install_file(*pm, inv, 1).installs[0].file_id, "1");
+	CHECK_EQ(lib::plan_download_all(*pm, inv).jobs[1].file_id, "1");
+	CHECK(!lib::hoster_entry(P::TorBox, "gfs:1", "Game", url, json::parse(R"({"added":true})").value));
+	const auto web = json::parse(R"({"data":{"id":157,"download_present":true,"files":[{"id":11,"name":"ready.pkg","size":12}]}})").value;
+	auto tb = lib::hoster_entry(P::TorBox, "gfs:1", "Game", url, web);
+	CHECK(tb.has_value());
+	if (!tb) return;
+	auto plan = lib::plan_install_file(*tb, lib::inventory_of(*tb), 0);
+	CHECK(plan.ok);
+	if (!plan.ok) return;
+	CHECK_EQ(plan.installs[0].kind, "webdl");
+	CHECK_EQ(plan.installs[0].id, "157");
+	CHECK_EQ(plan.installs[0].file_id, "11");
 }
 
 TEST(older_saved_ps5_catalog_never_falls_back_to_ps5_on_an_empty_tab) {
@@ -118,6 +295,39 @@ TEST(large_cache_batches_keep_release_order_across_the_tail) {
 		CHECK(rows[i].files[0] == std::vector<std::string>{std::to_string(i) + ".pkg"});
 		CHECK(rows[i].files[1].empty());
 	}
+}
+
+TEST(cache_retry_reduces_the_batch_without_retrying_a_refusal) {
+	CacheRetry retry;
+	CHECK(retry.schedule(502, 1000));
+	CHECK_EQ(retry.limit, size_t(500));
+	CHECK(retry.schedule(200, 500)); // invalid JSON or wrong answer length
+	CHECK_EQ(retry.limit, size_t(250));
+	CHECK(!retry.schedule(0, 250));
+	CacheRetry tail;
+	CHECK(tail.schedule(0, 83));
+	CHECK_EQ(std::min(tail.limit, size_t(83)), size_t(83));
+	for (int status : {401, 403, 404, 429}) CHECK(!CacheRetry().schedule(status, 1000));
+	CacheRetry legacy;
+	CHECK(legacy.schedule(400, 1000));
+	CHECK_EQ(legacy.limit, size_t(100));
+	CHECK(!legacy.schedule(400, 100));
+}
+
+TEST(browse_art_uses_a_bounded_playstation_rendition_and_legacy_igdb_ids) {
+	const std::string url = "https://image.api.playstation.com/vulcan/ap/rnd/cover.jpg";
+	CHECK_EQ(poster_request(url), url + "?w=600&h=900");
+	CHECK_EQ(poster_request(url + "?x=1"), url + "?x=1");
+	CHECK_EQ(poster_request("https://image.api.playstation.com.example/cover.jpg"), "https://image.api.playstation.com.example/cover.jpg");
+	CHECK(cover_dimensions(1440, 2160));
+	CHECK(cover_dimensions(1612, 2160));
+	CHECK(!cover_dimensions(3000, 3000));
+	CHECK(!cover_dimensions(5000, 1));
+	CHECK(!cover_dimensions(0, 0));
+	const std::string root = "https://images.igdb.com/igdb/image/upload/t_cover_big_2x/";
+	CHECK_EQ(cover_id(root + "ttefts3zgtz3obn9arzh.jpg"), "ttefts3zgtz3obn9arzh");
+	CHECK(cover_id(root + "not-an-id.jpg").empty());
+	CHECK(cover_id(root + "ttefts3zgtz3obn9ar?h.jpg").empty());
 }
 
 TEST(poster_scan_preserves_saved_art_and_ignores_duplicate_and_missing_ids) {

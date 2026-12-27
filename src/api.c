@@ -282,7 +282,7 @@ static void route_pm(http_req *r, const char *what) {
         char *url = malloc(8192);
         if (!url) return;
         form_get(r->query, "url", url, 8192);
-        int rc = pm_directdl(url, &b, err, sizeof err);
+        int rc = pm_directdl(url, 0, &b, err, sizeof err);
         free(url);
         if (rc) json_err(r->fd, rc == 401 ? 401 : 502, err[0] ? err : "Premiumize gave no answer");
         else http_send_json(r->fd, 200, &b);
@@ -359,6 +359,16 @@ static int install_source(http_req *r, inst_source *s) {
     form_get(r->body, "name", s->name, sizeof s->name);
     if (!strcmp(s->kind, "torrents") || !strcmp(s->kind, "webdl") || !strcmp(s->kind, "usenet"))
         snprintf(s->link, 8192, "%lld:%lld", atoll(id), atoll(file_id));
+    else if (!strcmp(s->kind, "pmgfs")) {
+        size_t n = strlen(file_id), length = strlen(s->link);
+        if (!n || n > 6 || strspn(file_id, "0123456789") != n || n + 1 + length >= 8192)
+            s->link[0] = 0;
+        else {
+            memmove(s->link + n + 1, s->link, length + 1);
+            memcpy(s->link, file_id, n);
+            s->link[n] = ':';
+        }
+    }
     return 0;
 }
 
@@ -881,26 +891,137 @@ static void route_sha256(http_req *r) {
     sb_free(&b);
 }
 
-// The title supplies an IGDB image identifier only. Never accept a URL, a path or credentials from the feed.
-static void route_browse(http_req *r, int cover) {
-    char url[192] = "https://rutracker.johninnl.dev/export/igdb.csv";
-    if (cover) {
+enum browse_resource { IGDB_EXPORT, GFS_EXPORT, IGDB_COVER, GFS_COVER };
+
+// No arbitrary fetches. The two exports and IGDB cover URL are built here.
+// GFS uses HTTPS image origins only, with no redirects or account headers.
+static int browse_origin(const char *url, const char *const *hosts, size_t count) {
+    if (strncmp(url, "https://", 8)) return 0;
+    for (const unsigned char *p = (const unsigned char *)url; *p; ++p)
+        if (*p <= 32 || *p == 127 || *p == '\\') return 0;
+    const char *host = url + 8;
+    size_t n = strcspn(host, "/?#");
+    if (host[n] != '/' || !host[n + 1]) return 0;
+    for (size_t i = 0; i < count; ++i)
+        if (n == strlen(hosts[i]) && !strncmp(host, hosts[i], n)) return 1;
+    return 0;
+}
+
+static void route_browse(http_req *r, enum browse_resource resource) {
+    char url[1024];
+    int cover = resource == IGDB_COVER || resource == GFS_COVER;
+    if (resource == IGDB_COVER) {
         const char *id = r->query;
-        if (strncmp(id, "co", 2) || strlen(id) < 3 || strlen(id) > 32 ||
+        if ((strncmp(id, "co", 2) && strlen(id) != 20) || strlen(id) < 3 || strlen(id) > 32 ||
             strspn(id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != strlen(id)) {
             json_err(r->fd, 400, "Invalid cover");
             return;
         }
         snprintf(url, sizeof url, "https://images.igdb.com/igdb/image/upload/t_cover_big_2x/%.32s.jpg", id);
+    } else if (resource == GFS_COVER) {
+        static const char *const hosts[] = {"image.api.playstation.com", "i128.fastpic.org", "i129.fastpic.org",
+                                             "m.media-amazon.com", "upload.wikimedia.org"};
+        if (!r->body || r->body_len > 512 || strlen(r->body) != r->body_len ||
+            !browse_origin(r->body, hosts, sizeof hosts / sizeof *hosts)) {
+            json_err(r->fd, 400, "Invalid poster source");
+            return;
+        }
+        snprintf(url, sizeof url, "%s", r->body);
+    } else {
+        snprintf(url, sizeof url, "https://rutracker.johninnl.dev/api/%s/export.csv",
+                 resource == GFS_EXPORT ? "gfs" : "igdb");
     }
     sbuf b;
     sb_init(&b);
     int status = net_get_within(url, cover ? 10000 : 45000, &b);
-    if (status == 200 && b.len && b.len <= (cover ? 1u << 20 : 16u << 20))
-        http_send(r->fd, 200, cover ? "image/jpeg" : "text/csv", b.data, b.len, NULL);
+    if (status == 200 && b.len && b.len <= (cover ? 4u << 20 : 16u << 20))
+        http_send(r->fd, 200, cover ? (b.data[0] == (char)0x89 ? "image/png" : "image/jpeg") : "text/csv", b.data, b.len, NULL);
     else
         json_err(r->fd, 502, cover ? "Cover unavailable" : "Catalog unavailable");
     sb_free(&b);
+}
+
+// Cache checks are read-only. Adding a Web Download or resolving a link
+// requires a separate request from the selected release and service.
+static void route_browse_hoster(http_req *r) {
+    char url[6200], err[300] = "", id[160], key[256];
+    const int provider = req_provider(r);
+    form_get(r->body, "url", url, sizeof url);
+    static const char *const supported[] = {"1fichier.com", "mediafire.com", "www.mediafire.com", "mega.nz", "gofile.io",
+        "akirabox.com", "akirabox.to", "archive.org", "buzzheavier.com", "datanodes.to", "datavaults.co",
+        "vik1ngfile.site", "vikingfile.com"};
+    // Direct hosts first, then GoFile (Premiumize queue) and TorBox-only hosts.
+    const size_t allowed = provider == PROV_TORBOX ? sizeof supported / sizeof *supported : provider == PROV_PM ? 5 : 4;
+    if (provider < 0 || strlen(url) > 2048 || !browse_origin(url, supported, allowed)) {
+        json_err(r->fd, 400, "Unsupported service or host link");
+        return;
+    }
+    if (!strncmp(url, "https://mega.nz/", 16) && (!strchr(url, '#') || !strchr(url, '#')[1])) {
+        json_err(r->fd, 400, "The Mega link is missing its key. Choose another link.");
+        return;
+    }
+    if (cred_get(provider, key, sizeof key)) {
+        json_err(r->fd, 401, "Sign in to this service first.");
+        return;
+    }
+    memset(key, 0, sizeof key);
+    if (!strcmp(r->path, "/api/browse/web-cache")) {
+        if (provider != PROV_TORBOX) {
+            json_err(r->fd, 400, "Only TorBox checks Web Downloads.");
+            return;
+        }
+        int cached = tb_web_cached(url);
+        sbuf reply;
+        sb_init(&reply);
+        sb_printf(&reply, "{\"ok\":true,\"cached\":%s}", cached < 0 ? "null" : cached ? "true" : "false");
+        http_send_json(r->fd, 200, &reply);
+        sb_free(&reply);
+        return;
+    }
+    int status;
+    if (provider == PROV_RD || provider == PROV_AD) {
+        char direct[8192] = "", name[1024] = "";
+        long long size = -1;
+        int chunks, permanent;
+        int rc = provider == PROV_RD ?
+            rd_unrestrict(url, direct, sizeof direct, name, sizeof name, &chunks, &size, &permanent, err, sizeof err) :
+            ad_unlock(url, 55, NULL, NULL, direct, sizeof direct, name, sizeof name, &size, &permanent, err, sizeof err);
+        int resolved = !rc && name[0] && direct[0] && strcmp(direct, url);
+        memset(direct, 0, sizeof direct);
+        if (!resolved) {
+            json_err(r->fd, 502, err[0] ? err : "No file was returned. Try another service or link.");
+            return;
+        }
+        sbuf files;
+        sb_init(&files);
+        sb_puts(&files, "{\"ok\":true,\"content\":[{\"path\":");
+        sb_json_str(&files, name);
+        sb_printf(&files, ",\"size\":%lld}]}", size);
+        http_send_json(r->fd, 200, &files);
+        sb_free(&files);
+        return;
+    }
+    if (provider == PROV_TORBOX) {
+        sbuf result;
+        sb_init(&result);
+        status = tb_web_add(url, &result, err, sizeof err);
+        if (status == 200) http_send_json(r->fd, 200, &result);
+        else json_err(r->fd, status, err[0] ? err : "Could not add this Web Download.");
+        sb_free(&result);
+        return;
+    } else if (!strncmp(url, "https://gofile.io/", sizeof "https://gofile.io/" - 1)) {
+        status = pm_search_add(url, id, sizeof id, err, sizeof err) ? 502 : 200;
+    } else {
+        sbuf files;
+        sb_init(&files);
+        int rc = pm_directdl(url, 1, &files, err, sizeof err);
+        if (!rc) http_send_json(r->fd, 200, &files);
+        else json_err(r->fd, rc, err[0] ? err : "Premiumize could not open this link.");
+        sb_free(&files);
+        return;
+    }
+    if (status == 200) json_ok(r->fd);
+    else json_err(r->fd, status, err[0] ? err : "Could not start the transfer.");
 }
 
 void api_handle(http_req *r) {
@@ -930,8 +1051,24 @@ void api_handle(http_req *r) {
         else json_err(r->fd, status, "Cache check failed");
         sb_free(&result);
     }
-    else if (post && !strcmp(p, "browse/catalog")) route_browse(r, 0);
-    else if (get && r->has_app_header && !strcmp(p, "browse/cover")) route_browse(r, 1);
+    else if (post && !strcmp(p, "browse/catalog")) route_browse(r, IGDB_EXPORT);
+    else if (post && !strcmp(p, "browse/web-status")) {
+        char id[32];
+        form_get(r->body, "id", id, sizeof id);
+        if (!id[0] || strspn(id, "0123456789") != strlen(id) || atoll(id) <= 0) {
+            json_err(r->fd, 400, "Invalid Web Download ID");
+            return;
+        }
+        sbuf result;
+        sb_init(&result);
+        tb_web_status(atoll(id), &result);
+        http_send_json(r->fd, 200, &result);
+        sb_free(&result);
+    }
+    else if (post && !strcmp(p, "browse/gfs")) route_browse(r, GFS_EXPORT);
+    else if (post && !strcmp(p, "browse/poster")) route_browse(r, GFS_COVER);
+    else if (post && (!strcmp(p, "browse/hoster") || !strcmp(p, "browse/web-cache"))) route_browse_hoster(r);
+    else if (get && r->has_app_header && !strcmp(p, "browse/cover")) route_browse(r, IGDB_COVER);
     else if (get && !strcmp(p, "search")) route_search(r);
     else if (post && !strcmp(p, "search/add")) route_search_add(r);
     else if (get && !strncmp(p, "rd/", 3)) route_rd(r, p + 3);

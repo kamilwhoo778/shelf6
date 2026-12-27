@@ -17,7 +17,7 @@ python3 ../PS5_VulkanTemplate/ps5/tools/new-title.py title --title-id PPSA83626 
   `ps5/tools/setup-sdk.sh`).
 - Trimmed from the generated copy: the template's screenshots and reel (`ps5/screenshots/`) and glm's
   `doc/` and `test/` folders. Nothing the build or the licence notices need was removed.
-- Changed from the generated copy: `param.json` (`contentVersion` `02.003.001`), `icon0.png` (made from
+- Changed from the generated copy: `param.json` (`contentVersion` `02.004.000`), `icon0.png` (made from
   `art/home-monolith.png`), the Roboto font (kept in the repository), and a few scripts. Every script change is marked with a `# debrid-manager:` comment.
   They resolve the sibling PS5 repositories from `<repo>/..` (the title lives in `<repo>/title`), take the
   native tool from `PS5_NATIVE_TOOL`, and read the title's licence texts from this folder instead of a

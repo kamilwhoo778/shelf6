@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #ifndef PM_CLIENT_ID
 #define PM_CLIENT_ID "" // this app's OAuth client ID for the sign-in (a build setting, see build.sh)
@@ -50,7 +51,7 @@ static const char *code_text(const char *code) {
         {"service_limit_reached", "Premiumize's limit for this host is reached"},
         {"account_limit_reached", "Premiumize account limit reached (fair-use points or active jobs)"},
         {"rate_limit_reached", "too many requests to Premiumize: try again in a moment"},
-        {"link_generation_failed", "Premiumize could not generate the link right now"},
+        {"link_generation_failed", "could not generate this link right now. Try another host or service"},
         {"transient_error", "Premiumize had a transient error: try again"},
         {"permanent_error", "Premiumize could not process this link"},
         {"semi_permanent_error", "Premiumize cannot do this right now: try again later"},
@@ -163,7 +164,7 @@ static int pm_call(const char *method, const char *pathq, const char *form, sbuf
     if (!status) return 0; // transport error, err set
     if (good) return 200;
     if (auth) *auth = refused;
-    if (status == 200) return auth ? 401 : 400;
+    if (status == 200) return refused ? 401 : 400;
     return status;
 }
 
@@ -341,9 +342,21 @@ int pm_file_link(const char *id, char *url, size_t urllen, char *name, size_t na
     return ok ? 0 : -1;
 }
 
+// Premiumize sometimes echoes an unsupported source with status=success.
+// A GFS direct file needs a genuine signed CDN destination on every resolve.
+int pm_energy_link(const char *url) {
+    if (strncmp(url, "https://", 8)) return 0;
+    const char *host = url + 8;
+    size_t n = strcspn(host, "/?#");
+    if (n == 0 || n >= 254 || host[n] != '/' || !host[n + 1] ||
+        n != strspn(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")) return 0;
+    static const char suffix[] = ".energycdn.com";
+    return n > sizeof suffix - 1 && !strncasecmp(host + n - (sizeof suffix - 1), suffix, sizeof suffix - 1);
+}
+
 // Asks Premiumize what a hoster link downloads. out (may be NULL) gets the answer's "content" entries:
 // [{"path","size","link"}...]. Returns the HTTP status (200 = success).
-static int directdl(const char *link, sbuf *out, char *code, size_t codelen, int *auth, char *err, size_t errlen) {
+static int directdl(const char *link, int gfs, sbuf *out, char *code, size_t codelen, int *auth, char *err, size_t errlen) {
     size_t n = strlen(link) * 3 + 16;
     char *form = malloc(n);
     if (!form) {
@@ -359,6 +372,16 @@ static int directdl(const char *link, sbuf *out, char *code, size_t codelen, int
     if (status == 200 && out) {
         const char *content = json_find(b.data, "content");
         sb_puts(out, "{\"ok\":true,\"content\":[");
+        if (gfs) {
+            char cdn[4096];
+            for (const char *c = json_array_first(content); c; c = json_array_next(c)) {
+                if (!field(c, "link", cdn, sizeof cdn) || !pm_energy_link(cdn) || !strcmp(cdn, link)) {
+                    snprintf(err, errlen, "Premiumize could not resolve this host link.");
+                    sb_free(&b);
+                    return 502;
+                }
+            }
+        }
         int first = 1;
         for (const char *c = json_array_first(content); c; c = json_array_next(c)) {
             if (!first) sb_puts(out, ",");
@@ -375,10 +398,10 @@ static int directdl(const char *link, sbuf *out, char *code, size_t codelen, int
 }
 
 // A hoster link -> what Premiumize would download for it (names and sizes: the page offers them one by one).
-int pm_directdl(const char *link, sbuf *out, char *err, size_t errlen) {
+int pm_directdl(const char *link, int gfs, sbuf *out, char *err, size_t errlen) {
     char code[64];
     int auth = 0;
-    int status = directdl(link, out, code, sizeof code, &auth, err, errlen);
+    int status = directdl(link, gfs, out, code, sizeof code, &auth, err, errlen);
     return status == 200 ? 0 : status ? status : 502; // 401 when the token was refused
 }
 

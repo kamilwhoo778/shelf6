@@ -84,6 +84,18 @@ failed, "authentication failed" from Premiumize, `AUTH_BAD_APIKEY` or `AUTH_MISS
 accepts the key clears it. `GET signin` has `finished`: this sign-in has stored its key (when signing in again, `logged_in` is
 already true because of the old one).
 
+### Browse catalogs
+
+The service fetches `/api/igdb/export.csv` and `/api/gfs/export.csv` from `https://rutracker.johninnl.dev`. Browse refreshes both in the background and keeps the last valid CSV for each. IGDB uses the primary platform and exact semicolon-separated tags in `platforms`. The GFS rows follow the torrent rows and never enter a torrent cache batch. Host support comes from the four service flags, intersected with signed-in accounts before grouping. A title can share IGDB metadata only on an unambiguous exact title and platform match.
+
+Browse shows verified rows per service. Transient errors and malformed batches retry at the same offset with a smaller batch. A rate limit or authentication failure stops that service. The latest pass writes counts, reply status and timings to `browse/cache-torbox.log` and `browse/cache-premiumize.log` under the title data folder. The service logs its own upstream and response codes. No credentials, file names or hashes are included.
+
+The poster cache uses the original URL as the key. PlayStation artwork is requested at up to 600 × 900. Existing full-size covers up to 4,194,304 pixels and 3,072 pixels per side can also be decoded. The title prioritizes visible posters while torrent cache checks run.
+
+Each GFS release keeps its ordered `download_urls` array. The repeated first URL in `download_url` is checked and never queued twice. Legacy single rows with a complete numbered sequence are grouped by package, canonical host, label and service flags. Each part keeps its own cache check and Web Download ID.
+
+The service checks the selected TorBox URL through `webdl/checkcached`. Only an explicit add calls `webdl/createwebdownload`. The title follows the returned ID using `browse/web-status`. A present item with files needs a working `requestdl` response before Browse opens it. Processing alone is insufficient. Premiumize queues GoFile and validates EnergyCDN links for direct files. The `pmgfs` stream source retains the file index and original host link for renewal. Direct-link replies expose names and sizes only. Ready files go through the library’s normal install checks.
+
 ### TorBox
 
 - Every download link is asked for when a download starts, and asked for again whenever the download has to retry,

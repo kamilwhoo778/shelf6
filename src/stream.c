@@ -176,11 +176,26 @@ static int resolve(const inst_source *src, char *direct, size_t dlen, char *name
         }
         return tb_request_link(kind, item, file, direct, dlen, err, errlen);
     }
-    if (!strcmp(kind, "rd")) return rd_unrestrict(link, direct, dlen, name, nlen, &chunks, &permanent, err, errlen);
+    if (!strcmp(kind, "rd")) return rd_unrestrict(link, direct, dlen, name, nlen, &chunks, NULL, &permanent, err, errlen);
+    if (!strcmp(kind, "pmgfs")) {
+        // Keep the content index with the original hoster link across
+        // preflight, queue persistence, relinks and ranged reads.
+        char *end;
+        long idx = strtol(link, &end, 10);
+        if (end == link || idx < 0 || idx > 100000 || strncmp(end, ":https://", 9)) {
+            snprintf(err, errlen, "Invalid Premiumize file selection.");
+            return -1;
+        }
+        if (pm_unlock(end + 1, idx, direct, dlen, name, nlen, &permanent, err, errlen)) return -1;
+        if (pm_energy_link(direct) && strcmp(end + 1, direct)) return 0;
+        direct[0] = 0;
+        snprintf(err, errlen, "Premiumize could not resolve this host link.");
+        return -1;
+    }
     if (!strcmp(kind, "pm")) return pm_unlock(link, -1, direct, dlen, name, nlen, &permanent, err, errlen);
     if (!strcmp(kind, "pmfile")) return pm_file_link(link, direct, dlen, name, nlen, &permanent, err, errlen);
     if (!strcmp(kind, "ad"))
-        return ad_unlock(link, src->patient ? AD_PATIENT_S : AD_PRESSED_S, src->keep_on, src->ud, direct, dlen, name, nlen, &permanent, err, errlen);
+        return ad_unlock(link, src->patient ? AD_PATIENT_S : AD_PRESSED_S, src->keep_on, src->ud, direct, dlen, name, nlen, NULL, &permanent, err, errlen);
     snprintf(direct, dlen, "%s", link);
     return 0;
 }
@@ -214,7 +229,7 @@ _Static_assert(CONNS_PM <= MAX_CONNS && CONNS_AD <= MAX_CONNS, "more connections
 static service *service_of(const char *kind, const char *direct) {
     if (is_tb_kind(kind)) return &k_torbox;
     if (!strcmp(kind, "rd")) return &k_rd;
-    if (!strcmp(kind, "pm") || !strcmp(kind, "pmfile")) return &k_premiumize;
+    if (!strcmp(kind, "pm") || !strcmp(kind, "pmgfs") || !strcmp(kind, "pmfile")) return &k_premiumize;
     if (!strcmp(kind, "ad")) return &k_alldebrid;
     if (direct && net_is_torbox_cdn(direct)) return &k_torbox;
     if (direct && net_is_rd_cdn(direct)) return &k_rd;
@@ -317,11 +332,11 @@ static void leave_failed_server(const char *kind, char *direct, size_t dlen) {
 int stream_resolve(const inst_source *src, char *direct, size_t dlen, char *name, size_t nlen, int64_t *size, char *err,
                    size_t errlen) {
     const char *kind = src->kind, *link = src->link;
-    if (strcmp(kind, "rd") && strcmp(kind, "pm") && strcmp(kind, "pmfile") && strcmp(kind, "ad") && strcmp(kind, "url") && !is_tb_kind(kind)) {
+    if (strcmp(kind, "rd") && strcmp(kind, "pm") && strcmp(kind, "pmgfs") && strcmp(kind, "pmfile") && strcmp(kind, "ad") && strcmp(kind, "url") && !is_tb_kind(kind)) {
         snprintf(err, errlen, "kind must be rd, pm, pmfile, ad, url, torrents, webdl or usenet");
         return -1;
     }
-    if (!is_tb_kind(kind) && strcmp(kind, "pmfile") && strncmp(link, "http://", 7) && strncmp(link, "https://", 8)) {
+    if (!is_tb_kind(kind) && strcmp(kind, "pmfile") && strcmp(kind, "pmgfs") && strncmp(link, "http://", 7) && strncmp(link, "https://", 8)) {
         snprintf(err, errlen, "the link must start with http:// or https://");
         return -1;
     }

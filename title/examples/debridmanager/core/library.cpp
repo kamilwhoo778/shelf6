@@ -432,9 +432,10 @@ Entry torbox_entry(Source source, const json::Value &raw) {
 		e.name = "(no name)";
 	e.size = number_of(raw["size"]);
 	e.added = instant_of(raw["created_at"]);
-	e.ready = raw.flag("download_present") || raw.flag("download_finished");
-	// web: itemState
 	const std::string ds = raw.str("download_state");
+	e.ready = source == Source::WebDownloads ?
+	          raw.flag("download_present") && !starts_with_ci(ds, "processing") && !starts_with_ci(ds, "downloading") :
+	          raw.flag("download_present") || raw.flag("download_finished");
 	if (e.ready) {
 		e.state = State::Ready;
 		const bool plain = starts_with_ci(ds, "completed") || starts_with_ci(ds, "cached") || starts_with_ci(ds, "uploading") ||
@@ -664,6 +665,11 @@ std::optional<Entry> ready_transfer(Provider provider, const json::Value &info) 
 
 Capabilities capabilities(const Entry &e) {
 	Capabilities c;
+	if (e.hosted) {
+		c.multiple = e.files.size() > 1;
+		c.single_pkg = e.files.size() == 1 && is_pkg(e.files[0].path);
+		return c;
+	}
 	switch (e.source) {
 	case Source::Torrents:
 	case Source::WebDownloads:
@@ -1294,6 +1300,12 @@ std::vector<const Entry *> merge_premiumize(const std::vector<Entry> &cloud, con
 
 Inventory inventory_of(const Entry &e) {
 	Inventory inv;
+	if (e.hosted) {
+		inv.known = true;
+		inv.files = e.files;
+		inv.total = e.size;
+		return inv;
+	}
 	switch (e.source) {
 	case Source::Torrents:
 	case Source::WebDownloads:
@@ -1417,8 +1429,9 @@ DownloadSpec file_spec(const Entry &e, const FileEntry &f, const std::string &su
 		s.name = f.job_name;
 		break;
 	case Provider::Premiumize:
-		s.kind = "pmfile";
-		s.url = f.id;
+		s.kind = e.hosted ? "pmgfs" : "pmfile";
+		s.url = e.hosted ? f.link : f.id;
+		if (e.hosted) s.file_id = f.id;
 		s.name = f.job_name;
 		break;
 	}
@@ -1441,6 +1454,42 @@ void add_linked(Plan &p, const Entry &e, const std::vector<FileEntry> &files, co
 }
 
 } // namespace
+
+// Keep only the original host link. Download and streamed install resolve
+// it again, including after a restart. No signed URL is returned to the title.
+std::optional<Entry> hoster_entry(Provider provider, const std::string &key, const std::string &title,
+                                  const std::string &link, const json::Value &response) {
+	if (provider == Provider::TorBox) {
+		auto rows = parse_rows(Source::WebDownloads, response);
+		if (rows.size() != 1 || !library_ready(rows.front()) || rows.front().id.empty()) return {};
+		rows.front().key = key;
+		return std::move(rows.front());
+	}
+	if (link.empty() || !response["content"].is_array()) return {};
+	Entry e;
+	e.key = key;
+	e.source = provider == Provider::Premiumize ? Source::PmCloud :
+	           provider == Provider::RealDebrid ? Source::RdHistory : Source::AdLinks;
+	e.provider = provider;
+	e.ready = e.has_files = e.hosted = true;
+	e.state_text = "ready";
+	e.name = title;
+	e.link = link;
+	for (const auto &row : response["content"].items()) {
+		FileEntry f;
+		f.id = std::to_string(e.files.size());
+		f.path = f.label = row.str("path");
+		f.job_name = base_of(f.path);
+		if (f.job_name.empty() || f.job_name == "." || f.job_name == "..") return {};
+		f.size = number_of(row["size"]);
+		f.link = link;
+		e.files.push_back(std::move(f));
+	}
+	if (e.files.empty() || (provider != Provider::Premiumize && e.files.size() != 1)) return {};
+	if (e.files.size() == 1) e.name = e.files.front().job_name;
+	e.size = sum_sizes(e.files);
+	return e;
+}
 
 Plan plan_download_all(const Entry &e, const Inventory &inv) {
 	if (inv.loading)
@@ -1589,8 +1638,9 @@ Plan plan_install_file(const Entry &e, const Inventory &inv, size_t index) {
 		s.url = f.link;
 		break;
 	case Provider::Premiumize:
-		s.kind = "pmfile";
-		s.url = f.id;
+		s.kind = e.hosted ? "pmgfs" : "pmfile";
+		s.url = e.hosted ? f.link : f.id;
+		if (e.hosted) s.file_id = f.id;
 		break;
 	}
 	Plan p = install_plan(e, std::move(s), e.source == Source::RdHistory ? e.name : f.job_name, f.size);

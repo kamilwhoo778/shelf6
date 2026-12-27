@@ -25,11 +25,18 @@ The library refreshes itself while you look at it, so a download you add in the 
 
 ## Browse by platform
 
-Enter your eight-digit code under **Settings → Display** to enable Browse. It starts on **PS5** each time you launch the app. Use **L1 / R1** to switch between PS5, PS4, PS3 and PS2, or press Up from the filters and use Left and Right on the platform tabs.
+Enter your eight-digit code under **Settings → Display** to enable Browse. It starts on **PS5** each time you launch the app. Use **L1 / R1** to switch between PS5, PS4, PS3, PS2, PSVR and PSVR2, or press Up from the filters and use Left and Right on the platform tabs.
 
 Each tab shows releases for one platform. Your search, cache filter and sort order carry over when you switch. A genre stays selected if the new platform has it. Open a poster to compare releases for that platform. The platform describes the release and does not guarantee that it will run on your PS5.
 
-Switching tabs uses the saved catalog. Press **Square** to refresh all four platforms together, including the first time you update a PS5-only catalog. Existing posters stay saved.
+Switching tabs uses the saved catalogs. Press **Square** after upgrading to refresh both catalogs and load the VR tags. A release tagged for a console and a headset appears on both tabs. Existing posters stay saved.
+
+**All releases** combines torrents with GFS links supported by your connected services. Choose **Torrents**, **Cached only** for confirmed torrent hits, or **GFS links**. With multiple accounts, you can filter GFS by service. The GFS badge lists compatible accounts. A host may be temporarily offline even when listed.
+
+Open a game and use Left and Right on the release row to compare versions, mirrors and add-ons. Multipart releases have a separate **Part** row. Select each part in order and choose a service below it. A mirror is an alternative copy, so you only need one set of parts.
+
+- **View files** asks Real-Debrid, AllDebrid or Premiumize to resolve a direct link. Choose **Install** to stream a package after the usual checks, or **Download** to save the file. Disk images still need a drive. If the host refuses the link, try another service or mirror.
+- **Add to library** starts a TorBox Web Download or a Premiumize GoFile transfer. TorBox checks the new item immediately and again after three seconds if needed. If processing continues, Browse checks once more eight seconds later. **Check Web Download** rechecks the same item. You can also leave and open the completed item from your library later.
 
 ## Search for games
 

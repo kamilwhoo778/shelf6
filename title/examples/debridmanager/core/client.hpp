@@ -129,6 +129,8 @@ Request search(const std::string &query, const std::string &platform, const std:
 // POST search/add: provider, hash, magnet, name, cached, action: add, or open to get the item itself back (also download and install)
 Request search_add(const std::string &provider, const std::string &hash, const std::string &magnet, const std::string &name, bool cached,
                    const std::string &action);
+Request browse_hoster(const std::string &provider, const std::string &url, bool cache = false);
+Request web_status(const std::string &id);
 Request pm_unlock(const std::string &url);
 Request jobs();
 Request job_action(const std::string &action, int id);     // pause, resume, cancel, remove, clear

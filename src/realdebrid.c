@@ -480,7 +480,7 @@ int rd_info(const char *id, sbuf *out, char *err, size_t errlen) {
     return 200;
 }
 
-int rd_unrestrict(const char *link, char *url, size_t urllen, char *name, size_t namelen, int *chunks, int *permanent,
+int rd_unrestrict(const char *link, char *url, size_t urllen, char *name, size_t namelen, int *chunks, long long *filesize, int *permanent,
                   char *err, size_t errlen) {
     *permanent = 0;
     *chunks = 0;
@@ -498,6 +498,7 @@ int rd_unrestrict(const char *link, char *url, size_t urllen, char *name, size_t
     if (status == 200 && b.data && !json_string(json_find(b.data, "download"), url, urllen) &&
         !strncmp(url, "http", 4)) {
         if (name) json_string(json_find(b.data, "filename"), name, namelen);
+        if (filesize) *filesize = json_num(json_find(b.data, "filesize"), -1);
         *chunks = (int)json_int(json_find(b.data, "chunks"), 0);
         rc = 0;
     } else if (status == 200) snprintf(err, errlen, "Real-Debrid gave no download link");

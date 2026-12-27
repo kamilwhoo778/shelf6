@@ -2,6 +2,7 @@
 #include "app.h"
 
 #include <stdio.h>
+#include <openssl/evp.h>
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +45,128 @@ static void api_error(const sbuf *b, int status, char *err, size_t errlen) {
     }
     if (detail[0]) snprintf(err, errlen, "%s%s%s", detail, code[0] ? " " : "", code);
     else snprintf(err, errlen, "TorBox answered HTTP %d", status);
+}
+
+// Web Downloads have their own cache namespace. The key is TorBox's
+// identifier for this exact URL, unrelated to a torrent's info hash.
+int tb_web_cached(const char *link) {
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned n = 0;
+    if (!EVP_Digest(link, strlen(link), digest, &n, EVP_md5(), NULL) || n != 16) return -1;
+    char hash[33], key[256], path[128], err[256] = "";
+    for (unsigned i = 0; i < n; ++i) snprintf(hash + 2 * i, 3, "%02x", digest[i]);
+    if (cred_get(PROV_TORBOX, key, sizeof key)) return -1;
+    snprintf(path, sizeof path, "webdl/checkcached?hash=%s&format=object&list_files=true", hash);
+    sbuf b;
+    sb_init(&b);
+    char url[512];
+    snprintf(url, sizeof url, "%s/%s", g_api_base, path);
+    int status = net_request_within("GET", url, key, NULL, 6000, &b, err, sizeof err);
+    if (key_rejected(status, &b)) accounts_refused(PROV_TORBOX, key);
+    memset(key, 0, sizeof key);
+    int cached = -1;
+    const char *data = json_find(b.data, "data");
+    if (status == 200 && json_bool(json_find(b.data, "success")) == 1 && data) {
+        if (*data == '{') {
+            const char *item = json_find(data, hash);
+            if (!item) {
+                for (int i = 0; i < 32; ++i) hash[i] = (char)toupper((unsigned char)hash[i]);
+                item = json_find(data, hash);
+            }
+            cached = item && (*item == '{' || *item == '[' || json_bool(item) == 1);
+        } else if (*data == '[') cached = json_array_first(data) != NULL;
+    }
+    sb_free(&b);
+    return cached;
+}
+
+// A slow create can take tens of seconds. Never replay it to poll state.
+int tb_web_add(const char *link, sbuf *result, char *err, size_t errlen) {
+    char key[256], url[384], form[6300] = "link=";
+    if (cred_get(PROV_TORBOX, key, sizeof key)) return 401;
+    snprintf(url, sizeof url, "%s/webdl/createwebdownload", g_api_base);
+    url_encode(link, form + 5, sizeof form - 60);
+    strcat(form, "&details=true&add_only_if_cached=false");
+    sbuf b;
+    sb_init(&b);
+    int status = net_form_within(url, key, form, 60000, &b, err, errlen);
+    if (key_rejected(status, &b)) accounts_refused(PROV_TORBOX, key);
+    memset(key, 0, sizeof key);
+    const char *data = json_find(b.data, "data");
+    long long id = json_num(json_find(data, "webdownload_id"), -1);
+    if (id <= 0) id = json_num(json_find(data, "id"), -1);
+    if (id <= 0) id = json_num(json_find(json_find(data, "details"), "id"), -1);
+    // A queued ID isn't a Web Download ID. Follow queued items in the library.
+    int ok = status >= 200 && status < 300 && json_bool(json_find(b.data, "success")) == 1;
+    if (ok) {
+        sb_puts(result, "{\"ok\":true,\"added\":true");
+        if (id > 0) sb_printf(result, ",\"web_id\":\"%lld\"", id);
+        sb_puts(result, "}");
+    } else if (status) api_error(&b, status, err, errlen);
+    else snprintf(err, errlen, "TorBox did not answer. Check Web Downloads before adding this link again.");
+    sb_free(&b);
+    return ok ? 200 : status == 401 || status == 429 ? status : 502;
+}
+
+// Check one item without mutating it. download_finished can precede
+// availability by minutes. requestdl is authoritative, never download_finished.
+static int web_ready(const char *item, long long id, const char *key) {
+    if (json_num(json_find(item, "id"), -1) != id || json_bool(json_find(item, "download_present")) != 1) return 0;
+    char state[64] = "";
+    json_string(json_find(item, "download_state"), state, sizeof state);
+    if (!strcmp(state, "processing") || !strcmp(state, "downloading")) return 0;
+    const char *file = json_array_first(json_find(item, "files"));
+    long long fid = json_num(json_find(file, "id"), -1);
+    if (fid < 0) return 0;
+    char escaped[800], url[1400], err[256] = "";
+    url_encode(key, escaped, sizeof escaped);
+    snprintf(url, sizeof url, "%s/webdl/requestdl?token=%s&web_id=%lld&file_id=%lld&redirect=false&zip_link=false",
+             g_api_base, escaped, id, fid);
+    sbuf b;
+    sb_init(&b);
+    int status = net_request_within("GET", url, key, NULL, 8000, &b, err, sizeof err);
+    memset(url, 0, sizeof url);
+    memset(escaped, 0, sizeof escaped);
+    const char *direct = json_find(b.data, "data");
+    int ready = status == 200 && json_bool(json_find(b.data, "success")) == 1 && direct &&
+                (!strncmp(direct, "\"https://", 9) || !strncmp(direct, "\"http://", 8));
+    if (b.data) memset(b.data, 0, b.len);
+    sb_free(&b);
+    return ready;
+}
+
+void tb_web_status(long long id, sbuf *result) {
+    char url[384], key[256], err[256] = "";
+    sbuf b;
+    sb_init(&b);
+    snprintf(url, sizeof url, "%s/webdl/myitem?id=%lld&bypass_cache=true", g_api_base, id);
+    int status = cred_get(PROV_TORBOX, key, sizeof key) ? 401 :
+                 net_request_within("GET", url, key, NULL, 8000, &b, err, sizeof err);
+    const char *item = json_find(b.data, "data");
+    sb_puts(result, "{\"ok\":true");
+    if (status == 200 && json_bool(json_find(b.data, "success")) == 1 && web_ready(item, id, key)) {
+        // Only return the inventory. No generated URL or credentials.
+        sb_printf(result, ",\"data\":{\"id\":%lld,\"download_present\":true,\"name\":", id);
+        char name[1024] = "";
+        json_string(json_find(item, "name"), name, sizeof name);
+        sb_json_str(result, name);
+        sb_printf(result, ",\"size\":%lld,\"files\":[", json_num(json_find(item, "size"), -1));
+        int first = 1;
+        for (const char *f = json_array_first(json_find(item, "files")); f; f = json_array_next(f)) {
+            long long fid = json_num(json_find(f, "id"), -1);
+            if (fid < 0 || json_string(json_find(f, "name"), name, sizeof name) || !name[0]) continue;
+            sb_printf(result, "%s{\"id\":%lld,\"size\":%lld,\"name\":", first ? "" : ",", fid, json_num(json_find(f, "size"), -1));
+            sb_json_str(result, name);
+            sb_puts(result, "}");
+            first = 0;
+        }
+        sb_puts(result, "]}");
+    } else if (status == 200 && json_num(json_find(item, "id"), -1) == id) {
+        sb_printf(result, ",\"processing\":%s", json_bool(json_find(item, "download_finished")) == 1 ? "true" : "false");
+    }
+    sb_puts(result, "}");
+    memset(key, 0, sizeof key);
+    sb_free(&b);
 }
 
 int tb_check_key(const char *key, sbuf *user, char *err, size_t errlen) {

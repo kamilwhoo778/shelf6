@@ -679,6 +679,15 @@ void LibraryHub::check_additions() {
 	}
 }
 
+std::string LibraryHub::open_hoster(Provider p, const std::string &key, const std::string &title,
+                                    const std::string &link, const json::Value &reply) {
+	if (!signed_in(p) || refused(p)) return {};
+	auto item = lib::hoster_entry(p, key, title, link, reply);
+	if (!item) return {};
+	added_ = std::move(*item);
+	return added_->key;
+}
+
 std::string LibraryHub::open_added(Provider p, const json::Value &reply) {
 	if (check_after_add(p)) {
 		auto item = lib::ready_transfer(p, reply);

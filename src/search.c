@@ -878,6 +878,7 @@ static void browse_tb_rows(char hashes[][HASH_LEN], const char **rows, int count
 int browse_check(int provider, const char *hashes, size_t length, sbuf *result) {
     if ((provider != PROV_TORBOX && provider != PROV_PM) || !hashes || !length || length > CACHE_POST_BATCH * 40 || length % 40)
         return 400;
+    const int64_t started = plat_now_ms();
     int count = (int)(length / 40);
     char batch[CACHE_POST_BATCH][HASH_LEN];
     for (int i = 0; i < count; ++i) {
@@ -933,7 +934,11 @@ int browse_check(int provider, const char *hashes, size_t length, sbuf *result) 
     }
     memset(current, 0, sizeof current);
     memset(key, 0, sizeof key);
-    return ok ? 200 : status == 401 || status == 403 || status == 429 ? status : 502;
+    const int response = ok ? 200 : status == 401 || status == 403 || status == 429 ? status : 502;
+    plat_log("browse cache: %s count=%d upstream=%d response=%d bytes=%zu ms=%lld",
+             provider == PROV_TORBOX ? "TorBox" : "Premiumize", count, status, response,
+             result->len, (long long)(plat_now_ms() - started));
+    return response;
 }
 
 static void search_tb_rows(char hashes[][HASH_LEN], const char **rows, int nh, void *ctx) {

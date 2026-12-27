@@ -1,5 +1,8 @@
-Debrid Manager 2.3.1
+Debrid Manager 2.4.0
 
-- Install now checks for your M.2 SSD and extended USB drive even when ShadowMountPlus or Kraken Mount leaves them off its list.
-- You can select a writable drive for game folders and disk images before it has a homebrew folder.
-- The Install screen and drive picker now both call the expansion SSD “M.2 storage”.
+- Press Square in Browse to refresh the catalogs and see PSVR and PSVR2 games.
+- Filter GFS links by service. Choose each part of a multipart release in order.
+- Use View files to download a file or stream an eligible package to the installer.
+- TorBox and Premiumize GoFile links go to your library first. Browse checks TorBox again after three seconds.
+- Browse shows cache progress for each service and retries incomplete batches.
+- More PlayStation and IGDB covers now load in Browse.

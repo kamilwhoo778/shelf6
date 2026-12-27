@@ -124,6 +124,8 @@ public:
 	// ---- a search result that was added to the cloud ----
 	// The item in the service's answer (POST search/add, action open), kept so that it opens like any other: find(), inventory() and every
 	// plan work on it, whether its library was read or not. Its key, or empty when the answer holds no item (it is not ready yet).
+	std::string open_hoster(lib::Provider p, const std::string &key, const std::string &title,
+	                        const std::string &link, const json::Value &reply);
 	std::string open_added(lib::Provider p, const json::Value &reply);
 	static bool check_after_add(lib::Provider p) { return p == lib::Provider::RealDebrid || p == lib::Provider::AllDebrid; }
 	// Both search surfaces use this path. One deferred check for the returned ID, never a second add.
