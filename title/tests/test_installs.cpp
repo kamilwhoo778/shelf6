@@ -2051,6 +2051,23 @@ TEST(a_destroyed_cache_gives_its_textures_back) {
 	CHECK_EQ(host.destroyed.size(), 1u);
 }
 
+TEST(m2_is_selectable_before_homebrew_exists_and_keeps_focus_when_usb_changes) {
+	const auto data = parse(R"({"available":true,"selected":"/mnt/ext1/homebrew","destinations":[
+		{"label":"Internal storage","path":"/data/homebrew","image_path":"/data/debrid-manager/installations"},
+		{"label":"Extended storage","path":"/mnt/ext0/homebrew","image_path":"/mnt/ext0/data/debrid-manager/installations"},
+		{"label":"M.2 storage","exists":false,"path":"/mnt/ext1/homebrew","image_path":"/mnt/ext1/data/debrid-manager/installations"}]})");
+	for (bool images : {false, true}) {
+		auto before = parse_destinations(data, images);
+		CHECK_EQ(selected_index(before), 2);
+		CHECK_EQ(before.drives[2].label, "M.2 storage");
+		CHECK_EQ(before.drives[2].path, images ? "/mnt/ext1/data/debrid-manager/installations" : "/mnt/ext1/homebrew");
+		auto after = before;
+		after.drives.erase(after.drives.begin() + 1);
+		CHECK_EQ(follow_drive(before, 2, after), 1);
+		CHECK_EQ(follow_drive(before, 1, after), -1);
+	}
+}
+
 TEST(image_picker_uses_only_writable_installation_paths_from_the_service) {
 	const auto data = parse(R"({"available":true,"selected":"/mnt/ext1/homebrew","destinations":[
 		{"path":"/data/homebrew","image_path":"/data/debrid-manager/installations"},

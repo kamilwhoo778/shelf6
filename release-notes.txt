@@ -1,7 +1,5 @@
-Debrid Manager 2.3.0
+Debrid Manager 2.3.1
 
-- Use Kraken Mount or ShadowMountPlus. Install shows the active mounter and version.
-- With Kraken Mount, the console installs packages, including automatic installs.
-- Add folders and disk images with Kraken Mount. If scanning pauses, close Debrid Manager and any running game.
-- Cleanup keeps packages that Kraken Mount may still need.
-- After an update, Debrid Manager waits for Kraken Mount to mount the new version before reopening.
+- Install now checks for your M.2 SSD and extended USB drive even when ShadowMountPlus or Kraken Mount leaves them off its list.
+- You can select a writable drive for game folders and disk images before it has a homebrew folder.
+- The Install screen and drive picker now both call the expansion SSD “M.2 storage”.

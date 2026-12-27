@@ -33,6 +33,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -529,7 +530,7 @@ static int image_directory(const char *folder, int create) {
         image_folder(root, path, sizeof path);
         if (strcmp(folder, path)) continue;
         struct stat st;
-        if (stat(root, &st) || !S_ISDIR(st.st_mode)) return 0;
+        if (lstat(root, &st) || !S_ISDIR(st.st_mode) || access(root, W_OK)) return 0;
         dev_t device = st.st_dev;
         char *p = path + strlen(root) + 1;
         for (;;) {
@@ -610,16 +611,60 @@ int smp_register_image(const char *path) {
 }
 
 static void drive_label(const char *root, char *out, size_t len) {
+    const char *name = base_name(root);
     if (!strcmp(root, DATA_ROOT)) snprintf(out, len, "Internal storage");
-    else if (strstr(root, "/usb")) snprintf(out, len, "USB drive %d", atoi(strstr(root, "/usb") + 4) + 1);
-    else if (strstr(root, "/ext0")) snprintf(out, len, "Extended storage");
-    else if (strstr(root, "/ext1")) snprintf(out, len, "M.2 storage");
-    else snprintf(out, len, "%s", root);
+    else if (!strcmp(name, "ext1")) snprintf(out, len, "M.2 storage");
+    else if (!strcmp(name, "ext0")) snprintf(out, len, "Extended storage");
+    else snprintf(out, len, "USB drive %d", atoi(name + 3) + 1);
 }
 
 static int dest_cmp(const void *a, const void *b) { return strcmp(((const dest_t *)a)->root, ((const dest_t *)b)->root); }
 
-// Lists the drives (worker): each drive's homebrew folder is where a game folder or image is installed to.
+static int extended_drive(const char *path) {
+    return drive_mount(path) && strcmp(path, DATA_ROOT) && !strncmp(base_name(path), "ext", 3);
+}
+
+static int writable_root(const char *root, struct stat *st, long long *total) {
+    struct statvfs fs;
+    if (lstat(root, st) || !S_ISDIR(st->st_mode) || access(root, W_OK) ||
+        statvfs(root, &fs) || (fs.f_flag & ST_RDONLY)) return 0;
+    *total = (long long)fs.f_blocks * (long long)(fs.f_frsize ? fs.f_frsize : fs.f_bsize);
+    return 1;
+}
+
+// A drive can occur in both lists. A read-only or remote declaration must
+// never be undone by the local mount fallback.
+static dest_t *destination(dest_t *d, int *n, const char *root) {
+    if (!drive_mount(root)) return NULL;
+    for (int i = 0; i < *n; i++)
+        if (!strcmp(d[i].root, root)) return &d[i];
+    if (*n == MAX_DESTS) return NULL;
+    dest_t *x = &d[(*n)++];
+    memset(x, 0, sizeof *x);
+    snprintf(x->root, sizeof x->root, "%s", root);
+    snprintf(x->path, sizeof x->path, "%s/homebrew", root);
+    x->free = x->total = -1;
+    return x;
+}
+
+static void reported_drives(dest_t *d, int *n, const char *list, const char *field) {
+    for (const char *e = json_array_first(list); e; e = json_array_next(e)) {
+        char root[1024];
+        jstr(e, field, root, sizeof root);
+        strip_slash(root);
+        int home = !strcmp(field, "path") && !strcmp(base_name(root), "homebrew");
+        if (home && root[0] == '/') *strrchr(root, '/') = 0;
+        dest_t *x = destination(d, n, root);
+        if (!x) continue;
+        x->read_only |= jbool(e, "read_only") || jbool(e, "remote");
+        x->exists |= home;
+        long long free_bytes = jint(e, "available_bytes", jint(e, "free_bytes", jint(e, "free", -1)));
+        long long total = jint(e, "total_bytes", jint(e, "total", -1));
+        if (free_bytes >= 0) x->free = free_bytes;
+        if (total >= 0) x->total = total;
+    }
+}
+
 static void dests_refresh(void) {
     caps_t caps;
     caps_copy(&caps);
@@ -630,81 +675,44 @@ static void dests_refresh(void) {
     int n = 0, ok = r.ok && r.body.data;
     if (ok) {
         const char *body = r.body.data;
-        if (caps.kraken) {
-            char roots[66][300];
-            int count = plat_roots(roots, 66);
-            for (const char *e = json_array_first(json_find(body, "drives")); e && n < MAX_DESTS; e = json_array_next(e)) {
-                char root[600];
-                jstr(e, "mount", root, sizeof root);
-                if (!drive_mount(root) || jbool(e, "read_only")) continue;
-                int local = 0;
-                for (int i = 0; i < count; ++i) local |= !strcmp(root, roots[i]);
-                struct stat st;
-                if (!local || lstat(root, &st) || !S_ISDIR(st.st_mode) || access(root, W_OK)) continue;
-                dest_t *dest = &d[n++];
-                memset(dest, 0, sizeof *dest);
-                snprintf(dest->root, sizeof dest->root, "%s", root);
-                snprintf(dest->path, sizeof dest->path, "%s/homebrew", root);
-                dest->exists = !lstat(dest->path, &st) && S_ISDIR(st.st_mode);
-                dest->free = jint(e, "free", -1);
-                dest->total = jint(e, "total", -1);
-            }
-        } else {
-            for (const char *e = json_array_first(json_find(body, "destinations")); e && n < MAX_DESTS; e = json_array_next(e)) {
-                char path[1024], root[600];
-                jstr(e, "path", path, sizeof path);
-                dir_name(path, root, sizeof root);
-                if (strcmp(base_name(path), "homebrew") || !drive_mount(root) || jbool(e, "remote")) continue;
-                memset(&d[n], 0, sizeof d[n]);
-                snprintf(d[n].path, sizeof d[n].path, "%s", path);
-                snprintf(d[n].root, sizeof d[n].root, "%s", root);
-                d[n].exists = 1;
-                d[n].free = jint(e, "available_bytes", jint(e, "free_bytes", -1));
-                d[n].total = jint(e, "total_bytes", -1);
-                d[n].read_only = jbool(e, "read_only");
-                n++;
-            }
-            // A drive whose homebrew folder is not made yet is in the mounts: it gets the folder when something is installed.
-            for (const char *e = json_array_first(json_find(body, "mounts")); e && n < MAX_DESTS; e = json_array_next(e)) {
-                char mp[600];
-                jstr(e, "mount_point", mp, sizeof mp);
-                if (!drive_mount(mp) || jbool(e, "read_only")) continue;
-                int have = 0;
-                for (int i = 0; i < n; i++) have |= !strcmp(d[i].root, mp);
-                if (have) continue;
-                memset(&d[n], 0, sizeof d[n]);
-                snprintf(d[n].root, sizeof d[n].root, "%s", mp);
-                snprintf(d[n].path, sizeof d[n].path, "%s/homebrew", mp);
-                d[n].free = jint(e, "available_bytes", jint(e, "free_bytes", -1));
-                d[n].total = jint(e, "total_bytes", -1);
-                n++;
-            }
-            int internal = 0;
-            for (int i = 0; i < n; i++) internal |= !strcmp(d[i].root, DATA_ROOT);
-            if (!internal && n < MAX_DESTS) { // the internal storage is always there, with or without its folder
-                memset(&d[n], 0, sizeof d[n]);
-                snprintf(d[n].root, sizeof d[n].root, "%s", DATA_ROOT);
-                snprintf(d[n].path, sizeof d[n].path, "%s/homebrew", DATA_ROOT);
-                d[n].free = d[n].total = -1;
-                n++;
-            }
+        if (caps.kraken) reported_drives(d, &n, json_find(body, "drives"), "mount");
+        else {
+            destination(d, &n, DATA_ROOT);
+            reported_drives(d, &n, json_find(body, "mounts"), "mount_point");
+            reported_drives(d, &n, json_find(body, "destinations"), "path");
         }
-        qsort(d, (size_t)n, sizeof d[0], dest_cmp);
-        // The homebrew destination list can include empty mount points. For direct installs,
-        // intersect it with the console's current local mounts before offering any path.
+        // Both mounters can omit an expansion volume, especially when it
+        // has no homebrew directory yet. Never create anything while listing.
         char roots[66][300];
         int mounted = plat_roots(roots, 66);
-        for (int i = 0; i < n; i++) {
-            drive_label(d[i].root, d[i].label, sizeof d[i].label);
-            for (int m = 0; m < mounted && !d[i].read_only; ++m) {
-                if (strcmp(d[i].root, roots[m])) continue;
-                struct stat st;
-                if (stat(roots[m], &st) || !S_ISDIR(st.st_mode) || access(roots[m], W_OK)) continue;
-                d[i].image_ready = 1;
-                if (d[i].free < 0) d[i].free = plat_free_space(roots[m]);
-                break;
+        for (int i = 0; i < mounted; ++i)
+            if (extended_drive(roots[i])) destination(d, &n, roots[i]);
+
+        int keep = 0;
+        for (int i = 0; i < n; ++i) {
+            dest_t *x = &d[i];
+            if (x->read_only) continue;
+            int local = 0;
+            for (int j = 0; j < mounted; ++j) local |= !strcmp(x->root, roots[j]);
+            struct stat st;
+            long long total = -1;
+            x->image_ready = local && writable_root(x->root, &st, &total);
+            if (caps.kraken || extended_drive(x->root)) {
+                if (!x->image_ready) continue;
+                dev_t dev = st.st_dev;
+                x->exists = !lstat(x->path, &st);
+                if (x->exists) {
+                    if (!S_ISDIR(st.st_mode) || st.st_dev != dev || access(x->path, W_OK)) continue;
+                } else if (errno != ENOENT) continue;
             }
+            if (x->image_ready && x->free < 0) x->free = plat_free_space(x->root);
+            if (x->total < 0) x->total = total;
+            drive_label(x->root, x->label, sizeof x->label);
+            if (keep != i) d[keep] = *x;
+            keep++;
         }
+        n = keep;
+        qsort(d, (size_t)n, sizeof d[0], dest_cmp);
     }
     resp_free(&r);
     pthread_mutex_lock(&g_lock);

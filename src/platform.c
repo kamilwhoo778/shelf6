@@ -156,34 +156,42 @@ long long plat_space_reserve(void) {
 }
 
 #ifdef __PROSPERO__
-static int by_name(const void *a, const void *b) { return strcasecmp(*(char *const *)a, *(char *const *)b); }
+static int by_name(const void *a, const void *b) { return strcasecmp(a, b); }
+
+// The console may omit an expansion slot from readdir or give it the
+// same device ID as /mnt. An empty mount directory reports /mnt itself.
+static int mounted_slot(const char *root) {
+    struct stat st;
+    struct statfs fs;
+    return !lstat(root, &st) && S_ISDIR(st.st_mode) && !statfs(root, &fs) &&
+           !strncmp(fs.f_mntonname, root, sizeof fs.f_mntonname);
+}
 #endif
 
 int plat_roots(char (*out)[300], int max) {
     int n = 0;
 #ifdef __PROSPERO__
-    if (max > 0) snprintf(out[n++], 300, "/data");
+    if (max <= 0) return 0;
+    snprintf(out[n++], 300, "/data");
+    static const char *const slots[] = {"/mnt/ext0", "/mnt/ext1"};
+    for (size_t i = 0; i < sizeof slots / sizeof *slots && n < max; i++)
+        if (mounted_slot(slots[i])) snprintf(out[n++], 300, "%s", slots[i]);
     DIR *d = opendir("/mnt");
     struct stat mnt;
     if (d && stat("/mnt", &mnt)) closedir(d), d = NULL;
     if (d) {
         struct dirent *e;
-        char *names[64];
-        int found = 0;
-        while ((e = readdir(d)) && found < 64) {
+        while (n < max && (e = readdir(d))) {
+            if (!strcmp(e->d_name, "ext0") || !strcmp(e->d_name, "ext1")) continue;
             char p[300];
             snprintf(p, sizeof p, "/mnt/%s", e->d_name);
-            struct stat st; // an empty mount point lives on /mnt's own device: no drive there
+            struct stat st;
             if (plat_path_allowed(p) && !stat(p, &st) && S_ISDIR(st.st_mode) && st.st_dev != mnt.st_dev)
-                names[found++] = strdup(p);
+                snprintf(out[n++], 300, "%s", p);
         }
         closedir(d);
-        qsort(names, (size_t)found, sizeof *names, by_name);
-        for (int i = 0; i < found; i++) {
-            if (n < max) snprintf(out[n++], 300, "%s", names[i]);
-            free(names[i]);
-        }
     }
+    qsort(out + 1, (size_t)(n - 1), sizeof *out, by_name);
 #else
     const char *roots = getenv("TORBOX_ROOTS"); // colon-separated list for host testing
     char buf[1024];

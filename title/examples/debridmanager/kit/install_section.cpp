@@ -95,20 +95,12 @@ Color tone_color(Tone tone) {
 	return k.muted;
 }
 
-// "Internal storage", "USB drive 1", "Extended storage 1": what the service calls a drive, from a folder on it
-std::string drive_name(const std::string &path) {
-	const auto number = [&](const char *prefix) {
-		const size_t at = path.find(prefix);
-		if (at == std::string::npos)
-			return -1;
-		const size_t digit = at + std::string(prefix).size();
-		return digit < path.size() && path[digit] >= '0' && path[digit] <= '9' ? path[digit] - '0' : -1;
-	};
-	if (path.compare(0, 8, "/mnt/usb") == 0 && number("/mnt/usb") >= 0)
-		return "USB drive " + std::to_string(number("/mnt/usb") + 1);
-	if (path.compare(0, 8, "/mnt/ext") == 0 && number("/mnt/ext") >= 0)
-		return "Extended storage " + std::to_string(number("/mnt/ext") + 1);
-	return "Internal storage";
+// Use the very same label in the details panel and the drive picker.
+std::string drive_name(const inst::Destinations &dest, const std::string &path) {
+	for (const auto &drive : dest.drives)
+		if (drive.path == path && !drive.label.empty())
+			return drive.label;
+	return path;
 }
 
 const char *hint_label(inst::ActionKind kind) {
@@ -1482,7 +1474,7 @@ void InstallSection::draw_details(const SectionDraw &d) const {
 	fact("Version", item->version);
 	fact("Size", item->size > 0 ? format_bytes(item->size) : std::string());
 	if (item->folder_or_image())
-		fact("Goes to", last_drive().empty() ? std::string() : drive_name(last_drive()));
+		fact("Goes to", last_drive().empty() ? std::string() : drive_name(dest_, last_drive()));
 	else
 		fact("Installed by", item->via == "console" ? "The console's installer" : "ShadowMountPlus");
 	if (item->job_id > 0)

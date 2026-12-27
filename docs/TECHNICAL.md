@@ -425,7 +425,7 @@ files) and `DEBRID_TEST_TITLE_FAIL_*` files that make a step fail, for the tests
 
 **Kraken Mount.** The v1 version response on loopback port 10101 identifies Kraken by `kraken_mount_version`. The existing `smp` object includes `mounter` (`kraken`, `shadowmountplus` or empty). Kraken uses local discovery, the console queue for manual and automatic PKGs, and its native API on loopback port 8097 (`DEBRID_KRAKEN_PORT` on host). `pkg_install` describes the SMP queue only.
 
-Only local mounted drives from `GET /api/state` are offered. The service uses `POST /api/files/mkdir` and non-replacing `POST /api/files/job` copies into homebrew. It follows the copy by operation, paths and job ID. Kraken has no job-specific cancel, so the Files tab handles cancellation. Direct images use `POST /api/scanpath` for the dedicated installations folder. The v1 scan wakes discovery. Only a ready, registered, mounted, present entry with the matching folder or image path counts. Paused scans suspend the registration timeout. The updater checks the new version and the mounted directory before automatic relaunch.
+The service checks `GET /api/state` against local mounts and adds missing writable ext0 and ext1 volumes. The service uses `POST /api/files/mkdir` and non-replacing `POST /api/files/job` copies into homebrew. It follows the copy by operation, paths and job ID. Kraken has no job-specific cancel, so the Files tab handles cancellation. Direct images use `POST /api/scanpath` for the dedicated installations folder. The v1 scan wakes discovery. Only a ready, registered, mounted, present entry with the matching folder or image path counts. Paused scans suspend the registration timeout. The updater checks the new version and the mounted directory before automatic relaunch.
 
 Before cleanup the service checks Kraken’s state, scan settings, install lists and active file job. Unknown ownership keeps the files. A previously detected Kraken installation can therefore require starting Kraken again before removing a package.
 
@@ -579,9 +579,10 @@ while the title is away) and answers `{"ok":true}`.
                   "free":1992294400000,"total":2000000000000,"read_only":false}]}
 ```
 
-From SMP's `storage`: the drives with a `homebrew` folder and the writable drives without one (made when something is
-installed there first). The internal storage is always listed. `selected` is the saved `install_destination`. A
-destination that is not in the list is refused. The destination used is saved.
+The service merges mounter storage entries with locally mounted `/mnt/ext0` (extended USB) and `/mnt/ext1` (M.2).
+It checks the exact mount point with `statfs` and verifies write access. Remote and read-only entries stay excluded.
+Listing creates no folders. The selected `homebrew` path is saved as `install_destination`. The worker refreshes
+the list before copying. Both mounters support ext0 and ext1 only.
 
 `GET /api/installs/icon?path=` is SMP's `packages/icon` for that package or game folder (at most 4 MiB, `image/png` or
 `image/jpeg`); `404` without an icon. `GET /api/installs/art?path=<game folder>&kind=pic0|pic1` is the folder's
