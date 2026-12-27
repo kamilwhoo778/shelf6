@@ -64,6 +64,8 @@ Item job_item(const json::Value &j) {
 	it.nospace = j.flag("nospace");
 	it.waiting_parts = j.flag("waiting_parts");
 	it.complete = j.flag("complete");
+	it.image_install = j.flag("image_install");
+	it.image_saved = j.flag("image_saved");
 	it.path = j.str("path");
 	it.folder = j.str("folder");
 	it.need = j.integer("need");
@@ -87,9 +89,9 @@ Item job_item(const json::Value &j) {
 	else if (it.nospace)
 		it.label = "Needs storage";
 	else if (s == "done")
-		it.label = it.complete ? "Complete" : "Waiting";
+		it.label = it.complete ? (it.image_install ? "Registered" : "Complete") : "Waiting";
 	else if (s == "downloading")
-		it.label = "Downloading";
+		it.label = it.image_saved ? "Registering" : it.image_install ? "Installing image" : "Downloading";
 	else if (s == "unpacking")
 		it.label = "Unpacking";
 	else if (s == "moving")
@@ -291,7 +293,13 @@ Explanation explain(const Item &it) {
 		}
 		return e;
 	}
-	if (it.waiting_parts)
+	if (it.image_saved && it.failed)
+		e = {"Registration failed", "The image is saved.", it.note, "Retry registers the saved image without downloading it again."};
+	else if (it.image_install && it.complete)
+		e = {"Image registered", format_bytes(it.total), it.note, "Removing this entry keeps the image on its drive."};
+	else if (it.image_install && it.nospace)
+		e = {"Not enough space", at_text(it, "Stopped at"), it.note, "Free space on this drive and retry."};
+	else if (it.waiting_parts)
 		e = {"Waiting for archive parts", "", "", "It continues when the other parts are downloaded."};
 	else if (it.needpass)
 		e = {"Password needed", "", it.note.empty() ? std::string("The archive needs a password.") : it.note, "Enter the password and unpacking continues."};
@@ -384,7 +392,7 @@ std::vector<Action> actions_for(const Item &item, bool folder_picker, bool insta
 	std::vector<Action> out;
 	if (item.deleting)
 		return out;   // the files are going: wait for the answer
-	if (installable && !item.install && item.phase == Phase::Done)
+	if (installable && !item.image_install && !item.install && item.phase == Phase::Done)
 		out.push_back(make(ActionKind::Install, "Install"));
 	if (item.install) {
 		if (item.busy) {
@@ -411,13 +419,13 @@ std::vector<Action> actions_for(const Item &item, bool folder_picker, bool insta
 	} else {
 		if (item.needpass)
 			out.push_back(make(ActionKind::Password, "Enter password"));
-		if (folder_picker && (item.nospace || item.raw == "paused"))
+		if (!item.image_install && folder_picker && (item.nospace || item.raw == "paused"))
 			out.push_back(make(ActionKind::Move, item.nospace ? "Choose another drive" : "Choose another folder"));
-		if (item.busy && !item.post)
+		if (item.busy && !item.post && !item.image_saved)
 			out.push_back(make(ActionKind::Pause, "Pause"));
-		if (one_of(item.raw, {"paused", "failed", "cancelled"}) && !item.needpass)
+		if (one_of(item.raw, {"paused", "failed", "cancelled"}) && !(item.image_install && item.raw == "cancelled") && !item.needpass)
 			out.push_back(make(ActionKind::Resume, item.raw == "failed" ? "Retry" : "Resume"));
-		if (item.busy || item.raw == "paused" || item.raw == "failed") {
+		if (!item.image_saved && (item.busy || item.raw == "paused" || item.raw == "failed")) {
 			Action a = make(ActionKind::Cancel, "Cancel", true);
 			a.confirm = true;
 			if (item.post) {
@@ -433,7 +441,7 @@ std::vector<Action> actions_for(const Item &item, bool folder_picker, bool insta
 			}
 			out.push_back(a);
 		}
-		if (!item.busy)
+		if (!item.busy && (!item.image_install || item.complete || item.raw == "cancelled"))
 			out.push_back(make(ActionKind::Remove, "Remove from list"));
 		if (can_delete_files(item)) {
 			// the question is made when it is asked (it names the size, and whether the game is installed: the Install list knows)
@@ -455,7 +463,7 @@ std::vector<Action> actions_for(const Item &item, bool folder_picker, bool insta
 }
 
 bool can_delete_files(const Item &item) {
-	return !item.install && !item.busy && !item.deleting && one_of(item.raw, {"done", "paused", "failed"});
+	return !item.image_install && !item.install && !item.busy && !item.deleting && one_of(item.raw, {"done", "paused", "failed"});
 }
 
 const Action *primary_action(const std::vector<Action> &actions) {

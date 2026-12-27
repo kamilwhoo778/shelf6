@@ -2039,4 +2039,23 @@ TEST(a_destroyed_cache_gives_its_textures_back) {
 	CHECK_EQ(host.destroyed.size(), 1u);
 }
 
+TEST(image_picker_uses_only_writable_installation_paths_from_the_service) {
+	const auto data = parse(R"({"available":true,"selected":"/mnt/ext1/homebrew","destinations":[
+		{"path":"/data/homebrew","image_path":"/data/debrid-manager/installations"},
+		{"path":"/mnt/ext1/homebrew","image_path":"/mnt/ext1/data/debrid-manager/installations"},
+		{"path":"/mnt/usb0/homebrew","image_path":"/mnt/usb0/data/debrid-manager/installations","read_only":true},
+		{"path":"/mnt/usb1/homebrew"}]})");
+	const auto drives = parse_destinations(data, true);
+	CHECK_EQ(drives.drives.size(), size_t(2));
+	CHECK_EQ(selected_index(drives), 1);
+	CHECK_EQ(drives.selected, "/mnt/ext1/data/debrid-manager/installations");
+	CHECK_EQ(parse_destinations(data).drives.size(), size_t(4));
+	auto changed = drives;
+	changed.drives.erase(changed.drives.begin());
+	CHECK_EQ(follow_drive(drives, 1, changed), 0);
+	CHECK_EQ(follow_drive(drives, 0, changed), -1);
+	CHECK_EQ(follow_drive(changed, -1, drives), -1);
+	CHECK_EQ(api::installs_destinations(true).path, "installs/destinations?images=1");
+}
+
 TEST_MAIN()

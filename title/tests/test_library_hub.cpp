@@ -876,10 +876,9 @@ TEST(real_debrid_pages_by_number_by_itself) {
 	rig.hub.ensure(Provider::RealDebrid);
 	rig.settle();
 	CHECK_EQ(rig.hub.listing(Provider::RealDebrid, false, "", Sort::NameAsc).rows.size(), size_t(2300));
-	CHECK_EQ(rig.count("rd/torrents?limit=1000&page=1"), size_t(1));
-	CHECK_EQ(rig.count("rd/torrents?limit=1000&page=2"), size_t(1));
-	CHECK_EQ(rig.count("rd/torrents?limit=1000&page=3"), size_t(1));
-	CHECK_EQ(rig.count("rd/torrents"), size_t(3));
+	CHECK_EQ(rig.count("rd/torrents?limit=100&page="), size_t(23));
+	CHECK_EQ(rig.count("rd/torrents?limit=100&page=23"), size_t(1));
+	CHECK_EQ(rig.count("rd/torrents"), size_t(23));
 }
 
 TEST(five_thousand_items_load_page_by_page_and_the_listing_is_built_once_per_change) {
@@ -1017,16 +1016,16 @@ TEST(real_debrid_pages_that_are_too_large_come_again_smaller_and_the_library_is_
 		}
 		return out + "]}";
 	};
-	rig.service->too_large("rd/torrents", 62, 1000);   // the first 1000 rows come in one page; then 1000, 500, 250 and 125 are too large
+	rig.service->too_large("rd/torrents", 31, 1000);
 	rig.service->generate("rd/torrents", page_of);
 	rig.service->generate("rd/downloads", [](const Request &) { return std::string("{\"ok\":true,\"total\":0,\"data\":[]}"); });
 	rig.hub.ensure(Provider::RealDebrid);
-	rig.settle(60);
+	rig.settle(100);
 	const LibraryHub::Listing &l = rig.hub.listing(Provider::RealDebrid, false, "", Sort::NameAsc);
-	CHECK(exactly_the_items(l, total));   // 62 does not divide 1000: page 17 repeats 8 rows that were held, and they are not shown twice
+	CHECK(exactly_the_items(l, total));   // page 33 of 31 repeats 8 rows at the boundary
 	CHECK(l.failures.empty() && !l.fetching);
-	CHECK_EQ(rig.count("rd/torrents?limit=1000&page=1"), size_t(1));
-	CHECK_EQ(rig.count("rd/torrents?limit=62&page=17"), size_t(1));
+	CHECK_EQ(rig.count("rd/torrents?limit=100&page=11"), size_t(1));
+	CHECK_EQ(rig.count("rd/torrents?limit=31&page=33"), size_t(1));
 }
 
 // ---- a search result that was added: it opens as an item of the library, whether the library was ever read or not ----
@@ -1047,7 +1046,8 @@ TEST(an_added_result_opens_with_all_its_files_without_a_library) {
 	const Inventory inv = rig.hub.inventory(*e);
 	CHECK(inv.known);
 	CHECK_EQ(inv.files.size(), size_t(3));
-	CHECK(plan_download_all(*e, inv).ok);
+	CHECK_EQ(plan_download_all(*e, inv).jobs.size(), size_t(3));
+	CHECK_EQ(plan_download_file(*e, inv, 1).jobs.size(), size_t(1));
 	// either package can be chosen, and it is that one that is installed
 	const Plan second = plan_install_file(*e, inv, 2);
 	CHECK(second.ok);
@@ -1069,6 +1069,8 @@ TEST(an_added_premiumize_folder_reads_its_files) {
 	const Inventory inv = rig.hub.inventory(*rig.hub.find(key));
 	CHECK(inv.known);
 	CHECK_EQ(inv.files.size(), size_t(4));
+	CHECK_EQ(plan_download_all(*e, inv).jobs.size(), size_t(4));
+	CHECK_EQ(plan_download_file(*e, inv, 2).jobs.size(), size_t(1));
 }
 
 TEST(an_answer_without_an_item_opens_nothing) {
@@ -1111,6 +1113,88 @@ TEST(the_library_looks_again_after_something_was_added) {
 	rig.hub.keep_fresh(screen);   // once is enough
 	rig.settle();
 	CHECK_EQ(rig.count("list?kind=torrents"), after);
+}
+
+TEST(rd_completed_torrents_without_list_links_are_resolved_when_opened) {
+	Rig rig;
+	rig.service->body("rd/torrents", R"({"total":3,"data":[{"id":"R1","status":"downloaded","filename":"Game"},
+		{"id":"R2","status":"downloaded","filename":"Game 2","links":[]},{"id":"R3","status":"error"}]})");
+	rig.service->body("rd/downloads", R"({"total":0,"data":[]})");
+	rig.service->body("rd/info?id=R1", R"({"id":"R1","filename":"Game","status":"downloaded","paired":true,"files":[{"path":"game.pkg","link":"a"}]})");
+	rig.hub.ensure(Provider::RealDebrid);
+	rig.settle();
+	auto &list = rig.hub.listing(Provider::RealDebrid, false, "", Sort::NameAsc);
+	CHECK_EQ(list.rows.size(), size_t(2));
+	CHECK_EQ(rig.count("rd/info"), size_t(0));
+	const auto *e = rig.hub.find("realdebrid:rd-torrents:R1");
+	CHECK(e);
+	if (!e) return;
+	rig.hub.load_inventory(*e);
+	rig.settle();
+	CHECK(plan_install_file(*e, rig.hub.inventory(*e), 0).ok);
+	CHECK_EQ(rig.count("rd/info"), size_t(1));
+}
+
+TEST(added_torrents_check_the_exact_id_once_after_three_seconds_and_offer_install) {
+	for (auto p : {Provider::RealDebrid, Provider::AllDebrid}) {
+		Rig rig;
+		int64_t now = 15000;
+		rig.hub.set_clock([&] { return now; });
+		const auto route = p == Provider::RealDebrid ? "rd/info?id=123" : "ad/info?id=123";
+		rig.service->body("search/add", std::string(R"({"ok":true,"added":true,"id":"123","provider":)") + json::quote(provider_id(p)) + "}");
+		rig.service->body(route, R"({"ok":true,"id":"123","status":"downloaded","paired":true,"filename":"Game",
+			"files":[{"id":"4","path":"Game/game.pkg","bytes":123,"link":"https://example.test/4"}]})");
+		std::string key;
+		rig.hub.add_result(p, api::search_add(provider_id(p), "abc", "", "Game", false, "add"),
+		                   [&](const Reply &r) { key = rig.hub.open_added(p, r.json); });
+		rig.settle();
+		now += 2999;
+		rig.hub.update(rig.snap);
+		CHECK_EQ(rig.count(route), size_t(0));
+		CHECK(key.empty());
+		++now;
+		rig.hub.update(rig.snap);
+		rig.hub.update(rig.snap);
+		rig.settle();
+		const Entry *e = rig.hub.find(key);
+		CHECK(e && e->provider == p && e->id == "123");
+		if (!e) continue;
+		rig.hub.load_inventory(*e);
+		rig.settle();
+		CHECK_EQ(rig.count(route), size_t(1));
+		CHECK_EQ(rig.count("search/add"), size_t(1));
+		auto inv = rig.hub.inventory(*e);
+		CHECK(library_actions(*e, inv).front().what == ActSpec::What::Install);
+		auto plan = plan_install_file(*e, inv, 0);
+		CHECK(plan.ok && plan.installs[0].url == "https://example.test/4");
+		CHECK_EQ(rig.count("install"), size_t(0));
+	}
+}
+
+TEST(a_late_or_unusable_check_does_not_open_another_torrent_or_repeat_the_add) {
+	for (int scenario = 0; scenario < 5; ++scenario) {
+		Rig rig;
+		rig.service->body("search/add", R"({"ok":true,"added":true,"provider":"realdebrid","id":"RD1"})");
+		if (scenario == 0) rig.service->fail("rd/info", "Unavailable");
+		else if (scenario == 1) rig.service->body("rd/info", R"({"id":"RD1","status":"downloading"})");
+		else if (scenario == 2) rig.service->body("rd/info", R"({"id":"RD2","status":"downloaded","links":["l"]})");
+		else rig.service->body("rd/info", R"({"id":"RD1","status":"downloaded","paired":true,"files":[]})");
+		bool answered = false;
+		rig.hub.add_result(Provider::RealDebrid, api::search_add("realdebrid", "abc", "", "Game", false, "add"),
+		                   [&](const Reply &r) {
+			answered = true;
+			CHECK(r.ok);
+			CHECK(rig.hub.open_added(Provider::RealDebrid, r.json).empty());
+		});
+		rig.settle(2);
+		if (scenario == 4) rig.sign_out(Provider::RealDebrid);
+		rig.settle(7);
+		rig.hub.update(rig.snap);
+		rig.settle();
+		CHECK(answered);
+		CHECK_EQ(rig.count("search/add"), size_t(1));
+		CHECK_EQ(rig.count("rd/info"), size_t(scenario == 4 ? 0 : 1));
+	}
 }
 
 TEST_MAIN()

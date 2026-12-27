@@ -51,6 +51,8 @@ static const char *state_names[] = {"queued", "starting", "downloading", "done",
 
 typedef struct job {
     int id, state;
+    int image; // 1: transfer into installations, 2: complete file, registration only
+    unsigned long long image_inode;
     int owners, complete, waiting_parts; // job pointers held by workers; postprocessing success is not just J_DONE
     int64_t remove_after_ms;
     volatile int stop; // 1 = pause, 2 = cancel (delete the partial file)
@@ -218,7 +220,9 @@ static void save_queue_locked(void) {
         int st = j->state == J_FAILED || j->state == J_MOVING ? J_FAILED : j->state == J_PAUSED ? J_PAUSED : J_QUEUED;
         fprintf(f, "%d\t%s\t%lld\t%lld\t", st, j->kind, j->item_id, j->file_id);
         tsv_field(f, j->folder, 0), tsv_field(f, j->subdir, 0), tsv_field(f, j->name, 0), tsv_field(f, j->url, 0);
-        fprintf(f, "%d\t%lld\n", j->flags, (long long)j->total);
+        fprintf(f, "%d\t%lld", j->flags, (long long)j->total);
+        if (j->image) fprintf(f, "\t%d\t%llu", j->image, j->image_inode);
+        fputc('\n', f);
     }
     fclose(f);
     rename(tmp, path);
@@ -322,9 +326,9 @@ static void load_queue(void) {
     char *line = malloc(16384);
     while (line && fgets(line, 16384, f)) {
         line[strcspn(line, "\r\n")] = 0;
-        char *fields[10] = {0};
+        char *fields[12] = {0};
         int n = 0;
-        for (char *p = line; n < 10; n++) {
+        for (char *p = line; n < 12; n++) {
             fields[n] = p;
             char *t = strchr(p, '\t');
             if (!t) {
@@ -346,6 +350,9 @@ static void load_queue(void) {
         if (n > 7 && fields[7][0]) j->url = strdup(fields[7]);
         if (n > 8) j->flags = atoi(fields[8]);
         if (n > 9 && atoll(fields[9]) > 0) j->total = atoll(fields[9]);
+        if (n >= 11) j->image = atoi(fields[10]);
+        if (n >= 12) j->image_inode = strtoull(fields[11], NULL, 10);
+        if (j->image == 2) j->done = j->total;
         if (j->flags & F_PASSWORD) snprintf(j->err, sizeof j->err, "the archive needs a password");
         if (j->flags & F_NOSPACE) snprintf(j->err, sizeof j->err, "not enough space on this drive");
         build_path(j);
@@ -1180,6 +1187,15 @@ static int transfer(job *j, const char *url, char *err, size_t errlen) {
         return pr == -3 ? T_STOPPED : pr == -2 ? T_RELINK : T_RETRY;
     }
 
+    if (j->image && (total <= 0 || (j->total > 0 && total != j->total))) {
+        snprintf(err, errlen, "The image size is missing or differs from the selected file. Check its release.");
+        curl_easy_cleanup(x->slots[0].h);
+        curl_multi_cleanup(x->multi);
+        pthread_mutex_destroy(&x->state_lock);
+        free(x);
+        return T_FATAL;
+    }
+
     x->url = final_url;
     x->total = total;
     net_host_of(final_url, x->cdn, sizeof x->cdn);
@@ -1348,7 +1364,7 @@ static int transfer(job *j, const char *url, char *err, size_t errlen) {
         }
     }
 
-    x->fd = open(part, O_RDWR | O_CREAT, 0666);
+    x->fd = open(part, O_RDWR | O_CREAT | (j->image ? O_NOFOLLOW : 0), 0666);
     if (x->fd < 0) {
         snprintf(err, errlen, "cannot create %s: %s", part, strerror(errno));
         curl_easy_cleanup(x->slots[0].h);
@@ -2030,7 +2046,7 @@ static int same_set(const job *o, const job *j, const char *dir, const char *key
 static void completed_locked(job *j) {
     j->complete = 1;
     j->waiting_parts = 0;
-    j->renewed = !j->found_there;
+    j->renewed = !j->image && !j->found_there;
     j->finished_ms = plat_now_ms();
     j->remove_after_ms = g_auto_remove ? j->finished_ms + test_env_int("DEBRID_TEST_AUTO_REMOVE_MS", 30000) : 0;
 }
@@ -2360,6 +2376,21 @@ static long long move_need_of_job_locked(const job *j) {
     return move_need_locked(j, bytes, j->folder);
 }
 
+// A registered image is the installation itself. No ordinary download or move may claim it.
+static int reserved_image_dir(const char *path) {
+    for (const char *p = path; *p;) {
+        p += strspn(p, "/");
+        size_t n = strcspn(p, "/");
+        if (n == strlen("debrid-manager") && !strncasecmp(p, "debrid-manager", n)) {
+            const char *child = p + n + strspn(p + n, "/");
+            if (strcspn(child, "/") == strlen("installations") &&
+                !strncasecmp(child, "installations", strlen("installations"))) return 1;
+        }
+        p += n;
+    }
+    return 0;
+}
+
 int dl_move(int id, const char *folder, char *err, size_t errlen) {
     if (!plat_path_allowed(folder)) {
         snprintf(err, errlen, "folder not allowed (use /data/... or a USB drive /mnt/usbN/...)");
@@ -2376,6 +2407,8 @@ int dl_move(int id, const char *folder, char *err, size_t errlen) {
     int rc = -1;
     if (!j || (j->state != J_FAILED && j->state != J_PAUSED && j->state != J_QUEUED)) {
         snprintf(err, errlen, "only a waiting, paused or failed download can be moved");
+    } else if (j->image || reserved_image_dir(clean)) {
+        snprintf(err, errlen, "An installation folder cannot be used for moving downloads.");
     } else if (!strcmp(j->folder, clean)) {
         snprintf(err, errlen, "it is in that folder already");
     } else if (job_deleting_locked(j) || move_deleting_locked(j, clean)) {
@@ -2453,9 +2486,81 @@ int dl_password(int id, const char *password) {
     return rc;
 }
 
+static int image_job_valid(job *j, char *err, size_t len) {
+    if (!j->name[0] || j->subdir[0] || strchr(j->name, '/') || !smp_image_name(j->name)) {
+        snprintf(err, len, "Invalid disk image name.");
+        return 0;
+    }
+    if (smp_image_directory(j->folder)) return 1;
+    snprintf(err, len, "Reconnect the installation drive and retry.");
+    return 0;
+}
+
+// Registration may fail after a large transfer. Preserve that state over restarts so Retry never
+// downloads another copy, and refuse a different file which has since taken its place.
+static void register_image(job *j) {
+    struct stat st;
+    if (lstat(j->path, &st) || !S_ISREG(st.st_mode) || st.st_size != j->total ||
+        (unsigned long long)st.st_ino != j->image_inode) {
+        set_state(j, J_FAILED, "The saved image is missing or has changed. Check the installation drive.");
+        return;
+    }
+    if (!smp_register_image(j->path)) {
+        set_state(j, J_FAILED, "Image saved. Start ShadowMountPlus and retry to register it.");
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    snprintf(j->note, sizeof j->note, "Added to ShadowMountPlus. Keep the image on this drive.");
+    pthread_mutex_unlock(&g_lock);
+    finish_download(j, 1);
+}
+
+static void publish_image(job *j, const char *part) {
+    char err[300] = "";
+    struct stat st;
+    if (!image_job_valid(j, err, sizeof err) || lstat(part, &st) || !S_ISREG(st.st_mode) ||
+        j->total <= 0 || st.st_size != j->total || j->done != j->total) {
+        set_state(j, J_FAILED, err[0] ? err : "Image size verification failed. The partial file was kept.");
+        return;
+    }
+    // Reserve the name exclusively, including on case-insensitive drives. Never replace another game.
+    int fd = open(j->path, O_WRONLY | O_CREAT | O_EXCL, 0666);
+    if (fd < 0) {
+        set_state(j, J_FAILED, "Cannot save the image. Check for an existing file with the same name.");
+        return;
+    }
+    close(fd);
+    if (rename(part, j->path)) {
+        unlink(j->path);
+        set_state(j, J_FAILED, "Could not finish saving the image. The partial file was kept.");
+        return;
+    }
+    if (lstat(j->path, &st) || !S_ISREG(st.st_mode) || st.st_size != j->total) {
+        set_state(j, J_FAILED, "Could not verify the saved image.");
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    j->image = 2;
+    j->image_inode = (unsigned long long)st.st_ino;
+    snprintf(j->note, sizeof j->note, "Registering with ShadowMountPlus...");
+    save_queue_locked();
+    pthread_mutex_unlock(&g_lock);
+    register_image(j);
+}
+
 static void run_job(job *j) {
     char err[300] = "", url[4096];
     char dir[1800];
+    if (j->image) {
+        if (!image_job_valid(j, err, sizeof err)) {
+            set_state(j, J_FAILED, err);
+            return;
+        }
+        if (j->image == 2) {
+            register_image(j);
+            return;
+        }
+    }
     int is_rd = is_hoster(j->kind), permanent = 0;
     int is_tb = !strcmp(j->kind, "torrents") || !strcmp(j->kind, "webdl") || !strcmp(j->kind, "usenet");
     for (int i = 0; is_rd && !j->name[0] && i < 3; i++) {
@@ -2469,13 +2574,17 @@ static void run_job(job *j) {
     snprintf(dir, sizeof dir, "%s", j->path);
     char *slash = strrchr(dir, '/');
     if (slash) *slash = 0;
-    if (mkdir_p(dir)) {
+    if (!j->image && mkdir_p(dir)) {
         snprintf(err, sizeof err, "cannot create folder %s: %s", dir, strerror(errno));
         set_state(j, J_FAILED, err);
         return;
     }
     struct stat st;
-    if (!stat(j->path, &st)) {
+    if (j->image && (!lstat(j->path, &st) || errno != ENOENT)) {
+        set_state(j, J_FAILED, "There is already an image with this name on that drive.");
+        return;
+    }
+    if (!j->image && !stat(j->path, &st)) {
         pthread_mutex_lock(&g_lock);
         j->total = j->done = st.st_size;
         snprintf(j->note, sizeof j->note, "already there, not downloaded again");
@@ -2535,6 +2644,10 @@ static void run_job(job *j) {
         pthread_mutex_lock(&g_lock);
         j->start_done = j->done;
         pthread_mutex_unlock(&g_lock);
+        if (j->image && !image_job_valid(j, err, sizeof err)) {
+            set_state(j, J_FAILED, err);
+            return;
+        }
         int r = transfer(j, url, err, sizeof err);
         memset(url, 0, sizeof url);
         pthread_mutex_lock(&g_lock);
@@ -2543,6 +2656,10 @@ static void run_job(job *j) {
         if (r == T_OK) {
             char part[1900];
             snprintf(part, sizeof part, "%s.part", j->path);
+            if (j->image) {
+                publish_image(j, part);
+                return;
+            }
             if (rename(part, j->path)) {
                 snprintf(err, sizeof err, "rename failed: %s", strerror(errno));
                 set_state(j, J_FAILED, err);
@@ -2652,7 +2769,7 @@ void dl_init(int workers) {
     plat_start_thread(post_worker, NULL);
 }
 
-int dl_add(const char *kind, long long item_id, long long file_id, const char *url, const char *folder,
+static int enqueue_file(int image, const char *kind, long long item_id, long long file_id, const char *url, const char *folder,
            const char *subdir, const char *name, long long size, long long *need, long long *left, char *err,
            size_t errlen) {
     int is_pmfile = !strcmp(kind, "pmfile"), is_rd = is_hoster(kind), is_url = !strcmp(kind, "url") || is_rd;
@@ -2701,6 +2818,24 @@ int dl_add(const char *kind, long long item_id, long long file_id, const char *u
     snprintf(tmp.subdir, sizeof tmp.subdir, "%s", clean_sub);
     snprintf(tmp.name, sizeof tmp.name, "%s", clean_name);
     build_path(&tmp);
+    if (!image && reserved_image_dir(tmp.path)) {
+        pthread_mutex_unlock(&g_lock);
+        snprintf(err, errlen, "Choose a download folder outside the installation directory.");
+        return -1;
+    }
+    if (image) {
+        struct stat st;
+        const char *suffixes[] = {"", ".part", ".part.state", ".part.state.tmp"};
+        for (size_t i = 0; i < sizeof suffixes / sizeof *suffixes; ++i) {
+            char check[1900];
+            snprintf(check, sizeof check, "%s%s", tmp.path, suffixes[i]);
+            if (!lstat(check, &st) || errno != ENOENT) {
+                pthread_mutex_unlock(&g_lock);
+                snprintf(err, errlen, "An image or partial download with that name already exists on this drive.");
+                return -1;
+            }
+        }
+    }
     {   // nothing may start into files that are being deleted at the user's request (a link whose name is not known yet: its folder)
         char at[1900];
         snprintf(at, sizeof at, "%s", tmp.name[0] ? tmp.path : "");
@@ -2713,7 +2848,8 @@ int dl_add(const char *kind, long long item_id, long long file_id, const char *u
     }
     for (int i = 0; i < g_njobs; i++) {
         job *o = g_jobs[i];
-        if ((o->state == J_DONE || o->state == J_CANCELLED) || !tmp.name[0] || strcmp(o->path, tmp.path)) continue;
+        if ((o->state == J_DONE || o->state == J_CANCELLED) || !tmp.name[0] ||
+            (image ? strcasecmp(o->path, tmp.path) : strcmp(o->path, tmp.path))) continue;
         pthread_mutex_unlock(&g_lock);
         snprintf(err, errlen, "already in the queue");
         return -1;
@@ -2737,6 +2873,7 @@ int dl_add(const char *kind, long long item_id, long long file_id, const char *u
         snprintf(err, errlen, "queue full");
         return -1;
     }
+    j->image = image;
     snprintf(j->kind, sizeof j->kind, "%s", kind);
     j->item_id = item_id, j->file_id = file_id;
     if (is_url) j->url = strdup(url);
@@ -2754,6 +2891,23 @@ int dl_add(const char *kind, long long item_id, long long file_id, const char *u
     return id;
 }
 
+int dl_add(const char *kind, long long item_id, long long file_id, const char *url, const char *folder,
+           const char *subdir, const char *name, long long size, long long *need, long long *left, char *err,
+           size_t errlen) {
+    return enqueue_file(0, kind, item_id, file_id, url, folder, subdir, name, size, need, left, err, errlen);
+}
+
+int dl_add_image(const char *kind, long long item_id, long long file_id, const char *url, const char *folder,
+                 const char *name, long long size, long long *need, long long *left, char *err, size_t errlen) {
+    if (!name || strlen(name) > 240 || strchr(name, '/') || strchr(name, '\\') || name[0] == '.' ||
+        !smp_image_name(name) || !strcmp(kind, "url") || size < 0) {
+        snprintf(err, errlen, "Choose a supported disk image from your library.");
+        return -1;
+    }
+    if (!smp_prepare_image(folder, err, errlen)) return -1;
+    return enqueue_file(1, kind, item_id, file_id, url, folder, "", name, size, need, left, err, errlen);
+}
+
 static job *find_locked(int id) {
     for (int i = 0; i < g_njobs; i++)
         if (g_jobs[i]->id == id) return g_jobs[i];
@@ -2768,7 +2922,7 @@ static int stop_job(int id, int how) {
         rc = 0;
         if (j->state == J_QUEUED || (how == 2 && (j->state == J_FAILED || j->state == J_PAUSED))) {
             j->state = how == 2 ? J_CANCELLED : J_PAUSED;
-            if (how == 2) {
+            if (how == 2 && j->image != 2) {
                 char p[1900];
                 snprintf(p, sizeof p, "%s.part", j->path);
                 unlink(p);
@@ -2790,7 +2944,9 @@ int dl_retry(int id) {
     pthread_mutex_lock(&g_lock);
     job *j = find_locked(id);
     int rc = -1;
-    if (j && (j->state == J_FAILED || j->state == J_PAUSED || j->state == J_CANCELLED) && job_deleting_locked(j)) {
+    if (j && j->image && j->state == J_CANCELLED) {
+        rc = -1; // its partial file was removed, another job can now own the same name
+    } else if (j && (j->state == J_FAILED || j->state == J_PAUSED || j->state == J_CANCELLED) && job_deleting_locked(j)) {
         rc = -2; // its files are being deleted at the user's request
     } else if (j && (j->state == J_FAILED || j->state == J_PAUSED || j->state == J_CANCELLED)) {
         j->state = J_QUEUED;
@@ -2816,6 +2972,7 @@ int dl_remove(int id) {
     for (int i = 0; i < g_njobs; i++) {
         job *j = g_jobs[i];
         if (j->id != id) continue;
+        if (j->image && j->state != J_DONE && j->state != J_CANCELLED) break;
         if (j->owners || j->state == J_STARTING || j->state == J_RUNNING || j->state == J_UNPACKING || j->state == J_MOVING) break;
         remove_at_locked(i);
         save_queue_locked();
@@ -2909,7 +3066,7 @@ dl_output *dl_outputs(int *count) {
     int n = 0;
     for (int i = 0; out && i < g_njobs; i++) {
         job *j = g_jobs[i];
-        if (!j->name[0] || !j->path[0]) continue;
+        if (j->image || !j->name[0] || !j->path[0]) continue;
         dl_output *o = &out[n++];
         o->id = j->id;
         snprintf(o->name, sizeof o->name, "%s", j->name);
@@ -3071,6 +3228,7 @@ void dl_jobs_json(sbuf *o) {
                   j->disk_speed, j->buffered, j->write_max_ms, j->paused_conns, j->conns, j->win, j->active,
                   j->waiting, j->rcvbuf, j->usb_mode ? "true" : "false", j->last_code);
         sb_json_str(o, j->http_ver);
+        if (j->image) sb_printf(o, ",\"image_install\":true,\"image_saved\":%s", j->image == 2 ? "true" : "false");
         sb_puts(o, ",\"cdn\":");
         sb_json_str(o, j->cdn);
         sb_puts(o, ",\"name\":");

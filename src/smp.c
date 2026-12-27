@@ -155,8 +155,10 @@ static const struct {
     {"version", 0},           {"packages", 0},        {"packages/icon", 1},          {"packages/queue", 0},
     {"sources/install", 0},   {"games/storage/status", 0}, {"games/storage/cancel", 0}, {"scan", 0},
     {"storage", 0},           {"files/mkdir", 0},     {"games/info", 0},             {"games", 0},
-    {"images", 0},            {"manual/list", 0},
+    {"images", 0},            {"manual/list", 0},     {"manual/add", 0},
 };
+
+static int registration_path(const char *arg);
 
 static int endpoint_allowed(const char *name, int get) {
     for (size_t i = 0; i < sizeof k_endpoints / sizeof *k_endpoints; i++)
@@ -202,7 +204,7 @@ static int smp_port(void) {
 static void smp_call(const char *endpoint, int get, const char *arg, size_t cap, smp_resp *r) {
     memset(r, 0, sizeof *r);
     sb_init(&r->body);
-    if (!endpoint_allowed(endpoint, get)) {
+    if (!endpoint_allowed(endpoint, get) || (!strcmp(endpoint, "manual/add") && !registration_path(arg))) {
         plat_log("smp: refused to call %s (not an endpoint this service may use)", endpoint);
         snprintf(r->error, sizeof r->error, "not allowed");
         return;
@@ -336,7 +338,7 @@ typedef struct {
 
 typedef struct {
     char path[1024], root[600], label[64];
-    int exists, read_only;
+    int exists, read_only, image_ready;
     long long free, total;
 } dest_t;
 
@@ -348,7 +350,7 @@ typedef struct {
 
 typedef struct {
     int64_t checked_ms;
-    int ok, pkg_install, install_source;
+    int ok, pkg_install, install_source, add_manual;
     int list_games, list_images, list_manual; // what it reports of the games it runs (listing them is read-only)
     char version[32], error[200];
 } caps_t;
@@ -406,13 +408,9 @@ static void caps_copy(caps_t *c) {
     pthread_mutex_unlock(&g_lock);
 }
 
-// Asks SMP what it is and what it can do, unless that is known from the last 30 seconds.
-static void caps_refresh(int force) {
-    pthread_mutex_lock(&g_lock);
-    int64_t age = now_ms() - g_caps.checked_ms;
-    int fresh = g_caps.checked_ms && age < (g_caps.ok ? CAPS_TTL_MS : CAPS_RETRY_MS);
-    pthread_mutex_unlock(&g_lock);
-    if (fresh && !force) return;
+// Deletion needs a fresh answer for its own decision. A transient failure there must not
+// switch the install scanner to package-only mode and drop the images it is checking.
+static caps_t read_caps(void) {
     smp_resp r;
     smp_post("version", "{}", &r);
     caps_t c;
@@ -425,6 +423,7 @@ static void caps_refresh(int force) {
             char cap[48];
             if (json_string(e, cap, sizeof cap)) continue;
             if (!strcmp(cap, "pkg_install")) c.pkg_install = 1;
+            else if (!strcmp(cap, "add_manual_source")) c.add_manual = 1;
             else if (!strcmp(cap, "install_game_source")) c.install_source = 1;
             else if (!strcmp(cap, "list_games")) c.list_games = 1;
             else if (!strcmp(cap, "list_images")) c.list_images = 1;
@@ -433,8 +432,19 @@ static void caps_refresh(int force) {
     } else if (r.http) snprintf(c.error, sizeof c.error, "ShadowMountPlus answered, but not with its version");
     else snprintf(c.error, sizeof c.error, "ShadowMountPlus is not running");
     resp_free(&r);
+    return c;
+}
+
+static void caps_refresh(void) {
     pthread_mutex_lock(&g_lock);
-    if (c.ok != g_caps.ok || c.pkg_install != g_caps.pkg_install || c.install_source != g_caps.install_source) g_revision++;
+    int64_t age = now_ms() - g_caps.checked_ms;
+    int fresh = g_caps.checked_ms && age < (g_caps.ok ? CAPS_TTL_MS : CAPS_RETRY_MS);
+    pthread_mutex_unlock(&g_lock);
+    if (fresh) return;
+    caps_t c = read_caps();
+    pthread_mutex_lock(&g_lock);
+    if (c.ok != g_caps.ok || c.pkg_install != g_caps.pkg_install || c.install_source != g_caps.install_source ||
+        c.add_manual != g_caps.add_manual) g_revision++;
     g_caps = c;
     pthread_mutex_unlock(&g_lock);
 }
@@ -469,6 +479,94 @@ static int drive_mount(const char *mp) {
     const char *d = mp + n + 1;
     int max = !strncmp(d, "usb", 3) ? 7 : !strncmp(d, "ext", 3) ? 1 : -1;
     return max >= 0 && d[3] >= '0' && d[3] <= '0' + max && d[4] == 0;
+}
+
+int smp_image_name(const char *name) {
+    return ends_with(name, ".ffpkg") || ends_with(name, ".exfat") ||
+           ends_with(name, ".ffpfs") || ends_with(name, ".ffpfsc");
+}
+
+static void image_folder(const char *root, char *folder, size_t len) {
+    snprintf(folder, len, "%s%s/debrid-manager/installations", root, !strcmp(root, DATA_ROOT) ? "" : "/data");
+}
+
+// Derive the only supported paths from the mounted drives. Do not let mkdir recreate an unplugged
+// USB mount or follow a symlink out of the installation folder.
+static int image_directory(const char *folder, int create) {
+    if (!plat_path_allowed(folder)) return 0;
+    char roots[66][300];
+    int count = plat_roots(roots, 66);
+    for (int i = 0; i < count; ++i) {
+        const char *root = roots[i];
+        if (!drive_mount(root)) continue;
+        char path[1024];
+        image_folder(root, path, sizeof path);
+        if (strcmp(folder, path)) continue;
+        struct stat st;
+        if (stat(root, &st) || !S_ISDIR(st.st_mode)) return 0;
+        dev_t device = st.st_dev;
+        char *p = path + strlen(root) + 1;
+        for (;;) {
+            char *slash = strchr(p, '/');
+            if (slash) *slash = 0;
+            if (create && mkdir(path, 0777) && errno != EEXIST) return 0;
+            if (lstat(path, &st) || !S_ISDIR(st.st_mode) || st.st_dev != device) return 0;
+            if (!slash) return 1;
+            *slash = '/';
+            p = slash + 1;
+        }
+    }
+    return 0;
+}
+
+int smp_image_directory(const char *folder) {
+    return image_directory(folder, 0);
+}
+
+int smp_prepare_image(const char *folder, char *err, size_t errlen) {
+    // The title asks for destinations before sending the job. Refuse an arbitrary folder even
+    // if it happens to be writable, and re-check the mount before touching it.
+    pthread_mutex_lock(&g_lock);
+    int supported = g_caps.ok && g_caps.add_manual, offered = 0;
+    for (int i = 0; g_dests_ok && i < g_ndests; ++i) {
+        char expected[1024];
+        image_folder(g_dests[i].root, expected, sizeof expected);
+        if (g_dests[i].image_ready && !strcmp(folder, expected)) offered = 1;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!supported)
+        snprintf(err, errlen, "Start ShadowMountPlus with manual source support and try again.");
+    else if (!offered || !image_directory(folder, 1))
+        snprintf(err, errlen, "The installation drive is unavailable or its folder cannot be created.");
+    else return 1;
+    return 0;
+}
+
+// Even the generic SMP request helper may only register a finished image at a dedicated destination.
+static int registration_path(const char *arg) {
+    char path[1024], folder[1024];
+    struct stat st;
+    if (!arg || json_string(json_find(arg, "path"), path, sizeof path)) return 0;
+    dir_name(path, folder, sizeof folder);
+    return smp_image_name(base_name(path)) && image_directory(folder, 0) &&
+           !lstat(path, &st) && S_ISREG(st.st_mode) && st.st_size > 0;
+}
+
+int smp_register_image(const char *path) {
+    sbuf request;
+    sb_init(&request);
+    sb_puts(&request, "{\"path\":");
+    sb_json_str(&request, path);
+    sb_puts(&request, "}");
+    smp_resp r;
+    smp_post("manual/add", request.data, &r);
+    sb_free(&request);
+    const int ok = r.ok && r.body.data && jint(r.body.data, "status", -1) == 0 &&
+                   (jbool(r.body.data, "present") || jbool(r.body.data, "changed"));
+    const int scan = ok && !jbool(r.body.data, "changed");
+    resp_free(&r);
+    if (scan) smp_scan();
+    return ok;
 }
 
 static void drive_label(const char *root, char *out, size_t len) {
@@ -528,7 +626,21 @@ static void dests_refresh(void) {
             n++;
         }
         qsort(d, (size_t)n, sizeof d[0], dest_cmp);
-        for (int i = 0; i < n; i++) drive_label(d[i].root, d[i].label, sizeof d[i].label);
+        // The homebrew destination list can include empty mount points. For direct installs,
+        // intersect it with the console's current local mounts before offering any path.
+        char roots[66][300];
+        int mounted = plat_roots(roots, 66);
+        for (int i = 0; i < n; i++) {
+            drive_label(d[i].root, d[i].label, sizeof d[i].label);
+            for (int m = 0; m < mounted && !d[i].read_only; ++m) {
+                if (strcmp(d[i].root, roots[m])) continue;
+                struct stat st;
+                if (stat(roots[m], &st) || !S_ISDIR(st.st_mode) || access(roots[m], W_OK)) continue;
+                d[i].image_ready = 1;
+                if (d[i].free < 0) d[i].free = plat_free_space(roots[m]);
+                break;
+            }
+        }
     }
     resp_free(&r);
     pthread_mutex_lock(&g_lock);
@@ -1924,18 +2036,20 @@ static void now_plus(struct timespec *ts, int ms) {
 
 // The drives and where a game folder or image would go. The worker keeps them up to date; the first call after a
 // pause waits a moment for a fresh list.
-void smp_destinations_json(sbuf *out) {
+void smp_destinations_json(sbuf *out, int fresh) {
     char selected[1024];
     dl_install_settings_get(NULL, NULL, selected, sizeof selected);
     pthread_mutex_lock(&g_lock);
     g_asked_ms = now_ms();
-    if (g_started && (!g_dests_ok || now_ms() - g_dests_ms > dests_ttl_ms())) {
+    int refreshed = !fresh;
+    if (g_started && (fresh || !g_dests_ok || now_ms() - g_dests_ms > dests_ttl_ms())) {
         g_dests_want = 1;
         pthread_cond_signal(&g_cv);
         int64_t before = g_dests_ms;
         struct timespec ts;
         now_plus(&ts, 2500);
         while (g_dests_ms == before && pthread_cond_timedwait(&g_fresh_cv, &g_lock, &ts) == 0) {}
+        refreshed = g_dests_ms != before;
     }
     int has = 0;
     for (int i = 0; i < g_ndests; i++) has |= !strcmp(g_dests[i].path, selected);
@@ -1950,6 +2064,12 @@ void smp_destinations_json(sbuf *out) {
         sb_json_str(out, d->label);
         sb_puts(out, ",\"path\":");
         sb_json_str(out, d->path);
+        if (refreshed && g_caps.ok && g_caps.add_manual && d->image_ready) {
+            char folder[1024];
+            image_folder(d->root, folder, sizeof folder);
+            sb_puts(out, ",\"image_path\":");
+            sb_json_str(out, folder);
+        }
         sb_printf(out, ",\"exists\":%s,\"free\":%lld,\"total\":%lld,\"read_only\":%s}", d->exists ? "true" : "false", d->free, d->total,
                   d->read_only ? "true" : "false");
     }
@@ -2077,7 +2197,7 @@ static int add_checked(const char *path, const char *dest_arg, int confirm, int 
         struct stat st;
         char eboot[PATH_MAX + 16];
         snprintf(eboot, sizeof eboot, "%s/eboot.bin", real);
-        int game = (!lstat(real, &st) && S_ISDIR(st.st_mode) && !lstat(eboot, &st)) || ends_with(real, ".exfat") || ends_with(real, ".ffpkg");
+        int game = (!lstat(real, &st) && S_ISDIR(st.st_mode) && !lstat(eboot, &st)) || smp_image_name(real);
         if (game && !(caps.ok && caps.install_source)) refuse(r, 409, "needs_smp", "Installing game folders and images needs ShadowMountPlus");
         else refuse(r, 404, "not_installable", "This is not something that can be installed.");
         return -1;
@@ -2354,7 +2474,7 @@ static void run_install(const char *path) {
         return;
     }
     item *it = snap;
-    caps_refresh(0);
+    caps_refresh();
     caps_t caps;
     caps_copy(&caps);
     char msg[320];
@@ -3000,7 +3120,7 @@ static void game_found(scope_t *sc, const char *path) {
 
 // The files ShadowMountPlus runs a game from besides a game folder: an image.
 static int is_image_name(const char *name) {
-    return ends_with(name, ".ffpkg") || ends_with(name, ".exfat") || ends_with(name, ".ffpfs") || ends_with(name, ".ffpfsc") ||
+    return smp_image_name(name) ||
            !strcasecmp(name, "pfs_image.dat");
 }
 
@@ -3279,9 +3399,7 @@ static int prove_no_game(const scope_t *sc, refusal *r) {
         }
     }
     if (!sc->ngames) return 0; // nothing a game can run from
-    caps_refresh(1);
-    caps_t caps;
-    caps_copy(&caps);
+    caps_t caps = read_caps();
     if (!caps.ok) {
         refuse(r, 409, "unchecked", CANT_CHECK " Try again once ShadowMountPlus is running.");
         return -1;
@@ -4313,7 +4431,7 @@ static void *worker(void *arg) {
             pthread_cond_timedwait(&g_cv, &g_lock, &ts);
         }
         pthread_mutex_unlock(&g_lock);
-        caps_refresh(0);
+        caps_refresh();
         for (;;) {
             action_t a;
             pthread_mutex_lock(&g_lock);

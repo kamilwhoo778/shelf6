@@ -238,9 +238,9 @@ static void route_ad(http_req *r, const char *what) {
     sbuf b;
     sb_init(&b);
     int status;
-    if (!strcmp(what, "files")) {
+    if (!strcmp(what, "files") || !strcmp(what, "info")) {
         form_get(r->query, "id", id, sizeof id);
-        status = ad_files(id, &b, err, sizeof err);
+        status = !strcmp(what, "info") ? ad_info(id, &b, err, sizeof err) : ad_files(id, &b, err, sizeof err);
     } else if (!strcmp(what, "magnets") || !strcmp(what, "links")) {
         form_get(r->query, "page", page, sizeof page);
         form_get(r->query, "limit", limit, sizeof limit);
@@ -546,8 +546,8 @@ static void route_mkdir(http_req *r) {
     json_ok(r->fd);
 }
 
-static void route_download(http_req *r) {
-    char kind[16], id[32], file_id[32], folder[1024], subdir[512], name[256], err[300] = "";
+static void route_download(http_req *r, int image) {
+    char kind[16], id[32], file_id[32], folder[1024], subdir[512], name[768], err[300] = "";
     char *url = malloc(8192);
     if (!url) return;
     form_get(r->body, "kind", kind, sizeof kind);
@@ -555,7 +555,7 @@ static void route_download(http_req *r) {
     form_get(r->body, "file_id", file_id, sizeof file_id);
     form_get(r->body, "folder", folder, sizeof folder);
     form_get(r->body, "subdir", subdir, sizeof subdir);
-    form_get(r->body, "name", name, sizeof name);
+    form_get(r->body, "name", name, image ? sizeof name : 256);
     form_get(r->body, "url", url, 8192);
     size_t n = strlen(folder);
     while (n > 1 && folder[n - 1] == '/') folder[--n] = 0;
@@ -563,7 +563,8 @@ static void route_download(http_req *r) {
     char size[32] = "";
     form_get(r->body, "size", size, sizeof size);
     long long need = 0, left = 0;
-    int jid = dl_add(kind, atoll(id), fid, url, folder, subdir, name, atoll(size), &need, &left, err, sizeof err);
+    int jid = image ? dl_add_image(kind, atoll(id), fid, url, folder, name, atoll(size), &need, &left, err, sizeof err)
+                    : dl_add(kind, atoll(id), fid, url, folder, subdir, name, atoll(size), &need, &left, err, sizeof err);
     free(url);
     if (jid == -2) {
         sbuf b;
@@ -880,6 +881,28 @@ static void route_sha256(http_req *r) {
     sb_free(&b);
 }
 
+// The title supplies an IGDB image identifier only. Never accept a URL, a path or credentials from the feed.
+static void route_browse(http_req *r, int cover) {
+    char url[192] = "https://rutracker.johninnl.dev/export/igdb.csv";
+    if (cover) {
+        const char *id = r->query;
+        if (strncmp(id, "co", 2) || strlen(id) < 3 || strlen(id) > 32 ||
+            strspn(id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != strlen(id)) {
+            json_err(r->fd, 400, "Invalid cover");
+            return;
+        }
+        snprintf(url, sizeof url, "https://images.igdb.com/igdb/image/upload/t_cover_big_2x/%.32s.jpg", id);
+    }
+    sbuf b;
+    sb_init(&b);
+    int status = net_get_within(url, cover ? 10000 : 45000, &b);
+    if (status == 200 && b.len && b.len <= (cover ? 1u << 20 : 16u << 20))
+        http_send(r->fd, 200, cover ? "image/jpeg" : "text/csv", b.data, b.len, NULL);
+    else
+        json_err(r->fd, 502, cover ? "Cover unavailable" : "Catalog unavailable");
+    sb_free(&b);
+}
+
 void api_handle(http_req *r) {
     int get = !strcmp(r->method, "GET"), post = !strcmp(r->method, "POST");
     if (!strncmp(r->path, "/stream/", 8)) {
@@ -899,6 +922,16 @@ void api_handle(http_req *r) {
     if (get && !strcmp(p, "health")) route_health(r);
     else if (get && !strcmp(p, "status")) route_status(r);
     else if (get && !strcmp(p, "list")) route_list(r);
+    else if (post && !strcmp(p, "browse/check")) {
+        sbuf result;
+        sb_init(&result);
+        int status = browse_check(prov_find(r->query), r->body, r->body_len, &result);
+        if (status == 200) http_send_json(r->fd, 200, &result);
+        else json_err(r->fd, status, "Cache check failed");
+        sb_free(&result);
+    }
+    else if (post && !strcmp(p, "browse/catalog")) route_browse(r, 0);
+    else if (get && r->has_app_header && !strcmp(p, "browse/cover")) route_browse(r, 1);
     else if (get && !strcmp(p, "search")) route_search(r);
     else if (post && !strcmp(p, "search/add")) route_search_add(r);
     else if (get && !strncmp(p, "rd/", 3)) route_rd(r, p + 3);
@@ -927,7 +960,8 @@ void api_handle(http_req *r) {
     else if (post && !strcmp(p, "signin/cancel")) route_signin_cancel(r);
     else if (post && !strcmp(p, "logout")) route_logout(r);
     else if (post && !strcmp(p, "mkdir")) route_mkdir(r);
-    else if (post && !strcmp(p, "download")) route_download(r);
+    else if (post && !strcmp(p, "download")) route_download(r, 0);
+    else if (post && !strcmp(p, "installs/image")) route_download(r, 1);
     else if (post && !strcmp(p, "settings")) route_settings(r);
     else if (post && !strcmp(p, "stream")) route_stream_create(r);
     else if (post && !strcmp(p, "install")) route_install(r);
@@ -947,7 +981,7 @@ void api_handle(http_req *r) {
     } else if (get && !strcmp(p, "installs/destinations")) {
         sbuf b;
         sb_init(&b);
-        smp_destinations_json(&b);
+        smp_destinations_json(&b, !strcmp(r->query, "images=1"));
         http_send_json(r->fd, 200, &b);
         sb_free(&b);
     } else if (get && !strcmp(p, "installs/icon")) smp_icon(r);

@@ -58,7 +58,17 @@ TEST(only_connected_services_are_shown_in_their_order) {
 	CHECK_EQ(rail.index_of(kPremiumize), -1);
 	rail.update(status({kTorBox, kRealDebrid, kPremiumize, kAllDebrid}, 2000), kTorBox);
 	CHECK_EQ(rail.services(), 4);
+	CHECK_EQ(static_cast<int>(rail.items().size()), kSectionCount - 1);
+	rail.show_browse(true);
 	CHECK_EQ(static_cast<int>(rail.items().size()), kSectionCount);
+	CHECK(rail.step(kSearch, 1) == SectionId::Browse);
+	CHECK(rail.step(SectionId::Browse, 1) == kDownloads);
+	rail.update(status({kPremiumize}), SectionId::Browse);
+	CHECK(rail.step(kSearch, 1) == SectionId::Browse);
+	rail.show_browse(false);
+	CHECK(rail.step(kSearch, 1) == kDownloads);
+	RailModel restored(Items{kTorBox}, kTorBox, true);
+	CHECK(restored.step(kSearch, 1) == SectionId::Browse);
 }
 
 TEST(no_account_opens_accounts) {

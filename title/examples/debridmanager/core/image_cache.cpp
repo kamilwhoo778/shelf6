@@ -154,6 +154,29 @@ Picture ImageCache::get(bool art, const std::string &path, const std::string &re
 Picture ImageCache::icon(const std::string &path, const std::string &revision) { return get(false, path, revision); }
 Picture ImageCache::art(const std::string &path) { return get(true, path, std::string()); }
 
+Picture ImageCache::poster(const std::string &id, std::function<Image()> load, bool large) {
+	if (id.empty()) return {};
+	const auto key = "poster|" + id;
+	auto it = entries_.find(key);
+	if (it == entries_.end()) {
+		if (in_flight() >= kMaxInFlight) return {0, 0, 0, true};
+		it = entries_.try_emplace(key).first;
+		auto &e = it->second;
+		e.art = large;
+		e.state = Entry::St::Decoding;
+		e.decode = std::async(std::launch::async, [load = std::move(load)] {
+			Decoded d;
+			d.image = load();
+			d.ok = !d.image.rgba.empty();
+			d.retry = !d.ok;
+			return d;
+		});
+	}
+	auto &e = it->second;
+	e.used = frame_;
+	return {e.texture, e.width, e.height, e.state == Entry::St::Decoding};
+}
+
 int ImageCache::in_flight() const {
 	int n = 0;
 	for (const auto &e : entries_)
@@ -184,6 +207,9 @@ void ImageCache::update(float dt) {
 				e.height = d.image.height;
 				e.state = e.texture ? Entry::St::Ready : Entry::St::Absent;
 				uploads++;
+			} else if (d.retry) {
+				e.state = Entry::St::Failed;
+				e.retry_in = kRetryRefusedS;
 			} else {
 				e.state = Entry::St::Absent;   // not a PNG we can read: the card keeps its glyph
 			}

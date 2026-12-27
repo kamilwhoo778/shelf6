@@ -274,12 +274,14 @@ struct Destinations {
 	std::vector<Drive> drives;
 	std::string error;
 };
-Destinations parse_destinations(const json::Value &doc);
+Destinations parse_destinations(const json::Value &doc, bool images = false);
 // The room an install needs on its drive: its size, 5 % more and 1 GiB (the service's own rule)
 int64_t room_needed(int64_t size);
 bool fits(const Drive &drive, int64_t size);
 // The drive the picker starts on: the last one chosen when it is still listed, else the first
 int selected_index(const Destinations &destinations);
+// Keep the highlighted physical location across storage polls. -1 requires a new choice.
+int follow_drive(const Destinations &before, int selected, const Destinations &after);
 
 // ---------- "Ready to install" ----------
 

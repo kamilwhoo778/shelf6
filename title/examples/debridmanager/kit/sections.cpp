@@ -6,6 +6,7 @@
 #include <string>
 
 #include "icons.hpp"
+#include "browse_section.hpp"
 #include "downloads_section.hpp"
 #include "install_section.hpp"
 #include "library_section.hpp"
@@ -57,6 +58,7 @@ Words empty_words(SectionId id, bool signed_in, const Snapshot &snapshot) {
 	case SectionId::AllDebrid:
 		return signed_in ? Words{"AllDebrid is signed in", "Your AllDebrid torrents and saved links will be listed here."}
 		                 : Words{"Sign in to AllDebrid", "Your AllDebrid torrents and saved links appear here once you sign in."};
+	case SectionId::Browse:
 	case SectionId::Search: break;   // the Search screen (search_section.cpp)
 	case SectionId::Downloads:
 		return {"No downloads yet", "Pick something from a provider and it shows up here with its speed and progress."};
@@ -117,6 +119,8 @@ std::vector<std::unique_ptr<Section>> make_sections(SectionContext &context) {
 			sections.push_back(make_library_section(context, id, library));
 		else if (id == SectionId::Search)
 			sections.push_back(make_search_section(context, library));
+		else if (id == SectionId::Browse)
+			sections.push_back(make_browse_section(context, library));
 		else if (id == SectionId::Downloads)
 			sections.push_back(make_downloads_section(context));   // debrid-manager: Task 7
 		else if (id == SectionId::Install)

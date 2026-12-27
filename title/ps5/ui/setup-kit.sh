@@ -22,7 +22,7 @@ fork="${PS5_VKHOMEBREWUI_GIT:-${PS5_VKHOMEBREWUI:-$stack/PS5_VKHomebrewUI}}"
 revision=2188642afbcc8d84d36149124f3d9e39dc1b1a05
 
 # What is exported, beside the revision: a change to the list exports again
-stamp="$revision src assets/fonts assets/audio third_party/fonts"
+stamp="$revision src assets/fonts assets/audio third_party/fonts european-2048"
 if [[ ! -f $kit/.revision || $(<"$kit/.revision") != "$stamp" ]]; then
     if ! git -C "$fork" cat-file -e "$revision^{commit}" 2>/dev/null; then
         fork="$root/.deps/PS5_VKHomebrewUI.git"
@@ -37,8 +37,17 @@ if [[ ! -f $kit/.revision || $(<"$kit/.revision") != "$stamp" ]]; then
     mkdir -p "$kit"
     # The code, the assets a title ships (the TTFs are for the samples' ImGui
     # windows, ps5/ui/overlay_theme.cpp), and the licence texts
-    git -C "$fork" archive "$revision" src assets/fonts assets/audio third_party/fonts LICENSE \
+    git -C "$fork" archive "$revision" src assets/fonts assets/audio third_party/fonts tools/font-baker third_party/stb/stb_truetype.h LICENSE \
         THIRD_PARTY_NOTICES.md | tar -x -C "$kit"
+    # Release and file names use Cyrillic and accented Latin. Bake the kit's extended glyph set once.
+    "${HOST_CXX:-/usr/bin/clang++}" -std=c++20 -O2 -w "$kit/tools/font-baker/bake_font.cpp" -o "$kit/bake-font"
+    while read -r source face; do
+        "$kit/bake-font" "$kit/third_party/fonts/$source.ttf" "$kit/assets/fonts/$face.huifont" 56 8 2048 european >&2
+    done <<'FONTS'
+Inter-Regular inter-regular
+Inter-SemiBold inter-semibold
+Montserrat-Medium montserrat-medium
+FONTS
     echo "$stamp" > "$kit/.revision"
 fi
 echo "$kit"

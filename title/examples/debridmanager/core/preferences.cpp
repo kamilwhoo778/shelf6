@@ -91,7 +91,7 @@ std::string serialise_preferences(const Preferences &p) {
 		first = false;
 	}
 	out += "]},\"searchCachedOnly\":" + std::string(p.search_cached_only ? "true" : "false") +
-	       ",\"searchProvider\":" + json::quote(p.search_provider) + "}\n";
+	       ",\"searchProvider\":" + json::quote(p.search_provider) + ",\"browseEnabled\":" + (p.browse_enabled ? "true" : "false") + "}\n";
 	return out;
 }
 
@@ -153,6 +153,7 @@ PreferencesParse parse_preferences(const std::string &text) {
 		r.note += "provider ignored; ";
 	if (lib_node.has("sort") && !sort_from_id(lib_node.str("sort"), r.value.sort))
 		r.note += "sort ignored; ";
+	r.value.browse_enabled = v.flag("browseEnabled");
 	if (v["searchCachedOnly"].is_bool())
 		r.value.search_cached_only = v["searchCachedOnly"].as_bool();
 	else if (v.has("searchCachedOnly"))
@@ -198,7 +199,7 @@ bool read_whole_file(const std::string &path, std::string &out, size_t max_bytes
 	return ok;
 }
 
-std::string write_file_atomic(const std::string &path, const std::string &data) {
+std::string write_file_atomic(const std::string &path, const std::string &data, bool allow_replace_fallback) {
 	const size_t slash = path.rfind('/');
 	if (slash != std::string::npos && slash > 0) {
 		const std::string error = make_folders(path.substr(0, slash));
@@ -222,13 +223,18 @@ std::string write_file_atomic(const std::string &path, const std::string &data) 
 		}
 		done += static_cast<size_t>(n);
 	}
-	(void)fsync(fd);
-	if (close(fd) != 0) {
+	const bool synced = fsync(fd) == 0;
+	if (close(fd) != 0 || (!synced && !allow_replace_fallback)) {
 		const std::string why = std::strerror(errno);
 		unlink(tmp.c_str());
 		return "cannot write " + tmp + ": " + why;
 	}
 	if (rename(tmp.c_str(), path.c_str()) != 0) {
+		if (!allow_replace_fallback) {
+			const std::string why = std::strerror(errno);
+			unlink(tmp.c_str());
+			return "cannot replace " + path + ": " + why;
+		}
 		// some file systems refuse to rename over a file: remove it and try once more
 		unlink(path.c_str());
 		if (rename(tmp.c_str(), path.c_str()) != 0) {

@@ -66,6 +66,10 @@ void draw_section_icon(DrawList &list, const hui::ui::Fonts &fonts, SectionId id
 	case SectionId::RealDebrid: monogram(list, fonts, "R", cx, cy, size, color); break;
 	case SectionId::Premiumize: monogram(list, fonts, "P", cx, cy, size, color); break;
 	case SectionId::AllDebrid: monogram(list, fonts, "A", cx, cy, size, color); break;
+	case SectionId::Browse:
+		for (int i = 0; i < 4; ++i)
+			list.rounded_rect({cx + size * (i % 2 * 0.46f - 0.42f), cy + size * (i / 2 * 0.46f - 0.42f), size * 0.38f, size * 0.38f}, size * 0.07f, color);
+		break;
 	case SectionId::Search: {
 		// a magnifier: lens ring and a handle down to the right
 		const float r = size * 0.27f, t = size * 0.085f;

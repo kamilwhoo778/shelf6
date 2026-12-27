@@ -345,6 +345,8 @@ private:
 		auto providers = signed_in_providers(snapshot);
 		if (providers == shown_providers_)
 			return;
+		opening_.clear();
+		to_open_.clear();
 		// A status change must never let Cross commit a different account at the same row.
 		provider_open_ = false;
 		provider_amount_ = 0.0f;
@@ -476,23 +478,23 @@ private:
 		if (shown_providers_.empty() || !pending_.insert(h.hash).second)
 			return;
 		const lib::Provider p = provider_;
-		const bool open = sr::opens(h, p);
+		const bool cached = sr::opens(h, p);
+		const bool open = cached || LibraryHub::check_after_add(p);
 		opening_ = open ? h.hash : std::string();
-		context_.results.submit(api::search_add(lib::provider_id(p), h.hash, h.magnet, h.title, open, open ? "open" : "add"),
-		                        [this, open, p, hash = h.hash](const ActionResult &res) { on_added(p, hash, open, res.reply); });
+		hub().add_result(p, api::search_add(lib::provider_id(p), h.hash, h.magnet, h.title, cached, cached ? "open" : "add"),
+		                 [this, open, p, hash = h.hash](const Reply &reply) { on_added(p, hash, open, reply); });
 		fb.play(open ? Cue::select : Cue::launch);
 	}
 
 	void on_added(lib::Provider p, const std::string &hash, bool open, const Reply &r) {
 		pending_.erase(hash);
-		const bool wanted = open && opening_ == hash;   // not when the player left, or chose another result meanwhile
+		const bool wanted = open && opening_ == hash && provider_ == p;   // not when the player left, or chose another result meanwhile
 		if (wanted)
 			opening_.clear();
 		if (!r.ok) {
 			context_.toasts.push(r.error.empty() ? "Could not add it to your account." : r.error, ToastKind::Error, 4.0f);
 			return;
 		}
-		hub().added(p);
 		const std::string added = std::string("Added to ") + lib::provider_title(p);
 		const std::string choose = r.json.str("select_error");
 		if (!choose.empty()) {
@@ -774,6 +776,8 @@ void SearchSection::input_provider(const SectionFrame &f) {
 	context_.prefs.search_provider = lib::provider_id(selected);
 	if (selected == provider_)
 		return;
+	opening_.clear();
+	to_open_.clear();
 	provider_ = selected;
 	if (search_requested_)
 		start_fresh();

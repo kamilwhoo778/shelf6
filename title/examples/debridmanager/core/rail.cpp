@@ -4,8 +4,14 @@
 
 namespace dm {
 
-RailModel::RailModel(std::optional<std::vector<SectionId>> remembered, SectionId last_open) : last_open_(last_open), known_(remembered.has_value()) {
+RailModel::RailModel(std::optional<std::vector<SectionId>> remembered, SectionId last_open, bool browse)
+    : last_open_(last_open), browse_(browse), known_(remembered.has_value()) {
 	set_services(remembered.value_or(std::vector<SectionId>{}));
+}
+
+void RailModel::show_browse(bool visible) {
+	browse_ = visible;
+	set_services(service_list());
 }
 
 void RailModel::set_services(const std::vector<SectionId> &services) {
@@ -13,6 +19,8 @@ void RailModel::set_services(const std::vector<SectionId> &services) {
 	services_ = static_cast<int>(services.size());
 	if (services_ > 0)
 		items_.push_back(SectionId::Search);   // without an account there is nowhere to add what it finds
+	if (browse_)
+		items_.push_back(SectionId::Browse);
 	items_.insert(items_.end(), {SectionId::Downloads, SectionId::Install, SectionId::Settings});
 }
 

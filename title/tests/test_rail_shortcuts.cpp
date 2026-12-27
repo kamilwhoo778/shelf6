@@ -122,6 +122,8 @@ TEST(settings_offers_nothing_whatever_the_facts) {
 TEST(live_search_can_edit_but_not_refresh_while_waiting) {
 	RailFacts facts;
 	facts.search_screen = true;
+	CHECK(rail_action(SectionId::Browse, facts, RailButton::Square) == RailAction::Refresh);
+	CHECK(rail_action(SectionId::Browse, facts, RailButton::Triangle) == RailAction::Search);
 	CHECK(rail_action(SectionId::Search, facts, RailButton::Square) == RailAction::Refresh);
 	CHECK(rail_action(SectionId::Search, facts, RailButton::Triangle) == RailAction::Search);
 	facts.search_busy = true;

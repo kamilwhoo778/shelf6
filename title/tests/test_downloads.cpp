@@ -967,4 +967,20 @@ TEST(the_screens_question_focus_and_gate_keep_the_safe_button_first_and_one_ques
 	CHECK(!QuestionGate::may_show(true));
 }
 
+TEST(registration_and_image_jobs_cannot_be_moved_or_deleted_as_downloads) {
+	auto saved = dl::job_item(parse(R"({"id":8,"state":"failed","image_install":true,"image_saved":true,"name":"Example.ffpfsc"})"));
+	auto actions = dl::actions_for(saved, true, true);
+	CHECK_EQ(actions.size(), size_t(1));
+	CHECK(actions.front().kind == dl::ActionKind::Resume);
+	CHECK(!dl::can_delete_files(saved));
+	auto done = dl::job_item(parse(R"({"id":8,"state":"done","complete":true,"image_install":true,"image_saved":true})"));
+	CHECK_EQ(done.label, "Registered");
+	actions = dl::actions_for(done, true, true);
+	CHECK_EQ(actions.size(), size_t(1));
+	CHECK(actions.front().kind == dl::ActionKind::Remove);
+	auto paused = dl::job_item(parse(R"({"id":8,"state":"paused","image_install":true})"));
+	for (const auto &a : dl::actions_for(paused, true, false))
+		CHECK(a.kind == dl::ActionKind::Cancel || a.kind == dl::ActionKind::Resume);
+}
+
 TEST_MAIN()

@@ -537,7 +537,7 @@ TEST(a_light_page_puts_new_entries_first_updates_changed_ones_and_keeps_the_rest
 	CHECK(!pm.light_begin(false).has_value());
 	// Real-Debrid asks by page number, at the size its list settled on
 	SourceList rd = loaded(Source::RdTorrents, "{\"ok\":true,\"total\":0,\"data\":[]}");
-	CHECK_EQ(rd.light_begin(false)->path, std::string("rd/torrents?limit=1000&page=1"));
+	CHECK_EQ(rd.light_begin(false)->path, std::string("rd/torrents?limit=100&page=1"));
 }
 
 TEST(a_list_read_whole_in_the_background_replaces_the_held_one_and_counts_what_changed) {
@@ -637,22 +637,22 @@ TEST(real_debrid_asks_for_the_same_rows_again_in_smaller_pages_without_a_gap_or_
 			s += std::string(i ? "," : "") + "{\"id\":\"T" + std::to_string(from + i) + "\",\"filename\":\"f\",\"status\":\"downloaded\",\"links\":[\"l\"]}";
 		return s + "]}";
 	};
-	SourceList l(Source::RdTorrents);
-	CHECK_EQ(l.begin(false, false)->path, std::string("rd/torrents?limit=1000&page=1"));
+	SourceList l(Source::RdHistory);
+	CHECK_EQ(l.begin(false, false)->path, std::string("rd/downloads?limit=1000&page=1"));
 	l.finish(l.version, ok(rows(0, 1000, 1300)));
-	CHECK_EQ(l.begin(false, true)->path, std::string("rd/torrents?limit=1000&page=2"));
+	CHECK_EQ(l.begin(false, true)->path, std::string("rd/downloads?limit=1000&page=2"));
 	l.finish(l.version, too_large_reply());
-	CHECK_EQ(l.retry()->path, std::string("rd/torrents?limit=500&page=3"));   // the row 1000 is where page 3 of 500 starts
+	CHECK_EQ(l.retry()->path, std::string("rd/downloads?limit=500&page=3"));   // the row 1000 is where page 3 of 500 starts
 	l.finish(l.version, too_large_reply());
-	CHECK_EQ(l.retry()->path, std::string("rd/torrents?limit=250&page=5"));
+	CHECK_EQ(l.retry()->path, std::string("rd/downloads?limit=250&page=5"));
 	l.finish(l.version, too_large_reply());
-	CHECK_EQ(l.retry()->path, std::string("rd/torrents?limit=125&page=9"));
+	CHECK_EQ(l.retry()->path, std::string("rd/downloads?limit=125&page=9"));
 	l.finish(l.version, too_large_reply());
 	// 62 does not divide 1000: page 17 starts at row 992, so it repeats the last 8 rows held, which change nothing
-	CHECK_EQ(l.retry()->path, std::string("rd/torrents?limit=62&page=17"));
+	CHECK_EQ(l.retry()->path, std::string("rd/downloads?limit=62&page=17"));
 	CHECK(l.finish(l.version, ok(rows(992, 62, 1300))));
 	CHECK(l.items.size() == 1054 && !l.complete);   // 1000 + the 54 rows that were new
-	CHECK_EQ(l.begin(false, true)->path, std::string("rd/torrents?limit=62&page=18"));   // from row 1054, which page 17 ended at
+	CHECK_EQ(l.begin(false, true)->path, std::string("rd/downloads?limit=62&page=18"));   // from row 1054, which page 17 ended at
 	CHECK(l.finish(l.version, ok(rows(1054, 62, 1300))));
 	CHECK_EQ(l.items.size(), size_t(1116));
 	// a Real-Debrid page too large at 31 is a failure
@@ -687,25 +687,25 @@ TEST(an_answer_for_an_older_load_is_dropped) {
 TEST(real_debrid_pages_by_number_and_total) {
 	SourceList l(Source::RdTorrents);
 	std::optional<Request> r = l.begin(false, false);
-	CHECK_EQ(r->path, std::string("rd/torrents?limit=1000&page=1"));
-	// a total of 2500: not done after 1000
+	CHECK_EQ(r->path, std::string("rd/torrents?limit=100&page=1"));
+	// a total of 252: not done after 100
 	std::string page;
 	auto rows = [](int from, int n) {
-		std::string s = "{\"ok\":true,\"total\":2500,\"data\":[";
+		std::string s = "{\"ok\":true,\"total\":252,\"data\":[";
 		for (int i = 0; i < n; i++)
 			s += std::string(i ? "," : "") + "{\"id\":\"T" + std::to_string(from + i) + "\",\"filename\":\"f\",\"status\":\"downloaded\",\"links\":[\"l\"]}";
 		return s + "]}";
 	};
-	l.finish(l.version, ok(rows(0, 1000)));
-	CHECK(!l.complete && l.total == 2500);
+	l.finish(l.version, ok(rows(0, 100)));
+	CHECK(!l.complete && l.total == 252);
 	r = l.begin(false, true);
-	CHECK_EQ(r->path, std::string("rd/torrents?limit=1000&page=2"));
-	l.finish(l.version, ok(rows(1000, 1000)));
+	CHECK_EQ(r->path, std::string("rd/torrents?limit=100&page=2"));
+	l.finish(l.version, ok(rows(100, 100)));
 	CHECK(!l.complete);
 	r = l.begin(false, true);
-	CHECK_EQ(r->path, std::string("rd/torrents?limit=1000&page=3"));
-	l.finish(l.version, ok(rows(2000, 500)));
-	CHECK(l.complete && l.items.size() == 2500);
+	CHECK_EQ(r->path, std::string("rd/torrents?limit=100&page=3"));
+	l.finish(l.version, ok(rows(200, 52)));
+	CHECK(l.complete && l.items.size() == 252);
 	// a total that is never reached: an empty page ends it with a warning, not silently
 	SourceList m(Source::RdHistory);
 	m.begin(false, false);
@@ -1491,6 +1491,42 @@ TEST(a_failed_space_check_does_not_stop_the_downloads_and_other_failures_are_rep
 	CHECK(none.done() && none.message() == "Not queued: Bad link");
 	QueueRun empty({}, "/d");
 	CHECK(!empty.next() && empty.done() && empty.message() == "Nothing was queued.");
+}
+
+TEST(disk_images_use_the_selected_file_and_the_image_endpoint) {
+	for (auto suffix : {".ffpkg", ".EXFAT", ".ffpfs", ".FfpFsc"}) {
+		Entry e;
+		e.id = "44";
+		e.has_files = true;
+		const std::string name = std::string("Example") + suffix;
+		e.files.push_back({"7", "Root/" + name, name, name, 400, ""});
+		auto inv = inventory_of(e);
+		const auto acts = library_actions(e, inv);
+		CHECK_EQ(acts.size(), size_t(2));
+		CHECK(acts.front().what == ActSpec::What::InstallImage && acts.back().what == ActSpec::What::Download);
+		CHECK(!plan_install_file(e, inv, 0).ok);
+		auto plan = plan_image_file(e, inv, 0);
+		CHECK(plan.ok && plan.installs.empty() && plan.jobs.size() == 1);
+		if (!plan.ok) continue;
+		auto &job = plan.jobs.front();
+		CHECK_EQ(job.name, name);
+		CHECK_EQ(job.file_id, "7");
+		job.folder = "/mnt/usb0/data/debrid-manager/installations";
+		const auto request = api::install_image(job);
+		CHECK(request.post && request.path == "installs/image");
+		CHECK(encode_form(request.form).find("folder=%2Fmnt%2Fusb0%2Fdata%2Fdebrid-manager%2Finstallations") != std::string::npos);
+		CHECK_EQ(api::download(job).path, "download");
+		e.provider = Provider::Premiumize;
+		e.source = Source::PmTransfers;
+		e.group = true;
+		inv.files.push_back({"pm23", "Extra/DLC.exfat", "DLC.exfat", "DLC.exfat", 100, ""});
+		auto pm = plan_image_file(e, inv, 1);
+		CHECK(pm.ok && pm.jobs.front().kind == "pmfile" && pm.jobs.front().url == "pm23");
+		CHECK(!plan_install_all(e, inv).ok);
+		CHECK_EQ(plan_download_all(e, inv).jobs.size(), size_t(2));
+	}
+	for (auto name : {"game.pkg", "game.fpkg", "part.ffpfsc.001", "game.zip", "pfs_image.dat", "image.iso"})
+		CHECK(!is_disk_image(name));
 }
 
 TEST_MAIN()

@@ -64,6 +64,8 @@ public:
 	Picture icon(const std::string &path, const std::string &revision);
 	// The art of a game folder: pic1, else pic0
 	Picture art(const std::string &path);
+	// A Browse poster shares the texture budget. The loader reads and decodes it off the UI thread.
+	Picture poster(const std::string &id, std::function<Image()> load, bool large = false);
 
 	// Once a frame: finishes decodes, uploads (a couple a frame), frees what has not been asked for in a while, retries failures
 	void update(float dt);
@@ -74,6 +76,7 @@ public:
 private:
 	struct Decoded {
 		bool ok = false;
+		bool retry = false;
 		Image image;
 	};
 	struct Entry {

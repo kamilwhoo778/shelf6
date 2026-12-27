@@ -25,7 +25,7 @@ float item_chip(hui::gfx::DrawList &list, const hui::ui::Fonts &fonts, float x, 
 
 class ItemPanel {
 public:
-	ItemPanel(SectionContext &context, LibraryHub &hub);
+	ItemPanel(SectionContext &context, LibraryHub &hub, bool alongside_metadata = false);
 
 	// Opens on an entry the hub holds; it follows that entry and closes when it is gone (a sign-out)
 	void open(const lib::Entry &e);
@@ -57,6 +57,7 @@ private:
 	struct Row {
 		std::string label;
 		int64_t size = lib::kUnknown;
+		bool image = false;
 		bool pkg = false;
 		bool link = false;  // a Real-Debrid link without a file name
 	};
@@ -83,12 +84,18 @@ private:
 	void choose_destination();
 	void input_details(const SectionFrame &f);
 	void input_confirm(const SectionFrame &f);
+	void ask_image(lib::Plan plan, hui::ui::Feedback &fb);
+	void refresh_image_drives();
+	void input_image(const SectionFrame &f);
+	void draw_image(const SectionDraw &d) const;
+	bool image_fits() const;
 	void build_hints();
 	void draw_details(const SectionDraw &d) const;
 	void draw_confirm(const SectionDraw &d) const;
 
 	SectionContext &context_;
 	LibraryHub &hub_;
+	bool alongside_metadata_;
 	std::string free_text_;
 	std::vector<hui::ui::Hint> hints_;
 
@@ -105,6 +112,12 @@ private:
 
 	// the confirmation
 	bool confirm_open_ = false;
+	bool image_mode_ = false, submitting_image_ = false;
+	unsigned image_generation_ = 0;
+	inst::Destinations drives_;
+	int drive_ = -1;
+	float drive_age_ = 0;
+	bool drives_pending_ = false;
 	Presence confirm_amount_;
 	lib::Plan plan_;
 	lib::Plan instead_;           // Install: the download of the same files

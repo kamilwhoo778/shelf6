@@ -591,6 +591,57 @@ int ad_files(const char *id, sbuf *out, char *err, size_t errlen) {
     }
 }
 
+// A newly uploaded magnet may be ready before it appears in the paged library. Query its
+// exact ID without replacing the snapshot used by other pages. Only Ready has a file tree.
+int ad_info(const char *id, sbuf *out, char *err, size_t errlen) {
+    const size_t digits = strspn(id, "0123456789");
+    if (!digits || digits > 18 || id[digits] || id[0] == '0') {
+        snprintf(err, errlen, "bad torrent id");
+        return 400;
+    }
+    const long long wanted = atoll(id);
+    const int gen = generation();
+    char form[32], code[64] = "";
+    snprintf(form, sizeof form, "id=%lld", wanted);
+    sbuf b;
+    sb_init(&b);
+    int status = ad_call("POST", "/v4.1/magnet/status", form, 0, &b, code, sizeof code, err, errlen);
+    if (status == 200) {
+        const char *rows = json_find(ad_data(&b), "magnets");
+        const char *row = rows && *rows == '{' ? rows : json_array_first(rows);
+        while (row && json_num(json_find(row, "id"), 0) != wanted)
+            row = *rows == '[' ? json_array_next(row) : NULL;
+        if (!row) {
+            status = 404;
+            snprintf(err, errlen, "AllDebrid has not listed this torrent yet.");
+        } else {
+            entry e = {0};
+            int ready = magnet_entry(row, &e, out);
+            if (ready) {
+                sbuf files;
+                sb_init(&files);
+                status = ad_files(id, &files, err, errlen);
+                if (status == 200) {
+                    const char *list = json_find(files.data, "files");
+                    const char *end = json_end(list);
+                    if (list && end) {
+                        sb_puts(out, ",\"files\":");
+                        sb_add(out, list, (size_t)(end - list));
+                    } else status = 502;
+                }
+                sb_free(&files);
+            }
+            sb_puts(out, "}");
+        }
+    }
+    sb_free(&b);
+    if (generation() != gen) {
+        snprintf(err, errlen, NOT_LOGGED_IN);
+        return 401;
+    }
+    return status;
+}
+
 // ---------- links ----------
 
 static int delayed_ms(void) {

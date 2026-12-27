@@ -566,7 +566,7 @@ Banner banner_of(const Smp &smp, bool settled) {
 
 // ---------- drives ----------
 
-Destinations parse_destinations(const json::Value &doc) {
+Destinations parse_destinations(const json::Value &doc, bool images) {
 	Destinations d;
 	if (!doc.is_object())
 		return d;
@@ -583,6 +583,11 @@ Destinations parse_destinations(const json::Value &doc) {
 		v.free = j.integer("free");
 		v.total = j.integer("total");
 		v.read_only = j.flag("read_only");
+		if (images) {
+			if (!d.available || v.read_only || j.str("image_path").empty()) continue;
+			if (v.path == d.selected) d.selected = j.str("image_path");
+			v.path = j.str("image_path");
+		}
 		d.drives.push_back(std::move(v));
 	}
 	return d;
@@ -591,6 +596,15 @@ Destinations parse_destinations(const json::Value &doc) {
 int64_t room_needed(int64_t size) { return size + size / 20 + kGiB; }
 
 bool fits(const Drive &drive, int64_t size) { return !drive.read_only && drive.free >= room_needed(size); }
+
+int follow_drive(const Destinations &before, int selected, const Destinations &after) {
+	if (after.drives.empty()) return -1;
+	if (!before.known) return selected_index(after);
+	if (selected < 0 || selected >= static_cast<int>(before.drives.size())) return -1;
+	for (size_t i = 0; i < after.drives.size(); ++i)
+		if (after.drives[i].path == before.drives[selected].path) return static_cast<int>(i);
+	return -1;
+}
 
 int selected_index(const Destinations &d) {
 	for (size_t i = 0; i < d.drives.size(); i++)

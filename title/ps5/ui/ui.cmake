@@ -13,6 +13,7 @@
 # Copyright (C) 2026 Mihawk
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/setup-kit.sh)
 execute_process(
 	COMMAND bash ${CMAKE_CURRENT_LIST_DIR}/setup-kit.sh
 	OUTPUT_VARIABLE PS5_UI_KIT
@@ -67,6 +68,7 @@ endif()
 set(ui_third_party_sources ${ROOT}/third_party/qrcodegen/qrcodegen.c)
 
 target_sources(samples PRIVATE
+	${ROOT}/../src/sha256.c
 	${ui_third_party_sources}
 	${ui_kit_sources}
 	${ui_program_sources}

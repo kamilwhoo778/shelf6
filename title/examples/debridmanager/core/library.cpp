@@ -171,6 +171,11 @@ std::string trim(std::string_view s) {
 
 } // namespace
 
+bool is_disk_image(std::string_view name) {
+	return ends_with_ci(name, ".ffpkg") || ends_with_ci(name, ".ffpfs") ||
+	       ends_with_ci(name, ".ffpfsc") || ends_with_ci(name, ".exfat");
+}
+
 bool is_pkg(std::string_view name) { return ends_with_ci(name, ".pkg"); }
 
 bool is_archive(std::string_view name) {
@@ -629,7 +634,8 @@ bool library_ready(const Entry &e) {
 	case Source::Torrents:
 	case Source::WebDownloads:
 	case Source::Usenet: return e.ready && !e.files.empty();
-	case Source::RdTorrents: return e.ready && !e.links.empty();
+	// The list may omit the links. Opening this ID always asks torrents/info for the files.
+	case Source::RdTorrents: return e.ready && !e.id.empty();
 	case Source::RdHistory:
 	case Source::AdLinks: return !e.link.empty();
 	case Source::AdMagnets: return e.ready && (!e.has_files || !e.files.empty());   // files not known yet are read when it is opened
@@ -637,6 +643,23 @@ bool library_ready(const Entry &e) {
 	case Source::PmCloud: return true;
 	}
 	return false;
+}
+
+std::optional<Entry> ready_transfer(Provider provider, const json::Value &info) {
+	if (provider != Provider::RealDebrid && provider != Provider::AllDebrid) return {};
+	const bool rd = provider == Provider::RealDebrid;
+	auto entry = debrid_torrent_entry(rd ? Source::RdTorrents : Source::AdMagnets, info);
+	if (!entry.ready || entry.id.empty()) return {};
+	if (rd && !info.flag("paired")) {
+		if (entry.links.empty() || std::any_of(entry.links.begin(), entry.links.end(), [](const auto &s) { return s.empty(); })) return {};
+	} else {
+		if (entry.files.empty()) return {};
+		for (const auto &file : entry.files) {
+			if (file.link.empty() || file.path.empty()) return {};
+			if (rd) entry.links.push_back(file.link);
+		}
+	}
+	return entry;
 }
 
 Capabilities capabilities(const Entry &e) {
@@ -1481,6 +1504,20 @@ Plan plan_download_file(const Entry &e, const Inventory &inv, size_t index) {
 	return p;
 }
 
+// Images go through the resumable downloader, then ShadowMountPlus registers the file in place.
+// Never infer an image from the release label when a provider has not identified its files.
+Plan plan_image_file(const Entry &e, const Inventory &inv, size_t index) {
+	if (!inv.known || inv.loading || !inv.error.empty() || index >= inv.files.size() ||
+	    (e.source == Source::RdTorrents && !inv.paired) || !is_disk_image(inv.files[index].path))
+		return refused(e, "Choose a disk image with a known file name.");
+	Plan p = plan_download_file(e, inv, index);
+	if (p.ok) {
+		p.title = base_of(inv.files[index].path);
+		p.jobs[0].name = p.title;
+	}
+	return p;
+}
+
 Plan plan_download_link(const Entry &e, const Inventory &inv, size_t index) {
 	if (index >= inv.links.size())
 		return refused(e, "That link is not in the list.");
@@ -1599,7 +1636,11 @@ std::vector<ActSpec> library_actions(const Entry &e, const Inventory &inv) {
 	if (inv.loading || !inv.known)
 		return {{What::DownloadAll, "Download all", true, false}};
 	std::vector<ActSpec> acts;
-	const Capabilities cap = capabilities(e);
+	Capabilities cap = capabilities(e);
+	if (e.source == Source::RdTorrents && inv.paired && !inv.files.empty()) {
+		cap.multiple = e.links.size() > 1 || inv.files.size() > 1;
+		cap.single_pkg = !cap.multiple && is_pkg(inv.files.front().path);
+	}
 	if (cap.multiple) {
 		const bool install = plan_install_all(e, inv).ok;
 		if (install)
@@ -1609,9 +1650,11 @@ std::vector<ActSpec> library_actions(const Entry &e, const Inventory &inv) {
 			acts.push_back({What::Zip, "As one ZIP", false, true});
 		return acts;
 	}
-	if (cap.single_pkg)
+	if (inv.files.size() == 1 && is_disk_image(inv.files[0].path) && plan_image_file(e, inv, 0).ok)
+		acts.push_back({What::InstallImage, "Install", true, true});
+	else if (cap.single_pkg)
 		acts.push_back({What::Install, "Install", true, true});
-	acts.push_back({What::Download, "Download", !cap.single_pkg, true});
+	acts.push_back({What::Download, "Download", acts.empty(), true});
 	return acts;
 }
 

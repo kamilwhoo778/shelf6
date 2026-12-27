@@ -93,6 +93,12 @@ already true because of the old one).
 
 ### Real-Debrid
 
+The title requests 100 torrents per page. Larger responses can omit links on completed torrents.
+Open a completed torrent by ID to obtain its files even when its listing has no links.
+Search and Browse check a newly added torrent once, three seconds after the add succeeds.
+Real-Debrid uses `rd/info`. AllDebrid uses `ad/info` for the newly added ID and requests its file tree
+if the status is ready. Both use the normal library file picker and install confirmation.
+
 - The sign-in is Real-Debrid's device code flow for open-source apps. The token it gives runs out after a few
   hours, so the console also keeps what renews it (in `realdebrid-refresh.txt`) and renews the token before it runs
   out or when Real-Debrid refuses it. When a renewal is refused for good, the error says to log in again.
@@ -201,7 +207,11 @@ and version in the console's own records (see *Without ShadowMountPlus*). Otherw
 the records alone could be about the copy that was there before. An error of the console is `failed` with its code. A
 package that Stream Install sent up to 2.0.4 is `unconfirmed` too, because that version only knew that the PS5 had read it.
 
-**When it gives up.** An install that the PS5 has not read from for three minutes is `failed`, or `stopped` after 15 seconds
+**When it gives up.** The helper can take more than a minute to return from the initial install call.
+Its 60-second idle timer resets only when the service delivers more bytes for that install token.
+Fetching data ahead of the PS5 or serving another stream does not reset the timer.
+
+An install that the PS5 has not read from for three minutes is `failed`, or `stopped` after 15 seconds
 when the PS5 closed the connection. Time in rest mode or without a network does not count, and neither does a pause while
 the console still says that it works on it, up to 30 minutes. When the PS5 reads again, the install goes on. If the helper
 is gone, a new one follows the same install by its content id.
@@ -413,21 +423,23 @@ files) and `DEBRID_TEST_TITLE_FAIL_*` files that make a step fail, for the tests
 
 ## Installing finished downloads (ShadowMountPlus)
 
+**Direct disk images.** For a single image selected in Browse, Search or a provider library, `POST installs/image` uses the ordinary file download fields with the selected drive's `image_path` from `GET installs/destinations?images=1`. The open picker refreshes every two seconds and follows the selected path. Losing that path requires choosing a drive again. The service checks the listed destinations against the current local mounts before offering them and checks the mount again at transfer time. Internal images go in `/data/debrid-manager/installations`. M.2 and USB images go in `data/debrid-manager/installations` under the mount point. Each transfer uses the resumable downloader and a temporary file on that drive. After a size check and rename, the download worker asks ShadowMountPlus to register the image via `manual/add`. A failed registration can be retried from Downloads using the saved file. Direct image jobs stay outside ordinary download cleanup and installation discovery. Registration acknowledges the source and requests a scan. The scan determines whether the game can be mounted.
+
 When a download finishes (and is unpacked), the service looks at what it holds and lists what can be installed
 (`src/smp.c`): `.pkg` files (base, patch, DLC), game folders (`eboot.bin` and `sce_sys/param.json`) and images
-(`.exfat`, `.ffpkg`). With ShadowMountPlus (SMP) running it asks SMP what each is (title, kind, version, installed or
+(`.exfat`, `.ffpkg`, `.ffpfs`, `.ffpfsc`). With ShadowMountPlus (SMP) running it asks SMP what each is (title, kind, version, installed or
 not); without it the `.pkg` files are found by their extension only. Only the output of a *finished* job is ever
 listed or installed: a download that is still downloading, unpacking or moving is refused with the reason.
 
 **The SMP client.** One function builds every request and only the endpoints in a fixed table are sent: `version`,
 `packages`, `packages/icon` (GET), `packages/queue`, `sources/install`, `games/storage/status`,
 `games/storage/cancel`, `scan`, `storage`, `files/mkdir`, `games/info` and the three read-only lists `games`, `images`
-and `manual/list` (only what is called). **The table holds read and install endpoints only, and never a delete,
+and `manual/list`. The additional `manual/add` call is limited to complete images in dedicated installation folders. **The table holds read and install endpoints only, and never a delete,
 uninstall or eject one**: the service never asks SMP to remove anything, whatever the user chose. Anything else (every
 uninstall, delete, eject, move or copy endpoint, a path with `..`, a different case) is refused and logged, and never
 leaves the process. Requests go to `127.0.0.1:10101` (`DEBRID_SMP_PORT` on the host), one per connection, as JSON
 of at most 4096 bytes, with a 1 s connect and a 10 s total time limit. `version` and its capabilities (`pkg_install`,
-`install_game_source`) are cached 30 s (5 s after a failure). All SMP work runs on one worker thread, never on an HTTP
+`install_game_source`) are cached 30 s (5 s after a failure). Direct image registration runs on the download worker. Other SMP polling runs on a dedicated worker, never on an HTTP
 thread: `GET /api/installs` answers from what the worker last saw, and the worker polls SMP every second while an
 install runs or the title asks (every 3 s), and only then.
 

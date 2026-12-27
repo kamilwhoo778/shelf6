@@ -96,7 +96,7 @@
       "author": "The Inter Project Authors",
       "licence": "OFL-1.1",
       "url": "https://github.com/rsms/inter",
-      "changes": "a signed-distance-field atlas, made by ps5-homebrew-ui's tools/bake-fonts.sh",
+      "changes": "European signed-distance-field atlas made with ps5-homebrew-ui's font baker",
       "licence_file": "kit:assets/fonts/Inter-LICENSE.txt"
     },
     {
@@ -110,7 +110,7 @@
       "author": "The Inter Project Authors",
       "licence": "OFL-1.1",
       "url": "https://github.com/rsms/inter",
-      "changes": "a signed-distance-field atlas, made by ps5-homebrew-ui's tools/bake-fonts.sh",
+      "changes": "European signed-distance-field atlas made with ps5-homebrew-ui's font baker",
       "licence_file": "kit:assets/fonts/Inter-LICENSE.txt"
     },
     {
@@ -124,7 +124,7 @@
       "author": "The Montserrat Project Authors",
       "licence": "OFL-1.1",
       "url": "https://github.com/JulietaUla/Montserrat",
-      "changes": "a signed-distance-field atlas, made by ps5-homebrew-ui's tools/bake-fonts.sh",
+      "changes": "European signed-distance-field atlas made with ps5-homebrew-ui's font baker",
       "licence_file": "kit:assets/fonts/Montserrat-LICENSE.txt"
     },
     {

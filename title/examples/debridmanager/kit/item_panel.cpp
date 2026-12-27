@@ -98,6 +98,7 @@ const char *hint_of(Act::What what) {
 	case Act::What::DownloadAll: return "Download all";
 	case Act::What::Zip: return "Download as ZIP";
 	case Act::What::Download: return "Download";
+	case Act::What::InstallImage:
 	case Act::What::Install: return "Install";
 	case Act::What::InstallAll: return "Install all";
 	case Act::What::Retry: return "Try again";
@@ -134,7 +135,8 @@ std::string item_meta(const LibraryHub &hub, const lib::Entry &e) {
 	return joined({size, files, lib::format_date(e.added, hub.month_first())});
 }
 
-ItemPanel::ItemPanel(SectionContext &context, LibraryHub &hub) : context_(context), hub_(hub), picker_(context), space_(context) {
+ItemPanel::ItemPanel(SectionContext &context, LibraryHub &hub, bool alongside_metadata)
+    : context_(context), hub_(hub), alongside_metadata_(alongside_metadata), picker_(context), space_(context) {
 	files_skeleton_.style.theme = context_.glass_theme;
 	files_skeleton_.style.kind = hui::ui::SkeletonKind::list_row;
 	files_skeleton_.style.rows = 4;
@@ -211,10 +213,10 @@ std::vector<ItemPanel::Row> ItemPanel::rows_for(const lib::Entry &e, const lib::
 		return rows;
 	if (!multiple || inv.paired || inv.links.empty()) {   // the one file of an item is named too
 		for (const lib::FileEntry &f : inv.files)
-			rows.push_back({f.label.empty() ? lib::base_of(f.path) : f.label, f.size, lib::is_pkg(f.path), false});
+			rows.push_back({f.label.empty() ? lib::base_of(f.path) : f.label, f.size, lib::is_disk_image(f.path), lib::is_pkg(f.path), false});
 	} else {
 		for (size_t i = 0; i < inv.links.size(); i++)
-			rows.push_back({"Link " + std::to_string(i + 1), lib::kUnknown, false, true});
+			rows.push_back({"Link " + std::to_string(i + 1), lib::kUnknown, false, false, true});
 	}
 	return rows;
 }
@@ -225,6 +227,7 @@ lib::Plan ItemPanel::plan_for(const lib::Entry &e, const lib::Inventory &inv, Ac
 	case Act::What::DownloadAll: return lib::plan_download_all(e, inv);
 	case Act::What::Zip: return lib::plan_zip(e);
 	case Act::What::Download: return by_link ? lib::plan_download_link(e, inv, 0) : lib::plan_download_file(e, inv, 0);
+	case Act::What::InstallImage: return lib::plan_image_file(e, inv, 0);
 	case Act::What::Install: return by_link ? lib::plan_install_link(e, inv, 0) : lib::plan_install_file(e, inv, 0);
 	case Act::What::InstallAll: return lib::plan_install_all(e, inv);
 	case Act::What::Retry: break;
@@ -240,6 +243,7 @@ void ItemPanel::ask(const lib::Plan &plan, hui::ui::Feedback &fb, lib::Plan inst
 		fb.play(Cue::error);
 		return;
 	}
+	image_mode_ = false;
 	plan_ = plan;
 	chosen_folder_.clear();   // the service's default folder, until the picker chooses another
 	instead_ = std::move(instead);
@@ -254,6 +258,7 @@ void ItemPanel::ask(const lib::Plan &plan, hui::ui::Feedback &fb, lib::Plan inst
 }
 
 void ItemPanel::close_confirm() {
+	++image_generation_;
 	if (confirm_open_ && installing())
 		hub().leave_install();   // what is being added goes on without the dialog
 	confirm_open_ = false;
@@ -422,6 +427,8 @@ void ItemPanel::input_details(const SectionFrame &f) {
 				inv_ = hub().inventory(*e);
 				inv_age_ = 0.0f;
 				f.feedback.play(Cue::select);
+			} else if (a.what == Act::What::InstallImage) {
+				ask_image(lib::plan_image_file(*e, inv_, 0), f.feedback);
 			} else {
 				const Act::What instead = a.what == Act::What::Install ? Act::What::Download : Act::What::DownloadAll;
 				ask(plan_for(*e, inv_, a.what), f.feedback, plan_for(*e, inv_, instead));
@@ -429,17 +436,136 @@ void ItemPanel::input_details(const SectionFrame &f) {
 		} else {
 			const size_t i = static_cast<size_t>(file_);
 			const lib::Plan download = rows[i].link ? lib::plan_download_link(*e, inv_, i) : lib::plan_download_file(*e, inv_, i);
-			if (rows[i].pkg)
+			if (rows[i].image)
+				ask_image(lib::plan_image_file(*e, inv_, i), f.feedback);
+			else if (rows[i].pkg)
 				ask(lib::plan_install_file(*e, inv_, i), f.feedback, download);
 			else
 				ask(download, f.feedback);
 		}
-	} else if (pad.is_pressed(Action::north) && file_ >= 0 && rows[static_cast<size_t>(file_)].pkg) {
+	} else if (pad.is_pressed(Action::north) && file_ >= 0 && (rows[static_cast<size_t>(file_)].pkg || rows[static_cast<size_t>(file_)].image)) {
 		ask(lib::plan_download_file(*e, inv_, static_cast<size_t>(file_)), f.feedback);
 	}
 }
 
+// Disk images are the installed game. The picker only offers locations the service derives
+// from mounted drives. It cannot change the default folder for ordinary downloads.
+void ItemPanel::ask_image(lib::Plan plan, hui::ui::Feedback &fb) {
+	if (!plan.ok || plan.jobs.size() != 1 || submitting_image_) {
+		context_.toasts.push(submitting_image_ ? "An image is being queued." : plan.why, ToastKind::Error);
+		fb.play(Cue::error);
+		return;
+	}
+	plan_ = std::move(plan);
+	drives_ = {};
+	drive_ = -1;
+	image_mode_ = confirm_open_ = true;
+	++image_generation_;
+	refresh_image_drives();
+	fb.play(Cue::modal_open);
+}
+
+void ItemPanel::refresh_image_drives() {
+	const unsigned generation = image_generation_;
+	drives_pending_ = true;
+	context_.results.submit(api::installs_destinations(true), [this, generation](const ActionResult &r) {
+		if (generation != image_generation_ || !confirm_open_ || !image_mode_) return;
+		drives_pending_ = false;
+		drive_age_ = 0;
+		auto next = r.reply.ok ? inst::parse_destinations(r.reply.json, true) : inst::Destinations{};
+		next.known = true;
+		if (next.drives.empty())
+			next.error = !r.reply.error.empty() ? r.reply.error : !next.available ?
+			             "Start ShadowMountPlus to register disk images." : "No writable drives available. Check the drive and ShadowMountPlus.";
+		drive_ = inst::follow_drive(drives_, drive_, next);
+		drives_ = std::move(next);
+	});
+}
+
+bool ItemPanel::image_fits() const {
+	if (drive_ < 0 || drive_ >= static_cast<int>(drives_.drives.size())) return false;
+	const auto &drive = drives_.drives[drive_];
+	return !drive.read_only && (drive.free < 0 || plan_.size <= 0 || plan_.size <= drive.free);
+}
+
+void ItemPanel::input_image(const SectionFrame &f) {
+	if (submitting_image_ || drives_.drives.empty()) return;
+	const auto nav = f.pad.nav;
+	const int step = nav == hui::Direction::down ? 1 : nav == hui::Direction::up ? -1 : 0;
+	const int next = step ? std::clamp(drive_ + step, 0, static_cast<int>(drives_.drives.size()) - 1) : drive_;
+	if (next != drive_) {
+		drive_ = next;
+		f.feedback.play(Cue::focus);
+	}
+	if (!f.pad.is_pressed(hui::Action::confirm)) return;
+	if (!image_fits()) {
+		f.feedback.play(Cue::error);
+		return;
+	}
+	auto job = plan_.jobs.front();
+	job.folder = drives_.drives[drive_].path;
+	submitting_image_ = true;
+	const unsigned generation = image_generation_;
+	context_.results.submit(api::install_image(job), [this, generation](const ActionResult &r) {
+		submitting_image_ = false;
+		if (r.reply.ok) {
+			if (generation == image_generation_) close_confirm();
+			context_.toasts.push("Image queued. Follow its progress in Downloads.", ToastKind::Success);
+			context_.source.refresh();
+		} else {
+			context_.toasts.push(r.reply.error.empty() ? "Could not queue the image." : r.reply.error, ToastKind::Error, 6);
+		}
+	});
+	f.feedback.play(Cue::launch);
+}
+
+void ItemPanel::draw_image(const SectionDraw &d) const {
+	auto &list = d.overlay;
+	const auto &k = tokens();
+	const auto &fonts = context_.fonts;
+	const int count = static_cast<int>(drives_.drives.size());
+	const int visible = std::min(count, 5);
+	const int start = std::clamp(drive_ - 2, 0, count - visible);
+	const float height = 328.0f + 96.0f * std::max(1, visible);
+	const Rect box{420, 520 - height / 2, 1080, height};
+	const float x = box.x + 42, w = box.w - 84;
+	const float a = util::shown(confirm_amount_);
+	util::veil(list, a);
+	util::push_panel(list, box, a, context_.reduced_motion);
+	Painter paint(list, fonts, context_.glass_theme, d.glass_texture);
+	util::glass_panel(list, paint, context_.glass_theme, box);
+	util::panel_content(list, a);
+	paint.heading("Install disk image", x, box.y + 65, 38, k.text);
+	paint.body(plan_.size > 0 ? format_bytes(plan_.size) : "Size unknown", x + w, box.y + 63, 26, k.accent, Align::right);
+	hui::ui::text(list, fonts.semibold, util::fitted(fonts.semibold, plan_.title, 28, w), x, box.y + 115, 28, k.text);
+	hui::ui::paragraph(list, fonts.regular, "The image downloads directly to this drive. ShadowMountPlus adds it to your library when complete. Keep the drive connected to play.",
+	                   x, box.y + 158, 25, w, 33, k.muted, 2);
+	if (!count) {
+		hui::ui::paragraph(list, fonts.semibold, drives_.known ? drives_.error : "Finding installation drives…",
+		                   x, box.y + 278, 26, w, 34, drives_.known ? k.danger : k.muted, 3);
+	}
+	for (int i = start; i < start + visible; ++i) {
+		const auto &drive = drives_.drives[i];
+		const bool on = i == drive_;
+		const Rect row{x, box.y + 222 + 96 * (i - start), w, 88};
+		list.bordered_rect(row, 16, on ? k.accent.with_alpha(0.13f) : k.raised, on ? 3 : 1, on ? k.accent : k.line);
+		hui::ui::text(list, fonts.semibold, drive.label, row.x + 24, row.y + 35, 26, on ? k.accent : k.text);
+		paint.body(util::fitted(fonts.regular, drive.path, 24, w - 48), row.x + 24, row.y + 68, 24, k.muted);
+		const bool full = drive.free >= 0 && plan_.size > drive.free;
+		paint.body(drive.free < 0 ? "Space unknown" : format_free(drive.free), row.x + w - 24, row.y + 35, 25,
+		           full ? k.danger : k.text, Align::right);
+	}
+	if (count) {
+		const auto note = submitting_image_ ? "Queuing image…" : drive_ < 0 ? "Storage changed. Choose a drive with Up or Down." : image_fits() ? "Press Cross to install on the selected drive." : "Not enough space on this drive.";
+		paint.body(note, x, box.y + height - 46, 25, image_fits() ? k.text : k.danger);
+		if (drive_ >= 0) paint.body(std::to_string(drive_ + 1) + " / " + std::to_string(count), x + w, box.y + height - 46, 24, k.muted, Align::right);
+	}
+	list.pop_transform();
+	list.pop_opacity();
+}
+
 void ItemPanel::input_confirm(const SectionFrame &f) {
+	if (image_mode_) return input_image(f);
 	using hui::Action;
 	using hui::Direction;
 	const hui::InputFrame &pad = f.pad;
@@ -486,6 +612,10 @@ void ItemPanel::input_confirm(const SectionFrame &f) {
 // ---------- motion and hints ----------
 
 void ItemPanel::animate(const SectionFrame &f) {
+	if (confirm_open_ && image_mode_ && !drives_pending_ && !submitting_image_) {
+		drive_age_ += f.dt;
+		if (drive_age_ >= 2.0f) refresh_image_drives();
+	}
 	if (confirm_open_ && installing()) {
 		follow_install();
 		confirm_open_ = hub().install() != nullptr;   // all is added: the toast says so
@@ -519,6 +649,11 @@ void ItemPanel::build_hints() {
 		return;
 	}
 	if (confirm_open_) {
+		if (image_mode_) {
+			if (drives_.drives.size() > 1 || (!drives_.drives.empty() && drive_ < 0)) hints_.push_back({Button::dpad, "Choose drive"});
+			if (!submitting_image_ && image_fits()) hints_.push_back({Button::cross, "Install"});
+			return;
+		}
 		if (!installing())
 			hints_.push_back({Button::cross, "Start"});
 		else if (confirm_focus_ == 1 || install_view_.can)
@@ -534,7 +669,7 @@ void ItemPanel::build_hints() {
 		const std::vector<Act> acts = lib::library_actions(*e, inv_);
 		if (file_ >= 0) {
 			const std::vector<Row> rows = rows_for(*e, inv_);
-			const bool pkg = static_cast<size_t>(file_) < rows.size() && rows[static_cast<size_t>(file_)].pkg;
+			const bool pkg = static_cast<size_t>(file_) < rows.size() && (rows[file_].pkg || rows[file_].image);
 			hints_.push_back({Button::cross, pkg ? "Install" : "Download"});
 			if (pkg)
 				hints_.push_back({Button::triangle, "Download"});
@@ -565,7 +700,8 @@ void ItemPanel::draw_details(const SectionDraw &d) const {
 	const float a = util::shown(details_amount_);
 	const PanelGeometry g = panel_geometry(*e);
 	DrawList &list = d.overlay;
-	list.rounded_rect({0.0f, 0.0f, util::kScreenW, util::kScreenH}, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.5f * backing_alpha(a)});
+	if (!alongside_metadata_)
+		list.rounded_rect({0.0f, 0.0f, util::kScreenW, util::kScreenH}, 0.0f, Color{0.02f, 0.025f, 0.03f, 0.5f * backing_alpha(a)});
 	util::push_panel(list, g.panel, a, context_.reduced_motion);
 	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
 	util::glass_panel(list, paint, context_.glass_theme, g.panel);
@@ -621,8 +757,8 @@ void ItemPanel::draw_details(const SectionDraw &d) const {
 				hui::ui::text(list, context_.fonts.regular, size, right, util::baseline(r.cy(), 24.0f), 24.0f, k.muted, Align::right);
 				right -= context_.fonts.regular.measure(size, 24.0f) + 18.0f;
 			}
-			if (rows[i].pkg) {
-				const float w = item_chip(list, context_.fonts, right - 70.0f, r.cy(), "PKG", k.accent);
+			if (rows[i].pkg || rows[i].image) {
+				const float w = item_chip(list, context_.fonts, right - (rows[i].image ? 102.0f : 70.0f), r.cy(), rows[i].image ? "IMAGE" : "PKG", k.accent);
 				right -= w + 12.0f;
 			}
 			hui::ui::text(list, context_.fonts.semibold, util::fitted(context_.fonts.semibold, rows[i].label, 26.0f, right - r.x - 44.0f), r.x + 22.0f,
@@ -640,6 +776,7 @@ void ItemPanel::draw_details(const SectionDraw &d) const {
 }
 
 void ItemPanel::draw_confirm(const SectionDraw &d) const {
+	if (image_mode_) return draw_image(d);
 	const Tokens &k = tokens();
 	const float a = util::shown(confirm_amount_);
 	DrawList &list = d.overlay;

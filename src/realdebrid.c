@@ -547,7 +547,7 @@ int rd_search_add(const char *magnet, char *id, size_t idlen, char *select_err, 
     long scode = 0;
     char serr[300] = "";
     int sstatus = rd_call("POST", path, NULL, "files=all", &sb, NULL, &scode, serr, sizeof serr);
-    if (sstatus != 200 && sstatus != 204 && sstatus != 201) {
+    if (sstatus != 200 && sstatus != 204 && sstatus != 201 && sstatus != 202) {
         snprintf(select_err, sellen, "%s", serr[0] ? serr : "Real-Debrid could not select its files");
     }
     sb_free(&sb);

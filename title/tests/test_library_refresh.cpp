@@ -641,8 +641,8 @@ TEST(real_debrid_asks_its_first_page_and_updates_in_place) {
 	ids.insert(ids.begin(), "R6");
 	status = "downloaded";
 	rig.pass(125);
-	CHECK_EQ(rig.count("rd/torrents?limit=1000&page=1"), size_t(2));
-	CHECK_EQ(rig.count("rd/torrents?limit=1000&page=2"), size_t(0));
+	CHECK_EQ(rig.count("rd/torrents?limit=100&page=1"), size_t(2));
+	CHECK_EQ(rig.count("rd/torrents?limit=100&page=2"), size_t(0));
 	const LibraryHub::Listing &l1 = rig.hub.listing(Provider::RealDebrid, false, "", Sort::DateDesc);
 	CHECK_EQ(l1.rows.size(), size_t(6));
 	CHECK_EQ(l1.rows[0]->id, std::string("R6"));
@@ -659,7 +659,7 @@ TEST(an_all_providers_view_refreshes_every_signed_in_provider_the_same_way) {
 	CHECK_EQ(rig.count("pm/transfers"), size_t(1));
 	rig.pass(125);
 	CHECK_EQ(rig.count("pm/transfers"), size_t(2));
-	CHECK_EQ(rig.count("rd/torrents?limit=1000&page=1"), size_t(2));
+	CHECK_EQ(rig.count("rd/torrents?limit=100&page=1"), size_t(2));
 	CHECK_EQ(rig.fresh(), size_t(1));
 }
 

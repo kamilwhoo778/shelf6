@@ -33,7 +33,11 @@ static int g_fd = -1;       // the attached helper's connection, -1 = none
 static int g_pid;           // its process, as it said when it attached
 static char g_key[65];      // the key that may attach now, "" = none may
 static int g_starting;      // a thread is starting one: the others wait for it
-static int64_t g_call_ms;   // when the install call being waited for was asked, 0 = none
+// The PS5 can read hundreds of MB of package metadata before the install call returns.
+// Only bytes delivered to the installer for this token renew its idle deadline.
+static int64_t g_call_ms;
+static char g_call_token[33];
+static long long g_call_served;
 
 static int setting(const char *name, int value) {
 #ifndef __PROSPERO__
@@ -200,10 +204,14 @@ int inst_ready(char *why, size_t len) {
 
 // ---------- talking to it ----------
 
-static int say(int is_call, const char *line, size_t n) {
+static int say(const char *install_id, const char *line, size_t n) {
     pthread_mutex_lock(&g_lock);
     int rc = g_fd < 0 ? -1 : 0;
-    if (!rc && is_call) g_call_ms = plat_now_ms();
+    if (!rc && install_id) {
+        snprintf(g_call_token, sizeof g_call_token, "%s", install_id);
+        g_call_ms = plat_now_ms();
+        g_call_served = 0;
+    }
     if (!rc && http_send_raw(g_fd, line, n)) rc = -1, g_call_ms = 0; // the thread that reads it notices the end
     pthread_mutex_unlock(&g_lock);
     return rc;
@@ -220,31 +228,57 @@ int inst_install(const char *id, const char *url, const char *name) {
     char line[6000], shown[600];
     field(shown, sizeof shown, name);
     int n = snprintf(line, sizeof line, "install\t%s\t%s\t%s\n", id, url, shown);
-    return n >= (int)sizeof line ? -1 : say(1, line, (size_t)n);
+    return n >= (int)sizeof line ? -1 : say(id, line, (size_t)n);
 }
 
 int inst_follow(const char *id, const char *content_id, int type) {
     char line[200];
     int n = snprintf(line, sizeof line, "follow\t%s\t%s\t%d\n", id, content_id, type);
-    return n >= (int)sizeof line ? -1 : say(0, line, (size_t)n);
+    return n >= (int)sizeof line ? -1 : say(NULL, line, (size_t)n);
 }
 
 int inst_cancel(const char *id, const char *content_id) {
     char line[200];
     int n = snprintf(line, sizeof line, "cancel\t%s\t%s\n", id, content_id);
-    return n >= (int)sizeof line ? -1 : say(0, line, (size_t)n);
+    return n >= (int)sizeof line ? -1 : say(NULL, line, (size_t)n);
 }
 
 int inst_done(const char *id) {
     char line[100];
     int n = snprintf(line, sizeof line, "done\t%s\n", id);
-    return n >= (int)sizeof line ? -1 : say(0, line, (size_t)n);
+    return n >= (int)sizeof line ? -1 : say(NULL, line, (size_t)n);
 }
 
-static void call_returned(void) {
+static void call_returned(const char *id) {
     pthread_mutex_lock(&g_lock);
-    g_call_ms = 0;
+    if (!strcmp(id, g_call_token)) g_call_ms = 0;
     pthread_mutex_unlock(&g_lock);
+}
+
+static int call_idle(int limit_ms) {
+    char token[33];
+    pthread_mutex_lock(&g_lock);
+    const int64_t last = g_call_ms;
+    memcpy(token, g_call_token, sizeof token);
+    pthread_mutex_unlock(&g_lock);
+    if (!last) return 0;
+
+    // Never hold the helper mutex while consulting the stream. An open socket or speculative
+    // read-ahead alone cannot keep a wedged helper alive.
+    stream_view view;
+    const int found = stream_get(token, &view) == 0;
+    const int64_t now = plat_now_ms();
+    pthread_mutex_lock(&g_lock);
+    int expired = 0;
+    if (g_call_ms == last && !strcmp(g_call_token, token)) {
+        if (found && view.served > g_call_served) {
+            g_call_served = view.served;
+            g_call_ms = now;
+        }
+        expired = now - g_call_ms > limit_ms;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return expired;
 }
 
 static void handle(char *line) {
@@ -256,10 +290,10 @@ static void handle(char *line) {
         if (p) *p++ = 0;
     }
     if (!strcmp(f[0], "accepted") && n == 4) {
-        call_returned();
+        call_returned(f[1]);
         if (g_ev.accepted) g_ev.accepted(f[1], f[2], atoi(f[3]));
     } else if (!strcmp(f[0], "refused") && n == 3) {
-        call_returned();
+        call_returned(f[1]);
         if (g_ev.refused) g_ev.refused(f[1], (unsigned)strtoul(f[2], NULL, 16));
     } else if (!strcmp(f[0], "cancelled") && n == 3) {
         if (g_ev.cancelled) g_ev.cancelled(f[1], (unsigned)strtoul(f[2], NULL, 16));
@@ -308,9 +342,7 @@ void inst_attach(http_req *r) {
     size_t len = 0;
     int hung = 0;
     while (!httpd_stopped()) {
-        pthread_mutex_lock(&g_lock);
-        hung = g_call_ms && plat_now_ms() - g_call_ms > call_limit;
-        pthread_mutex_unlock(&g_lock);
+        hung = call_idle(call_limit);
         if (hung) break;
         struct pollfd p = {fd, POLLIN, 0};
         int k = poll(&p, 1, 250);
@@ -335,7 +367,7 @@ void inst_attach(http_req *r) {
     pthread_mutex_unlock(&g_lock);
     if (hung) {
         // It is still attached, so the process it named when it attached is still that process
-        plat_log("installer helper: the install call did not return in %d s: ending it (process %d)", call_limit / 1000, helper);
+        plat_log("installer helper: no installer read progress for %d s: ending the install call (process %d)", call_limit / 1000, helper);
         if (helper > 1 && helper != (int)getpid()) kill(helper, SIGKILL);
     } else plat_log("installer helper: gone");
     if (!httpd_stopped() && g_ev.lost) g_ev.lost(hung);

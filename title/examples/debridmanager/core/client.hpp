@@ -119,6 +119,7 @@ Request rd_downloads(int page, int limit);
 Request rd_info(const std::string &id);
 Request ad_magnets(int page, int limit);
 Request ad_links(int page, int limit);
+Request ad_info(const std::string &id);
 Request ad_files(const std::string &id);
 Request pm_folder(const std::string &id = std::string());  // empty: the cloud's root
 Request pm_transfers();
@@ -134,6 +135,7 @@ Request job_action(const std::string &action, int id);     // pause, resume, can
 Request job_password(int id, const std::string &password);
 Request job_move(int id, const std::string &folder);
 Request download(const DownloadSpec &spec);
+Request install_image(const DownloadSpec &spec);
 Request install(const InstallSpec &spec);
 Request install_check(const InstallSpec &spec);   // POST install/check: what the package is, what to ask, why not. Installs nothing
 Request install_answer(const std::string &id, bool go);   // to the questions of an install that asks at its turn: install it, or take it off the list
@@ -157,7 +159,7 @@ Request mkdir(const std::string &path);
 // debrid-manager: Task 10b. Installing finished downloads (src/smp.c, docs/TECHNICAL.md "Installs")
 Request installs();                                  // GET installs: the items, the queue, what ShadowMountPlus can do
 Request installs_rescan();                           // POST installs/rescan: list the downloads again
-Request installs_destinations();                     // GET installs/destinations: the drives and their free space
+Request installs_destinations(bool images = false);                     // GET installs/destinations: the drives and their free space
 Request installs_add(const std::string &path, const std::string &destination, bool confirm, bool base_first);
 Request installs_cancel(const std::string &path);    // empty path: everything
 Request installs_dismiss(const std::string &path);   // POST installs/dismiss: take it off the list (its files are never touched)

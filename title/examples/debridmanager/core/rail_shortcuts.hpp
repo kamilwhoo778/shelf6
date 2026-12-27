@@ -67,7 +67,7 @@ inline RailAction rail_action(SectionId id, const RailFacts &facts, RailButton b
 		return RailAction::ClearFinished;
 	if (id == SectionId::Install && facts.look_again && button == RailButton::Triangle)
 		return RailAction::LookAgain;
-	if (id == SectionId::Search && facts.search_screen) {
+	if ((id == SectionId::Search || id == SectionId::Browse) && facts.search_screen) {
 		if (button == RailButton::Triangle)
 			return RailAction::Search;
 		return facts.search_busy ? RailAction::None : RailAction::Refresh;

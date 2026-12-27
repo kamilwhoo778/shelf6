@@ -766,6 +766,105 @@ static int tb_request(const char *method, const char *url, const char *key, cons
     return status;
 }
 
+// Browse checks every hash, including those Live Search has seen. Keep these replies scoped to the
+// account making this request. A malformed or partial reply must never turn into a cache hit.
+int browse_check(int provider, const char *hashes, size_t length, sbuf *result) {
+    if ((provider != PROV_TORBOX && provider != PROV_PM) || !hashes || !length || length > 4000 || length % 40)
+        return 400;
+    int count = (int)(length / 40);
+    char batch[100][HASH_LEN];
+    for (int i = 0; i < count; ++i) {
+        memcpy(batch[i], hashes + i * 40, 40);
+        batch[i][40] = 0;
+        if (!valid_hash(batch[i])) return 400;
+    }
+
+    char key[256] = "", url[8192];
+    if (cred_get(provider, key, sizeof key)) return 401;
+    sbuf request, reply;
+    sb_init(&request);
+    sb_init(&reply);
+    int status = 0, ok = 0;
+    // null = miss, an array = hit (possibly without a file preview). Never forward provider links.
+    sb_puts(result, "[");
+    if (provider == PROV_TORBOX) {
+        int64_t last = 0;
+        sb_puts(&request, "{\"hashes\":[");
+        for (int i = 0; i < count; ++i) sb_printf(&request, "%s\"%s\"", i ? "," : "", batch[i]);
+        sb_puts(&request, "]}");
+        snprintf(url, sizeof url, "%s/torrents/checkcached?format=object&list_files=true", tb_base());
+        status = tb_request("POST", url, key, request.data, &reply, &last);
+        if (status == 400 || status == 404 || status == 405 || status == 413 || status == 415 || status == 422 || status == 501) {
+            sb_free(&request);
+            sb_init(&request);
+            for (int i = 0; i < count; ++i) sb_printf(&request, "%s%s", i ? "%2C" : "", batch[i]);
+            snprintf(url, sizeof url, "%s/torrents/checkcached?hash=%s&format=object&list_files=true", tb_base(),
+                     request.data ? request.data : "");
+            status = tb_request("GET", url, key, NULL, &reply, &last);
+        }
+        if (status == 200 && reply.data && json_end(reply.data) && json_bool(json_find(reply.data, "success")) == 1) {
+            const char *data = json_find(reply.data, "data");
+            ok = data && (*data == '{' || !strncmp(data, "null", 4));
+            for (int i = 0; ok && i < count; ++i) {
+                const char *row = *data == '{' ? json_find(data, batch[i]) : NULL;
+                const char *flag = row ? json_find(row, "cached") : NULL;
+                if (i) sb_puts(result, ",");
+                if (!row || *row != '{' || (flag && json_bool(flag) != 1)) {
+                    sb_puts(result, "null");
+                    continue;
+                }
+                sb_puts(result, "[");
+                int shown = 0;
+                for (const char *file = json_array_first(json_find(row, "files")); file && shown < 4; file = json_array_next(file)) {
+                    char name[HFILELEN] = "";
+                    if (*file == '{') {
+                        if (json_string(json_find(file, "short_name"), name, sizeof name))
+                            json_string(json_find(file, "name"), name, sizeof name);
+                    } else json_string(file, name, sizeof name);
+                    if (!name[0]) continue;
+                    if (shown++) sb_puts(result, ",");
+                    sb_json_str(result, name);
+                }
+                sb_puts(result, "]");
+            }
+        }
+    } else {
+        for (int i = 0; i < count; ++i) sb_printf(&request, "%sitems%%5B%%5D=%s", i ? "&" : "", batch[i]);
+        snprintf(url, sizeof url, "%s/api/cache/check", pm_base());
+        char err[200] = "", state[32] = "";
+        status = net_form_within(url, key, request.data, 12000, &reply, err, sizeof err);
+        if (status == 200 && reply.data && json_end(reply.data) &&
+            !json_string(json_find(reply.data, "status"), state, sizeof state) && !strcmp(state, "success")) {
+            const char *item = json_array_first(json_find(reply.data, "response"));
+            const char *file = json_array_first(json_find(reply.data, "filename"));
+            int i = 0;
+            while (item && i < count && json_bool(item) >= 0) {
+                if (i++) sb_puts(result, ",");
+                if (json_bool(item)) {
+                    char name[HFILELEN] = "";
+                    sb_puts(result, "[");
+                    if (file && !json_string(file, name, sizeof name) && name[0]) sb_json_str(result, name);
+                    sb_puts(result, "]");
+                } else sb_puts(result, "null");
+                if (file) file = json_array_next(file);
+                item = json_array_next(item);
+            }
+            ok = i == count && !item;
+        }
+    }
+    sb_puts(result, "]");
+    char current[256] = "";
+    if (cred_get(provider, current, sizeof current) || strcmp(key, current)) {
+        ok = 0;
+        status = 401;
+    }
+    memset(current, 0, sizeof current);
+    memset(key, 0, sizeof key);
+    sb_free(&request);
+    sb_free(&reply);
+    return ok ? 200 : status == 401 || status == 403 || status == 429 ? status : 502;
+}
+
 static void parse_tb_reply(int status, const char *body, char hashes[][HASH_LEN], int nh, const char *provider,
                            int *changed) {
     if (status != 200 || !body) return;

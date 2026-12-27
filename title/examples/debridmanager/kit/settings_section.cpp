@@ -34,6 +34,8 @@
 #include <string>
 #include <vector>
 
+extern "C" int sha256_buf(const void *, size_t, char [65]);
+
 namespace dm::ui {
 
 using hui::audio::Cue;
@@ -79,6 +81,7 @@ enum class Id {
 	DlParallel,
 	DlDateOrder,
 	DisReduce,
+	DisCode,
 	SvcCheck,
 	SvcInstall,
 	TitleUpdate,
@@ -185,7 +188,7 @@ public:
 	void leave() override { close_layers(); }
 
 	bool focusable() const override { return true; }
-	bool dialog_open() const override { return confirm_open_ || confirm_amount_ > 0.02f || card_.visible() || picker_.visible() || viewer_.visible(); }
+	bool dialog_open() const override { return code_open_ || confirm_open_ || confirm_amount_ > 0.02f || card_.visible() || picker_.visible() || viewer_.visible(); }
 	bool wants_rail() const override { return want_rail_; }
 	// L1 and R1 switch the five pages, from the rail (with Settings selected) as well as from the page itself
 	Tabs tabs() const override { return {kPages, static_cast<int>(page_)}; }
@@ -197,6 +200,11 @@ public:
 	Rect focus_rect() const override { return focus_rect_; }
 
 	bool back() override {
+		if (code_open_) {
+			code_open_ = false;
+			code_.clear();
+			return true;
+		}
 		if (confirm_open_) {
 			confirm_open_ = false;
 			return true;
@@ -255,8 +263,10 @@ private:
 	}
 
 	// ---- doing ----
-	bool layer_open() const { return confirm_open_ || card_.is_open() || picker_.is_open() || viewer_.is_open(); }
+	bool layer_open() const { return code_open_ || confirm_open_ || card_.is_open() || picker_.is_open() || viewer_.is_open(); }
 	void close_layers() {
+		code_open_ = false;
+		code_.clear();
 		confirm_open_ = false;
 		if (picker_.is_open())
 			picker_.back();
@@ -331,6 +341,58 @@ private:
 	int card_focus_ = 0;
 	SectionId card_provider_ = SectionId::TorBox;
 	SigninView card_view_;     // what the card shows (kept after the flow is reset, while the card slides away)
+
+	void input_code(const SectionFrame &f) {
+		const int dx = f.pad.nav == hui::Direction::left ? -1 : f.pad.nav == hui::Direction::right ? 1 : 0;
+		const int dy = f.pad.nav == hui::Direction::up ? -1 : f.pad.nav == hui::Direction::down ? 1 : 0;
+		if (dx || dy) {
+			digit_ = (digit_ / 5 + dy + 2) % 2 * 5 + (digit_ % 5 + dx + 5) % 5;
+			f.feedback.play(Cue::focus);
+		}
+		if (f.pad.is_pressed(hui::Action::west) && !code_.empty()) {
+			code_.pop_back();
+			f.feedback.play(Cue::back);
+		}
+		if (!f.pad.is_pressed(hui::Action::confirm)) return;
+		code_ += "1234567890"[digit_];
+		if (code_.size() < 8) {
+			f.feedback.play(Cue::select);
+			return;
+		}
+		char digest[65] = {};
+		sha256_buf(code_.data(), code_.size(), digest);
+		code_.clear();
+		if (std::string_view(digest) != "1477a9469e0c5369741c2841e000434e893b3c1d3f3140be33e699f875d76ab2") {
+			f.feedback.play(Cue::error);
+			toast("Incorrect code. Try again.", ToastKind::Error);
+			return;
+		}
+		code_open_ = false;
+		context_.prefs.browse_enabled = true;
+		context_.navigation.enable_browse = true;
+		f.feedback.play(Cue::select);
+	}
+
+	void draw_code(const SectionDraw &d) const {
+		auto &list = d.overlay;
+		const auto &k = tokens();
+		veil(list, 1);
+		Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
+		glass_panel(list, paint, context_.glass_theme, {610, 326, 700, 428});
+		paint.heading("Enter eight-digit code", 960, 400, 36, k.text, Align::center);
+		for (int i = 0; i < 8; ++i)
+			list.circle(820 + i * 40, 464, 10, i < static_cast<int>(code_.size()) ? k.accent : k.control);
+		for (int i = 0; i < 10; ++i) {
+			Rect r{666.0f + i % 5 * 120, 524.0f + i / 5 * 96, 108, 80};
+			list.rounded_rect(r, 16, i == digit_ ? k.accent : k.raised);
+			paint.heading(std::to_string((i + 1) % 10), r.cx(), baseline(r.cy(), 32), 32,
+			              i == digit_ ? k.accent_text : k.text, Align::center);
+		}
+	}
+
+	bool code_open_ = false;
+	int digit_ = 0;
+	std::string code_;
 
 	// the confirmation
 	bool confirm_open_ = false;
@@ -494,6 +556,10 @@ void SettingsSection::build_rows(const Snapshot &snapshot) {
 	case Page::Display:
 		add_header("Display");
 		toggle(Id::DisReduce, "Reduce motion", "Still screens: no fog drift, no shimmer, no scan line and no springs that overshoot.", context_.reduced_motion);
+		if (context_.prefs.browse_enabled)
+			action(Id::DisCode, "Browse", "Hide this section. Its saved catalog stays on the console.", "Hide", true);
+		else
+			action(Id::DisCode, "Enter code", "Unlock an optional section on this console.", "Enter", true);
 		break;
 	case Page::Service: {
 		const Health &h = snapshot.daemon.health;
@@ -731,6 +797,17 @@ void SettingsSection::activate(const Row &row, hui::ui::Feedback &fb) {
 	case Id::DlConnections:
 	case Id::DlParallel:
 	case Id::DlDateOrder: step(row, 1, true, fb); break;
+	case Id::DisCode:
+		if (context_.prefs.browse_enabled) {
+			context_.prefs.browse_enabled = false;
+			fb.play(Cue::back);
+		} else {
+			code_open_ = true;
+			digit_ = 0;
+			code_.clear();
+			fb.play(Cue::modal_open);
+		}
+		break;
 	case Id::DisReduce:
 		context_.navigation.reduce_motion = !context_.reduced_motion;
 		toggle_cue(fb, !context_.reduced_motion);
@@ -887,7 +964,9 @@ void SettingsSection::update(const SectionFrame &f) {
 	if (card_.is_open())
 		card_view_ = flows_[static_cast<int>(card_provider_)]->view();   // after it closes the card slides away showing what it last said
 	if (f.focused) {
-		if (confirm_open_)
+		if (code_open_)
+			input_code(f);
+		else if (confirm_open_)
 			input_confirm(f);
 		else if (card_.is_open())
 			input_card(f);
@@ -1067,6 +1146,10 @@ void SettingsSection::input_confirm(const SectionFrame &f) {
 
 void SettingsSection::build_hints() {
 	hints_.clear();
+	if (code_open_) {
+		hints_ = {{Button::cross, "Enter digit"}, {Button::square, "Delete"}};
+		return;
+	}
 	if (confirm_open_) {
 		hints_.push_back({Button::dpad, "Choose"});
 		hints_.push_back({Button::cross, "Select"});
@@ -1109,6 +1192,7 @@ void SettingsSection::build_hints() {
 	case Row::Kind::Folder: hints_.push_back({Button::cross, "Choose folder"}); break;
 	case Row::Kind::Action:
 		switch (row.id) {
+		case Id::DisCode: hints_.push_back({Button::cross, context_.prefs.browse_enabled ? "Hide" : "Enter code"}); break;
 		case Id::SvcCheck: hints_.push_back({Button::cross, "Check for updates"}); break;
 		case Id::SvcInstall: hints_.push_back({Button::cross, "Install"}); break;
 		case Id::TitleUpdate: {
@@ -1391,6 +1475,7 @@ void SettingsSection::draw(const SectionDraw &d) const {
 	}
 	picker_.draw(d);
 	viewer_.draw(d);
+	if (code_open_) draw_code(d);
 }
 
 std::unique_ptr<Section> make_settings_section(SectionContext &context) { return std::make_unique<SettingsSection>(context); }

@@ -50,7 +50,7 @@ Event make_event(Outcome outcome, const dl::Item &item) {
 	const std::string name = short_name(item.name.empty() ? std::string("A download") : item.name);
 	switch (outcome) {
 	case Outcome::Finished:
-		e.text = name + " finished downloading.";
+		e.text = name + (item.image_install ? " registered with ShadowMountPlus." : " finished downloading.");
 		e.kind = ToastKind::Success;
 		break;
 	case Outcome::Failed:

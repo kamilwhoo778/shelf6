@@ -125,6 +125,10 @@ public:
 	// The item in the service's answer (POST search/add, action open), kept so that it opens like any other: find(), inventory() and every
 	// plan work on it, whether its library was read or not. Its key, or empty when the answer holds no item (it is not ready yet).
 	std::string open_added(lib::Provider p, const json::Value &reply);
+	static bool check_after_add(lib::Provider p) { return p == lib::Provider::RealDebrid || p == lib::Provider::AllDebrid; }
+	// Both search surfaces use this path. One deferred check for the returned ID, never a second add.
+	using AddedHandler = std::function<void(const Reply &)>;
+	void add_result(lib::Provider p, Request request, AddedHandler handler);
 	// Something was added to this provider's cloud: its library is looked at again the next time it is shown, however new the list is
 	void added(lib::Provider p) { fresh_[static_cast<int>(p)].added = true; }
 
@@ -276,6 +280,18 @@ private:
 	std::shared_ptr<lib::InstallRun> install_;   // the one on screen
 	int installs_ = 0;                           // runs that are adding their packages, on screen or not
 
+	struct AddedCheck {
+		lib::Provider provider;
+		std::string id;
+		int64_t due;
+		uint32_t account, service;
+		Reply added;
+		AddedHandler finish;
+	};
+	std::deque<AddedCheck> checks_;
+	std::array<uint32_t, lib::kProviderCount> accounts_{};
+	bool current(const AddedCheck &check) const;
+	void check_additions();
 	std::optional<lib::Entry> added_;   // the search result opened last (open_added)
 
 	uint64_t revision_ = 1;

@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define APP_NAME "Debrid Manager" // shown in the title, the page and the notifications
-#define APP_VERSION "2.2.4"
+#define APP_VERSION "2.2.7"
 #define DM_PROTOCOL 1 // the version of the loopback API the title and this service agree on
 #define APP_TITLE_ID "PPSA83626"
 #define APP_REPO "johninnld/debrid-manager-ps5" // the project on gitlab.com whose releases the update check reads
@@ -194,6 +194,7 @@ int ad_check_key(const char *key, sbuf *user, char *err, size_t errlen);
 // [{"id","path","bytes","link"}]) or "links" (the saved links: {"id","filename","bytes","added","link","host"}), newest first. out gets
 // {"ok":true,"page","total","data":[...]}. Page 1 asks AllDebrid, the others come from the list page 1 got. Returns the HTTP status.
 int ad_list(const char *what, int page, int limit, sbuf *out, char *err, size_t errlen);
+int ad_info(const char *id, sbuf *out, char *err, size_t errlen); // current status and files of one added torrent
 int ad_files(const char *id, sbuf *out, char *err, size_t errlen); // one torrent: {"ok":true,"id","files":[...]}. Returns the HTTP status.
 // A link of AllDebrid's lists -> a direct link (+ file name). A link it still has to prepare is asked for every 5 s, for wait_s at
 // most, while keep_on(ud) says so (NULL: until the service stops). keep_on is called only then, first at once and then every 100 ms.
@@ -336,6 +337,8 @@ void dl_init(int workers);
 int dl_add(const char *kind, long long item_id, long long file_id, const char *url, const char *folder,
            const char *subdir, const char *name, long long size, long long *need, long long *left, char *err,
            size_t errlen); // size > 0: refused (-2, need and left set) when it cannot fit in folder
+int dl_add_image(const char *kind, long long item_id, long long file_id, const char *url, const char *folder,
+                 const char *name, long long size, long long *need, long long *left, char *err, size_t errlen);
 // A waiting, paused or failed job goes to another folder, with what it has downloaded. -2 = it will not fit.
 int dl_move(int id, const char *folder, char *err, size_t errlen);
 int dl_password(int id, const char *password); // for a job whose archive needs one: unpacks again
@@ -504,9 +507,14 @@ void iq_list_json(sbuf *out); // GET /api/streams: the queue, then the other str
 // Finds PKGs, game folders and images in the output of finished jobs and installs them: through ShadowMountPlus's JSON
 // API on loopback port 10101 (its package queue for PKGs, its sources/install for folders and images), or through
 // the console's own installer (instqueue.c) for a PKG when ShadowMountPlus is not there. Everything runs on one worker; the routes answer from its state.
+// Direct image installs write to the selected volume once. SMP registers the completed file in place.
+int smp_image_name(const char *name);
+int smp_image_directory(const char *folder);
+int smp_prepare_image(const char *folder, char *err, size_t errlen);
+int smp_register_image(const char *path);
 void smp_init(void); // after dl_init: starts the worker
 void smp_installs_json(sbuf *out);      // GET /api/installs
-void smp_destinations_json(sbuf *out);  // GET /api/installs/destinations
+void smp_destinations_json(sbuf *out, int fresh);  // GET /api/installs/destinations
 // POST /api/installs/add: returns the HTTP status, out gets the answer. dest "" = the saved choice; confirm: install
 // even if this version or a newer one is installed; base_first: for a patch or DLC, install its base game first.
 int smp_add(const char *path, const char *dest, int confirm, int base_first, sbuf *out);
@@ -597,5 +605,7 @@ extern const size_t cacert_pem_len;
 // ---- live search (search.c) ----
 int search_json(const char *q, const char *platform, const char *provider, int fresh, sbuf *out);
 // POST /api/search/add: returns HTTP status, JSON body in out
+// One fresh, ordered batch of up to 100 hashes. No shared or saved search verdicts.
+int browse_check(int provider, const char *hashes, size_t length, sbuf *result);
 int search_add(const char *provider, const char *hash, const char *magnet, const char *name, int cached,
                const char *action, sbuf *out);

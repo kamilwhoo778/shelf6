@@ -23,7 +23,8 @@ public:
 
 	// `remembered`: the services of the last run, nullopt when they are not known (a first run, a version before 2.2.0).
 	// `last_open`: the service the library was last open on.
-	RailModel(std::optional<std::vector<SectionId>> remembered, SectionId last_open);
+	RailModel(std::optional<std::vector<SectionId>> remembered, SectionId last_open, bool browse = false);
+	void show_browse(bool visible);
 
 	// Where the app starts, before the service has answered
 	SectionId first() const;
@@ -55,6 +56,7 @@ private:
 	SectionId last_open_;
 	std::vector<SectionId> items_;
 	int services_ = 0;
+	bool browse_ = false;
 	bool known_ = false;
 	bool answered_ = false;   // the status has answered in this run
 	bool touched_ = false;

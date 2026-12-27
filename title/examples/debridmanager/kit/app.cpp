@@ -79,8 +79,9 @@ Rect App::rail_rect() { return {kRailX, kRailY, kRailW, kRailH}; }
 
 Rect App::rail_item_rect(int place) const {
 	const bool below_the_line = rail_.services() > 0 && place >= rail_.services();
-	const float y = 166.0f + static_cast<float>(place) * 88.0f + (below_the_line ? 20.0f : 0.0f);
-	return {kRailX + 16.0f, y, kRailW - 32.0f, 80.0f};
+	const float pitch = rail_.items().size() > 8 ? 81.0f : 88.0f;
+	const float y = 166.0f + static_cast<float>(place) * pitch + (below_the_line ? 20.0f : 0.0f);
+	return {kRailX + 16.0f, y, kRailW - 32.0f, pitch - 8.0f};
 }
 
 Rect App::strip_rect() { return {kContentX, kRailY, kRight - kContentX, kStripH}; }
@@ -126,10 +127,10 @@ App::App(hui::app::Context &context, Resources resources, std::shared_ptr<DataSo
       keeper_(prefs_file_, prefs_),
       section_context_{*source_,    context.fonts, graphite_amber(), graphite_amber_glass(), toasts_,        reduced_,
                        results_,    navigation_,   monitor_,         prefs_,                  title_updater_, app_root_,
-                       installs_,   images_,         res_.backdrop_texture,
+                       installs_,   images_, res_.prefs_path, res_.backdrop_texture,
                        res_.backdrop_height > 0 ? static_cast<float>(res_.backdrop_width) / static_cast<float>(res_.backdrop_height) : 1.78f},
       sections_(make_sections(section_context_)),
-      rail_(prefs_.services, first ? *first : prefs_.provider),
+      rail_(prefs_.services, first ? *first : prefs_.provider, prefs_.browse_enabled),
       current_(static_cast<int>(first ? *first : rail_.first())) {
 	if (first)
 		rail_.touched();   // a preview scene's section: nothing else is chosen
@@ -151,6 +152,7 @@ App::App(hui::app::Context &context, Resources resources, std::shared_ptr<DataSo
 }
 
 App::~App() {
+	abort_requests(true);   // release in-flight Browse reads before waiting on their futures
 	// debrid-manager: Task 8: what changed in the last moments is saved
 	prefs_.reduce_motion = context_.settings.reduced_motion;
 	keeper_.flush(prefs_);
@@ -520,6 +522,13 @@ void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb)
 		fb.play(Cue::select);
 	}
 	// debrid-manager: Task 8. Settings > Display changed Reduce motion; an account was signed in
+	if (navigation_.enable_browse || prefs_.browse_enabled != (rail_.index_of(SectionId::Browse) >= 0)) {
+		rail_.show_browse(prefs_.browse_enabled);
+		if (navigation_.enable_browse) {
+			switch_section(static_cast<int>(SectionId::Browse), true, fb);
+			navigation_.enable_browse = false;
+		}
+	}
 	if (navigation_.reduce_motion) {
 		context_.settings.reduced_motion = *navigation_.reduce_motion;
 		context_.settings_changed = true;
@@ -1019,7 +1028,7 @@ void App::draw_rail(DrawList &list, float) const {
 	}
 	// the line between the services and the rest
 	if (rail_.services() > 0)
-		list.rounded_rect({rail.x + 20.0f, rail_item_rect(rail_.services() - 1).y + 80.0f + 14.0f, rail.w - 40.0f, 1.5f}, 0.0f, k.line);
+		list.rounded_rect({rail.x + 20.0f, rail_item_rect(rail_.services()).y - 14.0f, rail.w - 40.0f, 1.5f}, 0.0f, k.line);
 	list.pop_transform();
 }
 

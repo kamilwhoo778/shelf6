@@ -29,6 +29,7 @@ enum class Phase { Queued, Starting, Running, Unpacking, Moving, Done, Paused, F
 // One row of the list: a download job, or a Stream Install
 struct Item {
 	std::string key;        // "job:12" or "install:ab12cd34": what a sparkline and a toast are keyed by
+	bool image_install = false, image_saved = false;
 	bool install = false;
 	int id = 0;             // jobs: the id the job routes take
 	std::string sid;        // stream installs: the id stream/remove takes

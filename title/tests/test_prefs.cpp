@@ -34,6 +34,7 @@ std::vector<std::string> names_in(const std::string &dir) {
 Preferences busy_prefs() {
 	Preferences p;
 	p.reduce_motion = true;
+	p.browse_enabled = true;
 	p.provider = SectionId::Premiumize;
 	p.sort = lib::Sort::SizeAsc;
 	p.quick.on[static_cast<int>(lib::Quick::Ps5)] = true;
@@ -111,7 +112,7 @@ TEST(search_preferences_default_tolerate_absence_and_reject_unknown_provider) {
 TEST(preferences_round_trip) {
 	const Preferences p = busy_prefs();
 	const std::string text = serialise_preferences(p);
-	CHECK_EQ(text, "{\"version\":1,\"reduce_motion\":true,\"last_seen_version\":\"2.1.0\",\"library\":{\"provider\":\"premiumize\",\"sort\":\"size-asc\",\"quick\":[\"ps5\",\"fpkg\"]},\"searchCachedOnly\":true,\"searchProvider\":\"\"}\n");
+	CHECK_EQ(text, "{\"version\":1,\"reduce_motion\":true,\"last_seen_version\":\"2.1.0\",\"library\":{\"provider\":\"premiumize\",\"sort\":\"size-asc\",\"quick\":[\"ps5\",\"fpkg\"]},\"searchCachedOnly\":true,\"searchProvider\":\"\",\"browseEnabled\":true}\n");
 	const PreferencesParse r = parse_preferences(text);
 	CHECK(r.ok);
 	CHECK(r.value == p);
@@ -119,7 +120,7 @@ TEST(preferences_round_trip) {
 	// the defaults round trip too
 	const Preferences d;
 	CHECK(parse_preferences(serialise_preferences(d)).value == d);
-	CHECK_EQ(serialise_preferences(d), "{\"version\":1,\"reduce_motion\":false,\"last_seen_version\":\"\",\"library\":{\"provider\":\"torbox\",\"sort\":\"date-desc\",\"quick\":[]},\"searchCachedOnly\":true,\"searchProvider\":\"\"}\n");
+	CHECK_EQ(serialise_preferences(d), "{\"version\":1,\"reduce_motion\":false,\"last_seen_version\":\"\",\"library\":{\"provider\":\"torbox\",\"sort\":\"date-desc\",\"quick\":[]},\"searchCachedOnly\":true,\"searchProvider\":\"\",\"browseEnabled\":false}\n");
 	// every sort and provider
 	for (int i = 0; i < lib::kSortCount; i++) {
 		Preferences q;

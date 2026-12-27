@@ -131,6 +131,7 @@ Request rd_info(const std::string &id) { return get_request("rd/info?id=" + enco
 
 Request ad_magnets(int page, int limit) { return get_request("ad/magnets?limit=" + number(limit) + "&page=" + number(page), kLongTotalMs); }
 Request ad_links(int page, int limit) { return get_request("ad/links?limit=" + number(limit) + "&page=" + number(page), kLongTotalMs); }
+Request ad_info(const std::string &id) { return get_request("ad/info?id=" + encode_component(id), kLongTotalMs); }
 Request ad_files(const std::string &id) { return get_request("ad/files?id=" + encode_component(id), kLongTotalMs); }
 
 Request pm_folder(const std::string &id) { return get_request(id.empty() ? "pm/folder" : "pm/folder?id=" + encode_component(id), kLongTotalMs); }
@@ -181,6 +182,13 @@ Request download(const DownloadSpec &spec) {
 	if (spec.size > 0)
 		form.emplace_back("size", number(spec.size));
 	return post_request("download", std::move(form), 10000);
+}
+
+Request install_image(const DownloadSpec &spec) {
+	Request r = download(spec);
+	r.path = "installs/image";
+	r.total_ms = kLongTotalMs;
+	return r;
 }
 
 static FormFields package_form(const InstallSpec &spec) {
@@ -257,7 +265,9 @@ Request mkdir(const std::string &path) { return post_request("mkdir", {{"path", 
 
 Request installs() { return get_request("installs"); }
 Request installs_rescan() { return post_request("installs/rescan", {}, kLongTotalMs); }
-Request installs_destinations() { return get_request("installs/destinations", kLongTotalMs); }
+Request installs_destinations(bool images) {
+	return get_request(images ? "installs/destinations?images=1" : "installs/destinations", kLongTotalMs);
+}
 
 Request installs_add(const std::string &path, const std::string &destination, bool confirm, bool base_first) {
 	FormFields form{{"path", path}};

@@ -17,6 +17,7 @@ const char *section_label(SectionId id) {
 	case SectionId::Premiumize: return "Premiumize";
 	case SectionId::AllDebrid: return "AllDebrid";
 	case SectionId::Search: return "Search";
+	case SectionId::Browse: return "Browse";
 	case SectionId::Downloads: return "Downloads";
 	case SectionId::Install: return "Install";
 	case SectionId::Settings: return "Settings";

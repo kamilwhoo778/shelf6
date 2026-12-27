@@ -44,6 +44,7 @@ std::vector<Source> sources_of(Provider p);
 
 std::string dir_of(std::string_view path);   // "a/b/c.txt" -> "a/b"; "" for a bare name
 std::string base_of(std::string_view path);  // "a/b/c.txt" -> "c.txt"
+bool is_disk_image(std::string_view name);
 bool is_pkg(std::string_view name);          // ends in .pkg, any case
 bool is_archive(std::string_view name);      // .zip .rar .rNN .sNN
 std::string lower(std::string_view text);    // ASCII lower case
@@ -113,6 +114,8 @@ Capabilities capabilities(const Entry &e);
 std::vector<Entry> parse_rows(Source source, const json::Value &reply);
 // Real-Debrid's reported total, or kUnknown (web: r.total >= 0 ? r.total : null)
 int64_t reply_total(const json::Value &reply);
+// A single checked torrent, with usable files or Real-Debrid's unpaired links.
+std::optional<Entry> ready_transfer(Provider provider, const json::Value &info);
 // Is the entry ready to list? (web: libraryReady)
 bool library_ready(const Entry &e);
 
@@ -169,13 +172,15 @@ bool matches(const Entry &e, std::string_view query, const QuickSet &on);
 // ---------- paging ----------
 
 // One source's pages: what is loaded, whether more is there, and how the next request is made (web: loadSource).
-// TorBox pages by offset (250 a page, done when a page comes back short), Real-Debrid by page number (1000 a page, the
-// most route_rd accepts, done when the reported total is reached), Premiumize in one piece. A TorBox torrent carries its
+// TorBox pages by offset (250 a page, done when a page comes back short), Real-Debrid by page number (100 torrents or
+// 1000 history entries, done when the reported total is reached), Premiumize in one piece. A TorBox torrent carries its
 // file list, so a page of big packs can be more than the title reads (16 MiB): the page that comes back too large is
 // asked for again at the same place at half the size (250, 125, 62, 31; Real-Debrid 1000, 500, ... 31; AllDebrid 200, 100, 50, 31) and the load goes on
 // at that size until it is started again. Only a page that is too large at kMinPage fails. The hub asks for every page by
 // itself (library_hub.hpp); kMaxItems bounds one source's chain.
 inline constexpr int kTorBoxPage = 250;
+// Large /torrents responses can omit most links even for completed items.
+inline constexpr int kRdTorrentPage = 100;
 inline constexpr int kRdPage = 1000;
 inline constexpr int kAdPage = 200;   // AllDebrid's torrents carry their files, as TorBox's do; the service pages the list
 inline constexpr int kMinPage = 31;
@@ -184,7 +189,7 @@ inline constexpr size_t kOrderSample = 10;
 inline constexpr size_t kMaxItems = 100000;   // entries of one source per load: more are left (the hub logs it)
 inline int page_size(Source s) {
 	switch (s) {
-	case Source::RdTorrents:
+	case Source::RdTorrents: return kRdTorrentPage;
 	case Source::RdHistory: return kRdPage;
 	case Source::AdMagnets:
 	case Source::AdLinks: return kAdPage;
@@ -388,6 +393,7 @@ struct Plan {
 // files are not all known the plan is not ok.
 Plan plan_download_all(const Entry &e, const Inventory &inv);
 // One file, into the download folder itself
+Plan plan_image_file(const Entry &e, const Inventory &inv, size_t index);
 Plan plan_download_file(const Entry &e, const Inventory &inv, size_t index);
 // Real-Debrid: one of the links that came without file names
 Plan plan_download_link(const Entry &e, const Inventory &inv, size_t index);
@@ -402,7 +408,7 @@ Plan plan_install_all(const Entry &e, const Inventory &inv);
 
 // The buttons of an entry's details, in order. A package is installed first of all; downloading it is the second choice.
 struct ActSpec {
-	enum class What { Retry, DownloadAll, Zip, Download, Install, InstallAll } what = What::DownloadAll;
+	enum class What { Retry, DownloadAll, Zip, Download, Install, InstallAll, InstallImage } what = What::DownloadAll;
 	std::string label;
 	bool primary = false;
 	bool enabled = true;

@@ -34,12 +34,13 @@ struct Preferences {
 	std::optional<std::vector<SectionId>> services;
 
 	// Live search: Cached only and the last explicitly selected provider ID. An empty ID inherits the library.
+	bool browse_enabled = false;
 	bool search_cached_only = true;
 	std::string search_provider;
 
 	bool operator==(const Preferences &o) const {
 		if (reduce_motion != o.reduce_motion || provider != o.provider || sort != o.sort || last_seen_version != o.last_seen_version ||
-		    services != o.services || search_cached_only != o.search_cached_only || search_provider != o.search_provider)
+		    browse_enabled != o.browse_enabled || services != o.services || search_cached_only != o.search_cached_only || search_provider != o.search_provider)
 			return false;
 		for (int i = 0; i < lib::kQuickCount; i++)
 			if (quick.on[i] != o.quick.on[i])
@@ -89,7 +90,7 @@ private:
 
 // Writes `data` to `path` atomically (temporary file beside it, fsync, rename). Returns "" or an error text. The folder is
 // made when it is missing (one level). The permissive modes the template's save files use (the folder 0777, the file 0666).
-std::string write_file_atomic(const std::string &path, const std::string &data);
+std::string write_file_atomic(const std::string &path, const std::string &data, bool allow_replace_fallback = true);
 // The whole file, up to max_bytes; false when it cannot be read
 bool read_whole_file(const std::string &path, std::string &out, size_t max_bytes = 1 << 20);
 

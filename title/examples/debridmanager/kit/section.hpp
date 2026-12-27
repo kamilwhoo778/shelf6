@@ -47,6 +47,7 @@ namespace dm::ui {
 // A section asking the shell to go somewhere else (debrid-manager: Task 6). The shell reads it once a frame,
 // after the section's update(), and clears it.
 struct Navigation {
+	bool enable_browse = false;
 	bool accounts = false;               // open Settings > Accounts for `provider`
 	SectionId provider = SectionId::TorBox;
 	// The card of a library whose sign-in is no longer accepted: Settings > Accounts, with the provider chosen
@@ -111,6 +112,7 @@ struct SectionContext {
 	// finished download's Install button is on screen), and the pictures of the Install section (icon0, pic0, pic1)
 	const inst::InstallsMonitor &installs;
 	ImageCache &images;
+	const std::string &prefs_path;
 	// The shell's landscape (0: none) and its width / height: the details panel shows it behind its glass when a game has no art
 	std::uint32_t backdrop_texture;
 	float backdrop_aspect;

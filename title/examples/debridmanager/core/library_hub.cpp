@@ -45,9 +45,11 @@ void LibraryHub::update(const Snapshot &snapshot) {
 		refused_[i] = refused;
 		signed_in_[i] = logged;
 	}
+	check_additions();
 }
 
 void LibraryHub::clear(Provider p) {
+	++accounts_[static_cast<int>(p)];
 	forget_refresh(p);
 	{
 		Fresh &f = fresh_[static_cast<int>(p)];
@@ -635,7 +637,61 @@ const Entry *LibraryHub::find(const std::string &key) const {
 	return it->second.second < items.size() && items[it->second.second].key == key ? &items[it->second.second] : nullptr;
 }
 
+bool LibraryHub::current(const AddedCheck &check) const {
+	return signed_in(check.provider) && !refused(check.provider) && check.service == service_epoch_ &&
+	       check.account == accounts_[static_cast<int>(check.provider)];
+}
+
+void LibraryHub::add_result(Provider p, Request request, AddedHandler handler) {
+	const auto account = accounts_[static_cast<int>(p)], service = service_epoch_;
+	router_.submit(std::move(request), [this, p, account, service, finish = std::move(handler)](const ActionResult &r) {
+		if (r.reply.ok) added(p);
+		const auto id = r.reply.json.str("id");
+		if (!r.reply.ok || !check_after_add(p) || id.empty() || !r.reply.json.flag("added") ||
+		    r.reply.json.str("provider") != lib::provider_id(p)) {
+			finish(r.reply);
+			return;
+		}
+		checks_.push_back({p, id, clock_() + 3000, account, service, r.reply, finish});
+	});
+}
+
+void LibraryHub::check_additions() {
+	while (!checks_.empty() && checks_.front().due <= clock_()) {
+		auto check = std::move(checks_.front());
+		checks_.pop_front();
+		if (!current(check) || !connected_) {
+			check.finish(check.added);
+			continue;
+		}
+		auto request = check.provider == Provider::RealDebrid ? api::rd_info(check.id) : api::ad_info(check.id);
+		router_.submit(std::move(request), [this, check = std::move(check)](const ActionResult &r) {
+			// A check can fail while the add has succeeded. Never tell the player to submit it again.
+			if (current(check)) {
+				added(check.provider);
+				if (r.reply.ok && r.reply.json.str("id") == check.id && r.reply.json.str("status") == "downloaded") {
+					check.finish(r.reply);
+					return;
+				}
+			}
+			check.finish(check.added);
+		});
+	}
+}
+
 std::string LibraryHub::open_added(Provider p, const json::Value &reply) {
+	if (check_after_add(p)) {
+		auto item = lib::ready_transfer(p, reply);
+		if (!item) return {};
+		if (p == Provider::RealDebrid) {
+			RdInfo info;
+			info.inventory = lib::inventory_from_rd_info(reply);
+			info.have = true;
+			rd_info_[item->id] = std::move(info);
+		}
+		added_ = std::move(*item);
+		return added_->key;
+	}
 	if (p != Provider::TorBox && p != Provider::Premiumize)
 		return std::string();
 	std::vector<Entry> items = lib::parse_rows(p == Provider::TorBox ? Source::Torrents : Source::PmTransfers, reply);
@@ -747,7 +803,9 @@ void LibraryHub::load_inventory(const Entry &e, bool retry) {
 			i.loading = false;
 			if (r.reply.ok) {
 				i.inventory = source == Source::AdMagnets ? lib::inventory_from_ad_files(r.reply.json) : lib::inventory_from_rd_info(r.reply.json);
-				i.have = true;
+				if (source == Source::RdTorrents && (i.inventory.paired ? i.inventory.files.empty() : i.inventory.links.empty()))
+					i.error = "Real-Debrid has no links for this torrent yet.";
+				else i.have = true;
 			} else
 				i.error = r.reply.error;
 			changed();
