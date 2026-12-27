@@ -14,6 +14,8 @@
 #include <unistd.h>
 
 #define HASH_LEN 41
+#define CACHE_POST_BATCH 1000
+#define TB_GET_BATCH 100
 #define HTITLE 512
 #define HURL 1024
 #define HORIGIN 128
@@ -766,69 +768,138 @@ static int tb_request(const char *method, const char *url, const char *key, cons
     return status;
 }
 
+// Index the object once. Looking up each hash in the original JSON rescans all preceding file
+// lists, especially costly for misses. Rows borrow the reply until the next network request.
+typedef struct { char hash[HASH_LEN + 1]; const char *row; } tb_entry;
+
+static int tb_compare(const void *a, const void *b) {
+    return strcasecmp(((const tb_entry *)a)->hash, ((const tb_entry *)b)->hash);
+}
+
+static int tb_rows(const char *body, char hashes[][HASH_LEN], int count, const char **rows) {
+    if (!body || !json_end(body) || json_bool(json_find(body, "success")) != 1) return 0;
+    const char *data = json_find(body, "data");
+    if (!data) return 0;
+    memset(rows, 0, count * sizeof *rows);
+    if (!strncmp(data, "null", 4)) return 1;
+    if (*data != '{') return 0;
+    if (*pws(data + 1) == '}') return 1;
+
+    tb_entry *index = malloc(count * sizeof *index);
+    if (!index) return 0;
+    int n = 0;
+    while (n < count && obj_next(&data, index[n].hash, sizeof index[n].hash, &index[n].row)) ++n;
+    if (*data != '}') {
+        free(index);
+        return 0;
+    }
+    qsort(index, n, sizeof *index, tb_compare);
+    for (int i = 0; i < count; ++i) {
+        tb_entry key;
+        memcpy(key.hash, hashes[i], HASH_LEN);
+        const tb_entry *match = bsearch(&key, index, n, sizeof *index, tb_compare);
+        if (match) rows[i] = match->row;
+    }
+    free(index);
+    return 1;
+}
+
+// Search and Browse use the same bulk POST. Only a rejected POST switches the rest of this
+// batch to URL-sized GETs. Consume each reply before reusing its buffer.
+typedef void (*tb_consumer)(char hashes[][HASH_LEN], const char **rows, int count, void *ctx);
+
+static int tb_lookup(const char *key, char hashes[][HASH_LEN], int count, int64_t *last_ms,
+                     tb_consumer consume, void *ctx) {
+    sbuf request, reply;
+    sb_init(&request);
+    sb_init(&reply);
+    const char *rows[CACHE_POST_BATCH];
+    char url[512];
+    snprintf(url, sizeof url, "%s/torrents/checkcached?format=object&list_files=true", tb_base());
+    int status = 502;
+    if (sb_puts(&request, "{\"hashes\":[")) goto done;
+    for (int i = 0; i < count; ++i)
+        if (sb_printf(&request, "%s\"%s\"", i ? "," : "", hashes[i])) goto done;
+    if (sb_puts(&request, "]}")) goto done;
+    status = tb_request("POST", url, key, request.data, &reply, last_ms);
+    if (status == 400 || status == 404 || status == 405 || status == 413 || status == 415 || status == 422 || status == 501) {
+        for (int at = 0; at < count; at += TB_GET_BATCH) {
+            int n = count - at < TB_GET_BATCH ? count - at : TB_GET_BATCH;
+            sb_free(&request);
+            status = 502;
+            if (sb_printf(&request, "%s/torrents/checkcached?hash=", tb_base())) goto done;
+            for (int i = 0; i < n; ++i)
+                if (sb_printf(&request, "%s%s", i ? "%2C" : "", hashes[at + i])) goto done;
+            if (sb_puts(&request, "&format=object&list_files=true")) goto done;
+            status = tb_request("GET", request.data, key, NULL, &reply, last_ms);
+            if (status != 200) break;
+            if (!tb_rows(reply.data, hashes + at, n, rows)) { status = 502; break; }
+            consume(hashes + at, rows, n, ctx);
+        }
+    } else if (status == 200) {
+        if (tb_rows(reply.data, hashes, count, rows)) consume(hashes, rows, count, ctx);
+        else status = 502;
+    }
+done:
+    sb_free(&reply);
+    sb_free(&request);
+    return status;
+}
+
+static void browse_tb_rows(char hashes[][HASH_LEN], const char **rows, int count, void *ctx) {
+    (void)hashes;
+    sbuf *result = ctx;
+    for (int i = 0; i < count; ++i) {
+        const char *row = rows[i];
+        const char *flag = row ? json_find(row, "cached") : NULL;
+        if (result->len > 1) sb_puts(result, ","); // also separates consecutive GET replies
+        if (!row || *row != '{' || (flag && json_bool(flag) != 1)) {
+            sb_puts(result, "null");
+            continue;
+        }
+        sb_puts(result, "[");
+        int shown = 0;
+        for (const char *file = json_array_first(json_find(row, "files")); file && shown < 4; file = json_array_next(file)) {
+            char name[HFILELEN] = "";
+            if (*file == '{') {
+                if (json_string(json_find(file, "short_name"), name, sizeof name))
+                    json_string(json_find(file, "name"), name, sizeof name);
+            } else json_string(file, name, sizeof name);
+            if (!name[0]) continue;
+            if (shown++) sb_puts(result, ",");
+            sb_json_str(result, name);
+        }
+        sb_puts(result, "]");
+    }
+}
+
 // Browse checks every hash, including those Live Search has seen. Keep these replies scoped to the
 // account making this request. A malformed or partial reply must never turn into a cache hit.
 int browse_check(int provider, const char *hashes, size_t length, sbuf *result) {
-    if ((provider != PROV_TORBOX && provider != PROV_PM) || !hashes || !length || length > 4000 || length % 40)
+    if ((provider != PROV_TORBOX && provider != PROV_PM) || !hashes || !length || length > CACHE_POST_BATCH * 40 || length % 40)
         return 400;
     int count = (int)(length / 40);
-    char batch[100][HASH_LEN];
+    char batch[CACHE_POST_BATCH][HASH_LEN];
     for (int i = 0; i < count; ++i) {
         memcpy(batch[i], hashes + i * 40, 40);
         batch[i][40] = 0;
         if (!valid_hash(batch[i])) return 400;
     }
 
-    char key[256] = "", url[8192];
+    char key[256] = "";
     if (cred_get(provider, key, sizeof key)) return 401;
-    sbuf request, reply;
-    sb_init(&request);
-    sb_init(&reply);
     int status = 0, ok = 0;
     // null = miss, an array = hit (possibly without a file preview). Never forward provider links.
     sb_puts(result, "[");
     if (provider == PROV_TORBOX) {
         int64_t last = 0;
-        sb_puts(&request, "{\"hashes\":[");
-        for (int i = 0; i < count; ++i) sb_printf(&request, "%s\"%s\"", i ? "," : "", batch[i]);
-        sb_puts(&request, "]}");
-        snprintf(url, sizeof url, "%s/torrents/checkcached?format=object&list_files=true", tb_base());
-        status = tb_request("POST", url, key, request.data, &reply, &last);
-        if (status == 400 || status == 404 || status == 405 || status == 413 || status == 415 || status == 422 || status == 501) {
-            sb_free(&request);
-            sb_init(&request);
-            for (int i = 0; i < count; ++i) sb_printf(&request, "%s%s", i ? "%2C" : "", batch[i]);
-            snprintf(url, sizeof url, "%s/torrents/checkcached?hash=%s&format=object&list_files=true", tb_base(),
-                     request.data ? request.data : "");
-            status = tb_request("GET", url, key, NULL, &reply, &last);
-        }
-        if (status == 200 && reply.data && json_end(reply.data) && json_bool(json_find(reply.data, "success")) == 1) {
-            const char *data = json_find(reply.data, "data");
-            ok = data && (*data == '{' || !strncmp(data, "null", 4));
-            for (int i = 0; ok && i < count; ++i) {
-                const char *row = *data == '{' ? json_find(data, batch[i]) : NULL;
-                const char *flag = row ? json_find(row, "cached") : NULL;
-                if (i) sb_puts(result, ",");
-                if (!row || *row != '{' || (flag && json_bool(flag) != 1)) {
-                    sb_puts(result, "null");
-                    continue;
-                }
-                sb_puts(result, "[");
-                int shown = 0;
-                for (const char *file = json_array_first(json_find(row, "files")); file && shown < 4; file = json_array_next(file)) {
-                    char name[HFILELEN] = "";
-                    if (*file == '{') {
-                        if (json_string(json_find(file, "short_name"), name, sizeof name))
-                            json_string(json_find(file, "name"), name, sizeof name);
-                    } else json_string(file, name, sizeof name);
-                    if (!name[0]) continue;
-                    if (shown++) sb_puts(result, ",");
-                    sb_json_str(result, name);
-                }
-                sb_puts(result, "]");
-            }
-        }
+        status = tb_lookup(key, batch, count, &last, browse_tb_rows, result);
+        ok = status == 200;
     } else {
+        char url[512];
+        sbuf request, reply;
+        sb_init(&request);
+        sb_init(&reply);
         for (int i = 0; i < count; ++i) sb_printf(&request, "%sitems%%5B%%5D=%s", i ? "&" : "", batch[i]);
         snprintf(url, sizeof url, "%s/api/cache/check", pm_base());
         char err[200] = "", state[32] = "";
@@ -851,6 +922,8 @@ int browse_check(int provider, const char *hashes, size_t length, sbuf *result) 
             }
             ok = i == count && !item;
         }
+        sb_free(&request);
+        sb_free(&reply);
     }
     sb_puts(result, "]");
     char current[256] = "";
@@ -860,47 +933,37 @@ int browse_check(int provider, const char *hashes, size_t length, sbuf *result) 
     }
     memset(current, 0, sizeof current);
     memset(key, 0, sizeof key);
-    sb_free(&request);
-    sb_free(&reply);
     return ok ? 200 : status == 401 || status == 403 || status == 429 ? status : 502;
 }
 
-static void parse_tb_reply(int status, const char *body, char hashes[][HASH_LEN], int nh, const char *provider,
-                           int *changed) {
-    if (status != 200 || !body) return;
-    if (json_bool(json_find(body, "success")) != 1) return;
-    const char *data = json_find(body, "data");
-    if (!data) return;
-    if (*data != '{' && strncmp(data, "null", 4)) return;
-    int is_obj = *data == '{';
+static void search_tb_rows(char hashes[][HASH_LEN], const char **rows, int nh, void *ctx) {
+    int *changed = ctx;
     for (int i = 0; i < nh; i++) {
         int cached = 0;
         long long size = -1;
         char files[HFILES][HFILELEN];
         memset(files, 0, sizeof files);
         int nfiles = 0;
-        if (is_obj) {
-            const char *row = json_find(data, hashes[i]);
-            if (row && *row == '{') {
-                // TorBox object replies list cached torrents by hash without a cached member; an explicit
-                // cached:false is respected when present. Hashes absent from data are uncached.
-                int cf = json_bool(json_find(row, "cached"));
-                cached = cf != 0;
-                size = json_num(json_find(row, "size"), json_num(json_find(row, "size_bytes"), -1));
-                for (const char *fe = json_array_first(json_find(row, "files")); fe && nfiles < HFILES;
-                     fe = json_array_next(fe)) {
-                    char name[HFILELEN] = "";
-                    if (*fe == '{') {
-                        if (!json_string(json_find(fe, "name"), name, sizeof name)) {
-                        } else if (!json_string(json_find(fe, "short_name"), name, sizeof name)) {
-                        }
-                    } else if (!json_string(fe, name, sizeof name)) {
+        const char *row = rows[i];
+        if (row && *row == '{') {
+            // TorBox object replies list cached torrents by hash without a cached member; an explicit
+            // cached:false is respected when present. Hashes absent from data are uncached.
+            int cf = json_bool(json_find(row, "cached"));
+            cached = cf != 0;
+            size = json_num(json_find(row, "size"), json_num(json_find(row, "size_bytes"), -1));
+            for (const char *fe = json_array_first(json_find(row, "files")); fe && nfiles < HFILES;
+                 fe = json_array_next(fe)) {
+                char name[HFILELEN] = "";
+                if (*fe == '{') {
+                    if (!json_string(json_find(fe, "name"), name, sizeof name)) {
+                    } else if (!json_string(json_find(fe, "short_name"), name, sizeof name)) {
                     }
-                    if (name[0]) snprintf(files[nfiles++], HFILELEN, "%s", name);
+                } else if (!json_string(fe, name, sizeof name)) {
                 }
+                if (name[0]) snprintf(files[nfiles++], HFILELEN, "%s", name);
             }
         }
-        verdict_store(provider, hashes[i], cached, size, files, nfiles);
+        verdict_store("torbox", hashes[i], cached, size, files, nfiles);
         *changed = 1;
     }
 }
@@ -915,52 +978,13 @@ static void tb_probe(const char *key, search_list *list, int ignore_ttl) {
         pending[np++] = i;
     }
     int changed = 0;
-    for (int at = 0; at < np; at += 1000) {
-        int nh = np - at < 1000 ? np - at : 1000;
-        char hashes[MAX_HITS][HASH_LEN];
-        sbuf json;
-        sb_init(&json);
-        sb_puts(&json, "{\"hashes\":[");
-        for (int i = 0; i < nh; i++) {
+    for (int at = 0; at < np; at += CACHE_POST_BATCH) {
+        int nh = np - at < CACHE_POST_BATCH ? np - at : CACHE_POST_BATCH;
+        char hashes[CACHE_POST_BATCH][HASH_LEN];
+        for (int i = 0; i < nh; i++)
             snprintf(hashes[i], HASH_LEN, "%s", list->hits[pending[at + i]].hash);
-            if (i) sb_puts(&json, ",");
-            sb_json_str(&json, hashes[i]);
-        }
-        sb_puts(&json, "]}");
-        char url[512], base[256];
-        snprintf(base, sizeof base, "%s", tb_base());
-        snprintf(url, sizeof url, "%s/torrents/checkcached?format=object&list_files=true", base);
-        sbuf body;
-        sb_init(&body);
-        int status = tb_request("POST", url, key, json.data, &body, &last_ms);
-        sb_free(&json);
-        static const int fallback[] = {400, 404, 405, 413, 415, 422, 501};
-        int use_get = 0;
-        for (unsigned f = 0; f < sizeof fallback / sizeof *fallback; f++)
-            if (status == fallback[f]) use_get = 1;
-        if (use_get) {
-            sb_free(&body);
-            for (int c = 0; c < nh; c += 100) {
-                int cn = nh - c < 100 ? nh - c : 100;
-                sbuf q;
-                sb_init(&q);
-                for (int i = 0; i < cn; i++) {
-                    if (i) sb_puts(&q, "%2C");
-                    sb_puts(&q, hashes[c + i]);
-                }
-                char gurl[8192];
-                snprintf(gurl, sizeof gurl, "%s/torrents/checkcached?hash=%s&format=object&list_files=true", base,
-                         q.data ? q.data : "");
-                sb_free(&q);
-                sb_init(&body);
-                int gs = tb_request("GET", gurl, key, NULL, &body, &last_ms);
-                parse_tb_reply(gs, body.data, hashes + c, cn, "torbox", &changed);
-                sb_free(&body);
-            }
-        } else {
-            parse_tb_reply(status, body.data, hashes, nh, "torbox", &changed);
-            sb_free(&body);
-        }
+        int status = tb_lookup(key, hashes, nh, &last_ms, search_tb_rows, &changed);
+        if (status == 401 || status == 403 || status == 429) break;
     }
     if (changed) verdict_flush();
 }
@@ -977,9 +1001,9 @@ static void pm_probe(search_list *list, int ignore_ttl) {
         if (!ignore_ttl && verdict_get("premiumize", list->hits[i].hash, &v) && now_s() - v.checked_at < VERDICT_TTL) continue;
         pending[np++] = i;
     }
-    for (int at = 0; at < np && !stop; at += 1000) {
-        int nh = np - at < 1000 ? np - at : 1000;
-        char hashes[MAX_HITS][HASH_LEN];
+    for (int at = 0; at < np && !stop; at += CACHE_POST_BATCH) {
+        int nh = np - at < CACHE_POST_BATCH ? np - at : CACHE_POST_BATCH;
+        char hashes[CACHE_POST_BATCH][HASH_LEN];
         sbuf form;
         sb_init(&form);
         for (int i = 0; i < nh; i++) {

@@ -97,6 +97,29 @@ TEST(availability_and_files_stay_with_their_own_release_and_account) {
 	CHECK_EQ(filter(rows, default_platform, 3, "", "", Sort::Name).size(), size_t(1));
 }
 
+TEST(large_cache_batches_keep_release_order_across_the_tail) {
+	Catalog rows(1209);
+	CHECK_EQ(kCheckBatch, size_t(1000));
+	std::string reply = "[";
+	for (size_t i = 0; i < rows.size(); ++i) {
+		const auto start = i / kCheckBatch * kCheckBatch;
+		if (i != start) reply += ",";
+		reply += "[\"" + std::to_string(i) + ".pkg\"]";
+		if (i + 1 == rows.size() || i + 1 == start + kCheckBatch) {
+			auto hits = json::parse(reply + "]").value;
+			CHECK(!apply_batch(rows, premiumize, start, i - start, hits));
+			CHECK(apply_batch(rows, torbox, start, i - start + 1, hits));
+			reply = "[";
+		}
+	}
+	for (size_t i = 0; i < rows.size(); ++i) {
+		CHECK_EQ(rows[i].checked, torbox);
+		CHECK_EQ(rows[i].cached, torbox);
+		CHECK(rows[i].files[0] == std::vector<std::string>{std::to_string(i) + ".pkg"});
+		CHECK(rows[i].files[1].empty());
+	}
+}
+
 TEST(poster_scan_preserves_saved_art_and_ignores_duplicate_and_missing_ids) {
 	const auto dir = std::string(std::getenv("DM_TMP")) + "/covers-" + std::to_string(getpid());
 	Catalog rows(5);

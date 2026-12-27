@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define APP_NAME "Debrid Manager" // shown in the title, the page and the notifications
-#define APP_VERSION "2.2.8"
+#define APP_VERSION "2.2.9"
 #define DM_PROTOCOL 1 // the version of the loopback API the title and this service agree on
 #define APP_TITLE_ID "PPSA83626"
 #define APP_REPO "johninnld/debrid-manager-ps5" // the project on gitlab.com whose releases the update check reads
@@ -605,7 +605,7 @@ extern const size_t cacert_pem_len;
 // ---- live search (search.c) ----
 int search_json(const char *q, const char *platform, const char *provider, int fresh, sbuf *out);
 // POST /api/search/add: returns HTTP status, JSON body in out
-// One fresh, ordered batch of up to 100 hashes. No shared or saved search verdicts.
+// One fresh, ordered batch of up to 1,000 hashes. No shared or saved search verdicts.
 int browse_check(int provider, const char *hashes, size_t length, sbuf *result);
 int search_add(const char *provider, const char *hash, const char *magnet, const char *name, int cached,
                const char *action, sbuf *out);

@@ -1,5 +1,4 @@
-Debrid Manager 2.2.8
+Debrid Manager 2.2.9
 
-- Browse now has separate tabs for PS5, PS4, PS3 and PS2. It starts on PS5. Switch with L1 or R1.
-- If you already use Browse, press Square once to get the other platforms. Your saved posters stay in place.
-- Search, genres and cached results show only releases for the selected platform.
+- Browse checks up to 1,000 releases at a time on TorBox and Premiumize, so cached results appear sooner.
+- Browse and Search handle large TorBox file lists faster.

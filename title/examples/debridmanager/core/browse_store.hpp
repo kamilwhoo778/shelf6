@@ -102,6 +102,9 @@ inline Loaded load(const std::string &dir, int port, bool refresh) {
 	return out;
 }
 
+inline constexpr size_t kCheckBatch = 1000;
+inline constexpr size_t kLegacyCheckBatch = 100;
+
 // One independent background request per provider. A changed account or catalog invalidates an
 // outstanding batch without waiting for the old socket on the render thread.
 class Checks {
@@ -111,6 +114,7 @@ public:
 		++generation_;
 		enabled_ = enabled;
 		next_ = 0;
+		limit_ = kCheckBatch;
 		failed_ = false;
 		after_ = 0;
 	}
@@ -125,29 +129,41 @@ public:
 			if (request_.wait_for(seconds(0)) != std::future_status::ready) return false;
 			auto reply = request_.get();
 			if (sent_ == generation_) {
+				// An older service can still be running during an upgrade. Retry the
+				// same offset at its old limit only if it rejects the larger request.
+				if (reply.status == 400 && count_ > kLegacyCheckBatch) {
+					limit_ = kLegacyCheckBatch;
+					return false;
+				}
 				if (!apply_batch(catalog, provider_, next_, count_, reply.hits)) {
 					failed_ = true;
-					if (reply.stop) enabled_ = false;
+					if (reply.status == 401 || reply.status == 403 || reply.status == 429 || reply.status == 404)
+						enabled_ = false;
 				}
 				next_ += count_;
 				changed = true;
 			}
 		}
 		if (busy(catalog.size()) && port > 0 && steady_ms() >= after_) {
-			count_ = std::min<size_t>(100, catalog.size() - next_);
+			count_ = std::min(limit_, catalog.size() - next_);
 			std::string hashes;
+			hashes.reserve(count_ * 40);
 			for (size_t j = 0; j < count_; ++j) hashes += catalog[next_ + j].hash;
 			sent_ = generation_;
 			const std::string path = std::string("/api/browse/check?") + (provider_ == torbox ? "torbox" : "premiumize");
 			after_ = steady_ms() + (provider_ == torbox ? 250 : 150);
 			request_ = std::async(std::launch::async, [port, path, hashes = std::move(hashes)] {
-				auto r = http_request(port, "POST", path, hashes, HttpOptions{kConnectTimeoutMs, 38000, 1 << 20});
+				const auto start = steady_ms();
+				// Four escaped 255-byte preview names per release can exceed 1 MiB.
+				auto r = http_request(port, "POST", path, hashes, HttpOptions{kConnectTimeoutMs, 38000, 8u << 20});
 				Answer a;
+				a.status = r.status;
 				if (r.ok()) {
 					auto doc = json::parse(r.body);
 					if (doc.ok) a.hits = std::move(doc.value);
 				}
-				a.stop = r.status == 401 || r.status == 403 || r.status == 429 || r.status == 404;
+				log_line(path + " " + std::to_string(hashes.size() / 40) + " hashes, HTTP " +
+				         std::to_string(r.status) + " in " + std::to_string(steady_ms() - start) + " ms");
 				return a;
 			});
 		}
@@ -155,10 +171,10 @@ public:
 	}
 
 private:
-	struct Answer { json::Value hits; bool stop = false; };
+	struct Answer { json::Value hits; int status = 0; };
 	int provider_;
 	bool enabled_ = false, failed_ = false;
-	size_t next_ = 0, count_ = 0;
+	size_t next_ = 0, count_ = 0, limit_ = kCheckBatch;
 	unsigned generation_ = 0, sent_ = 0;
 	int64_t after_ = 0;
 	std::future<Answer> request_;
