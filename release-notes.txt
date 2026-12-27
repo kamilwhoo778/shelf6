@@ -1,13 +1,5 @@
-Debrid Manager 2.2.7
+Debrid Manager 2.2.8
 
-- Real-Debrid shows completed torrents even when the list omits their file links.
-- Search and Browse check new Real-Debrid and AllDebrid transfers after three seconds. Ready files open for you to choose.
-- Large streamed installs can take longer to start while the PS5 reads package data.
-- Enter a code in Settings under Display to unlock Browse for PS5 games.
-- Posters for all games download in the background. Refresh keeps artwork already saved.
-- Search by name, filter by genre and compare releases. Press Square in Browse to update the saved catalog.
-- TorBox and Premiumize check which releases they have cached. Choose a service when both have a copy.
-- Open a cached release to download individual files, download a whole folder or stream a package install.
-- Install a disk image directly on the drive you choose. ShadowMountPlus adds it to your library after download.
-- Follow image progress in Downloads. Keep the image on its drive to play.
-- Other releases transfer to your library first. Wait for the transfer to finish before downloading.
+- Browse now has separate tabs for PS5, PS4, PS3 and PS2. It starts on PS5. Switch with L1 or R1.
+- If you already use Browse, press Square once to get the other platforms. Your saved posters stay in place.
+- Search, genres and cached results show only releases for the selected platform.

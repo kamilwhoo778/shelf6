@@ -3,6 +3,7 @@
 
 #include "library.hpp"
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
@@ -16,7 +17,14 @@ inline int bit(lib::Provider p) {
 	return p == lib::Provider::TorBox ? torbox : p == lib::Provider::Premiumize ? premiumize : 0;
 }
 
+// Index order is the order of the tabs. There is always exactly one selected platform.
+enum class Platform { PS5, PS4, PS3, PS2 };
+inline constexpr std::array platforms{"PS5", "PS4", "PS3", "PS2"};
+inline constexpr Platform default_platform = Platform::PS5;
+inline const char *label(Platform p) { return platforms[static_cast<size_t>(p)]; }
+
 struct Release {
+	Platform platform = default_platform;
 	std::string id, title, year, description, genres, studio, cover, name, hash, magnet, searchable;
 	std::string author, updated, seeders, publisher, modes, date;
 	int64_t bytes = 0;
@@ -83,13 +91,15 @@ inline Catalog parse(std::string_view csv) {
 		return it == columns.end() ? "" : row[it->second];
 	};
 	Catalog catalog;
-	std::set<std::string> seen;
+	std::set<std::pair<Platform, std::string>> seen;
 	while (!csv.empty()) {
 		if (!record(csv, row)) return {};
 		if (row.size() == 1 && row.front().empty()) continue;
 		if (row.size() != columns.size()) return {};
-		if (field("platform") != "PS5") continue;
+		const auto platform = std::find(platforms.begin(), platforms.end(), field("platform"));
+		if (platform == platforms.end()) continue;
 		Release r;
+		r.platform = static_cast<Platform>(platform - platforms.begin());
 		r.hash = lib::lower(field("info_hash"));
 		r.magnet = field("magnet_uri");
 		const std::string prefix = "magnet:?xt=urn:btih:" + r.hash;
@@ -97,11 +107,11 @@ inline Catalog parse(std::string_view csv) {
 		    r.magnet.size() >= 1024 || r.magnet.find_first_of("\r\n\t ") != r.magnet.npos ||
 		    lib::lower(r.magnet.substr(0, prefix.size())) != prefix ||
 		    (r.magnet.size() > prefix.size() && r.magnet[prefix.size()] != '&') ||
-		    lib::lower(r.magnet).find("&xt=") != r.magnet.npos || !seen.insert(r.hash).second) continue;
+		    lib::lower(r.magnet).find("&xt=") != r.magnet.npos) continue;
 		r.name = field("rutracker_title");
 		r.title = field("igdb_title");
 		if (r.title.empty()) r.title = r.name;
-		if (r.title.empty()) continue;
+		if (r.title.empty() || !seen.emplace(r.platform, r.hash).second) continue;
 		r.id = field("igdb_id");
 		if (r.id.empty()) r.id = r.hash;
 		r.year = field("igdb_release_year");
@@ -137,18 +147,38 @@ inline std::vector<std::string> genres(const Release &r) {
 	return out;
 }
 
+// The available genres depend on the platform, independent of the current search and cache verdicts.
+struct PlatformInfo {
+	size_t releases = 0;
+	std::vector<std::string> genres;
+};
+
+inline PlatformInfo platform_info(const Catalog &catalog, Platform platform) {
+	PlatformInfo info;
+	std::set<std::string> tags;
+	for (const auto &row : catalog) {
+		if (row.platform != platform) continue;
+		++info.releases;
+		for (const auto &tag : genres(row))
+			if (!tag.empty()) tags.insert(tag);
+	}
+	info.genres.assign(tags.begin(), tags.end());
+	return info;
+}
+
 enum class Sort { Name, Newest, Rating };
 struct Game {
 	std::vector<size_t> releases;
 	int cached = 0;
 };
-inline std::vector<Game> filter(const Catalog &catalog, int required, std::string_view query, const std::string &genre, Sort sort) {
+inline std::vector<Game> filter(const Catalog &catalog, Platform platform, int required, std::string_view query, const std::string &genre, Sort sort) {
 	std::vector<Game> games;
 	std::map<std::string, size_t> by_id;
 	const auto needle = lib::lower(query);
 	for (size_t i = 0; i < catalog.size(); ++i) {
 		const auto &r = catalog[i];
-		if (required && !(r.cached & required)) continue;
+		// Filter before grouping. Ports often share an IGDB ID, but have different files and cache hits.
+		if (r.platform != platform || (required && !(r.cached & required))) continue;
 		if (r.searchable.find(needle) == r.searchable.npos) continue;
 		if (!genre.empty()) {
 			auto tags = genres(r);

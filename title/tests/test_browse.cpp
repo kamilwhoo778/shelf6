@@ -18,26 +18,67 @@ static std::string source() {
 	return s;
 }
 
-TEST(catalog_is_ps5_only_and_feed_verdicts_are_ignored) {
+TEST(catalog_defaults_to_ps5_and_feed_verdicts_are_ignored) {
 	auto csv = source();
 	auto rows = browse::parse(csv);
-	CHECK_EQ(rows.size(), size_t(3));
-	if (rows.size() != 3) return;
+	CHECK_EQ(rows.size(), size_t(4));
+	CHECK(default_platform == Platform::PS5);
+	CHECK_EQ(platforms.size(), size_t(4));
+	if (rows.size() != 4) return;
 	CHECK_EQ(rows[0].description, "A, \"quoted\"\r\nstory");
 	CHECK_EQ(rows[0].cached | rows[0].checked, 0);
-	CHECK_EQ(filter(rows, 0, "", "", Sort::Name).size(), size_t(2));
-	CHECK(filter(rows, 3, "", "", Sort::Name).empty());
+	CHECK_EQ(filter(rows, default_platform, 0, "", "", Sort::Name).size(), size_t(2));
+	CHECK(filter(rows, default_platform, 3, "", "", Sort::Name).empty());
 	CHECK(browse::parse(csv + "PS5,\"truncated").empty());
 	CHECK(browse::parse("<html>error</html>").empty());
 	CHECK(cover_id("https://images.igdb.com/igdb/image/upload/t_cover_big_2x/co123.jpg") == "co123");
 	CHECK(cover_id("https://example.org/co123.jpg").empty());
 	csv.replace(csv.find("btih:") + 5, 1, "b");
-	CHECK_EQ(browse::parse(csv).size(), size_t(2));
+	CHECK_EQ(browse::parse(csv).size(), size_t(3));
+}
+
+TEST(platform_tabs_keep_ports_of_the_same_game_and_their_cache_verdicts_separate) {
+	auto csv = source();
+	const auto row = csv.substr(csv.find("PS4,"));
+	for (const std::string platform : {"PS3", "PS2", "PS1", "PS4"}) {
+		auto copy = row;
+		copy.replace(0, 3, platform);
+		csv += copy;
+	}
+	auto rows = browse::parse(csv);
+	CHECK_EQ(rows.size(), size_t(6)); // PS1 and the duplicate PS4 release are ignored
+	if (rows.size() != 6) return;
+	CHECK(apply_batch(rows, torbox, 0, 6, json::parse("[null,null,null,[],null,null]").value));
+	CHECK(apply_batch(rows, premiumize, 0, 6, json::parse("[null,null,null,null,[],null]").value));
+	for (const auto platform : {Platform::PS5, Platform::PS4, Platform::PS3, Platform::PS2}) {
+		const auto games = filter(rows, platform, 0, "Aurora", "Action", Sort::Name);
+		CHECK_EQ(games.size(), size_t(1));
+		if (games.empty()) continue;
+		CHECK_EQ(games.front().releases.size(), platform == Platform::PS5 ? size_t(2) : size_t(1));
+		for (auto i : games.front().releases) CHECK(rows[i].platform == platform);
+		CHECK_EQ(games.front().cached, platform == Platform::PS4 ? torbox : platform == Platform::PS3 ? premiumize : 0);
+		CHECK_EQ(filter(rows, platform, torbox, "", "", Sort::Newest).size(), platform == Platform::PS4 ? size_t(1) : size_t(0));
+		CHECK_EQ(filter(rows, platform, premiumize, "", "", Sort::Rating).size(), platform == Platform::PS3 ? size_t(1) : size_t(0));
+		const auto info = platform_info(rows, platform);
+		CHECK_EQ(info.releases, platform == Platform::PS5 ? size_t(3) : size_t(1));
+		CHECK_EQ(info.genres.size(), platform == Platform::PS5 ? size_t(3) : size_t(2));
+	}
+	CHECK_EQ(std::string(label(rows[4].platform)), "PS3");
+	CHECK_EQ(std::string(label(rows[5].platform)), "PS2");
+}
+
+TEST(older_saved_ps5_catalog_never_falls_back_to_ps5_on_an_empty_tab) {
+	auto csv = source();
+	csv.erase(csv.find("PS4,"));
+	auto rows = browse::parse(csv);
+	CHECK_EQ(platform_info(rows, default_platform).releases, size_t(3));
+	CHECK_EQ(platform_info(rows, Platform::PS2).releases, size_t(0));
+	CHECK(filter(rows, Platform::PS2, 0, "", "", Sort::Name).empty());
 }
 
 TEST(availability_and_files_stay_with_their_own_release_and_account) {
 	auto rows = browse::parse(source());
-	if (rows.size() != 3) { CHECK(false); return; }
+	if (rows.size() != 4) { CHECK(false); return; }
 	CHECK(!apply_batch(rows, torbox, 0, 3, json::parse("[[],null]").value));
 	CHECK(!apply_batch(rows, premiumize, 0, 3, json::parse("[[],true,null]").value));
 	CHECK_EQ(rows[0].checked, 0);
@@ -48,12 +89,12 @@ TEST(availability_and_files_stay_with_their_own_release_and_account) {
 	CHECK_EQ(rows[0].files[1].size(), size_t(1));
 	CHECK_EQ(rows[2].checked, 3);
 	CHECK_EQ(rows[2].cached, 0);
-	const auto all = filter(rows, 0, "", "", Sort::Newest);
+	const auto all = filter(rows, default_platform, 0, "", "", Sort::Newest);
 	CHECK_EQ(all.front().releases.front(), size_t(2));
-	CHECK_EQ(filter(rows, torbox, "", "", Sort::Name).front().releases.size(), size_t(1));
-	CHECK_EQ(filter(rows, premiumize, "aUrOrA", "Action", Sort::Name).front().releases.size(), size_t(2));
-	CHECK(filter(rows, torbox, "edition 1", "", Sort::Name).empty());
-	CHECK_EQ(filter(rows, 3, "", "", Sort::Name).size(), size_t(1));
+	CHECK_EQ(filter(rows, default_platform, torbox, "", "", Sort::Name).front().releases.size(), size_t(1));
+	CHECK_EQ(filter(rows, default_platform, premiumize, "aUrOrA", "Action", Sort::Name).front().releases.size(), size_t(2));
+	CHECK(filter(rows, default_platform, torbox, "edition 1", "", Sort::Name).empty());
+	CHECK_EQ(filter(rows, default_platform, 3, "", "", Sort::Name).size(), size_t(1));
 }
 
 TEST(poster_scan_preserves_saved_art_and_ignores_duplicate_and_missing_ids) {

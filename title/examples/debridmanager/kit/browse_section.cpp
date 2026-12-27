@@ -32,6 +32,8 @@ using lib::Provider;
 using namespace util;
 
 constexpr int cols = 6, page_size = cols * 2;
+constexpr int platform_count = static_cast<int>(browse::platforms.size());
+constexpr Rect platform_tab(int i) { return {470.0f + i * 102, 147, 98, 42}; }
 constexpr GridMetrics grid{cols, 310, 22};
 constexpr Rect keyboard{456, 448, 1368, 484};
 constexpr const char *sorts[] = {"Title A–Z", "Newest", "Top rated"};
@@ -98,6 +100,14 @@ public:
 	}
 	SectionId id() const override { return SectionId::Browse; }
 	bool focusable() const override { return true; }
+	Tabs tabs() const override { return {platform_count, static_cast<int>(platform), "Platform"}; }
+	void goto_tab(int index, hui::ui::Feedback &fb) override {
+		if (dialog_open() || index < 0 || index >= platform_count || index == tabs().index) return;
+		platform = static_cast<browse::Platform>(index);
+		update_platform();
+		rebuild(false);
+		fb.play(Cue::tab);
+	}
 	bool wants_rail() const override { return rail; }
 	bool dialog_open() const override { return layer != Layer::Grid || panel.visible() || viewer.visible(); }
 	Rect focus_rect() const override { return focus; }
@@ -106,6 +116,11 @@ public:
 	void enter() override {
 		active = true;
 		shared->hub.reload_settings();
+		if (ctx.navigation.enable_browse) {
+			platform = browse::default_platform;
+			control = 0;
+			in_grid = false;
+		}
 		if (ctx.navigation.enable_browse || !loaded) start_load(ctx.navigation.enable_browse);
 		else if (steady_ms() - checked_at > 300000 && !checking()) restart_checks();
 	}
@@ -169,7 +184,8 @@ private:
 	int available = 0, required = 0;
 	uint32_t epoch = 0;
 	int64_t checked_at = 0;
-	std::vector<std::string> genres;
+	browse::Platform platform = browse::default_platform;
+	browse::PlatformInfo platform_info;
 	std::string genre, query, edit;
 	int sort = 0, cell = 0, control = 0, menu = 0;
 	bool in_grid = false;
@@ -179,7 +195,7 @@ private:
 	hui::ui::Keyboard keys;
 	hui::HeldStep pages;
 	std::vector<Hint> tips;
-	FocusDepth cards{page_size}, controls{5};
+	FocusDepth cards{page_size}, controls{5}, tabs_depth{platform_count};
 	Rect focus{};
 	std::array<Picture, page_size> covers{};
 	int release = 0, source = 0, detail_row = 0;
@@ -193,6 +209,7 @@ private:
 	bool cached() const { return !accounts.empty() && (selected(release).cached & browse::bit(accounts[source])); }
 	void start_load(bool refresh);
 	void restart_checks();
+	void update_platform();
 	void rebuild(bool keep);
 	void close_details();
 	void choose_source();
@@ -235,6 +252,7 @@ void BrowseSection::watch(const Snapshot &s) {
 			loaded = false;
 			games.clear();
 			rows.clear();
+			update_platform();
 			posters.reset({});
 			restart_checks();
 		}
@@ -266,11 +284,7 @@ void BrowseSection::watch(const Snapshot &s) {
 			rows = std::move(result.rows);
 			posters.reset(std::move(result.missing));
 			games.clear();
-			std::set<std::string> unique;
-			for (const auto &row : rows)
-				for (const auto &tag : browse::genres(row)) unique.insert(tag);
-			genres.assign(unique.begin(), unique.end());
-			if (!unique.contains(genre)) genre.clear();
+			update_platform();
 			restart_checks();
 		}
 		if (!error.empty() && active) ctx.toasts.push(error, ToastKind::Error, 5);
@@ -307,9 +321,16 @@ void BrowseSection::watch(const Snapshot &s) {
 	});
 }
 
+void BrowseSection::update_platform() {
+	platform_info = browse::platform_info(rows, platform);
+	const auto &genres = platform_info.genres;
+	if (!std::binary_search(genres.begin(), genres.end(), genre)) genre.clear();
+	release = 0;
+}
+
 void BrowseSection::rebuild(bool keep) {
 	const auto id = keep && cell < count() ? selected().id : "";
-	games = browse::filter(rows, required, query, genre, static_cast<browse::Sort>(sort));
+	games = browse::filter(rows, platform, required, query, genre, static_cast<browse::Sort>(sort));
 	cell = 0;
 	if (!id.empty())
 		for (int i = 0; i < count(); ++i)
@@ -398,7 +419,21 @@ void BrowseSection::input_grid(const SectionFrame &f) {
 			detail_row = games[cell].releases.size() > 1 ? 0 : accounts.size() > 1 ? 1 : 2;
 			f.feedback.play(Cue::modal_open);
 		}
+	} else if (control < 0) {
+		if (dx < 0 && tabs().index == 0) rail = true;
+		else if (dx) goto_tab(tabs().index + dx, f.feedback);
+		else if (nav == Direction::down || cross) {
+			control = 0;
+			in_grid = cross && count() > 0;
+			f.feedback.play(Cue::focus);
+		}
+		return;
 	} else {
+		if (nav == Direction::up) {
+			control = -1;
+			f.feedback.play(Cue::focus);
+			return;
+		}
 		if (dx < 0 && !control) rail = true;
 		else if (dx) {
 			control = std::clamp(control + dx, 0, 4);
@@ -419,6 +454,7 @@ void BrowseSection::input_grid(const SectionFrame &f) {
 				}
 				menu = static_cast<int>(std::find(masks.begin(), masks.end(), required) - masks.begin());
 			} else if (control == 2) {
+				const auto &genres = platform_info.genres;
 				options = {"All genres"};
 				options.insert(options.end(), genres.begin(), genres.end());
 				menu = genre.empty() ? 0 : static_cast<int>(std::find(options.begin(), options.end(), genre) - options.begin());
@@ -460,7 +496,7 @@ void BrowseSection::input_details(const SectionFrame &f) {
 		lines.push_back("Info hash  " + r.hash);
 		lines.push_back("");
 		lines.push_back("== Game ==");
-		lines.push_back(join({r.title, r.date, r.genres}));
+		lines.push_back(join({browse::label(r.platform), r.title, r.date, r.genres}));
 		if (!r.studio.empty()) lines.push_back("Developer  " + r.studio);
 		if (!r.publisher.empty()) lines.push_back("Publisher  " + r.publisher);
 		if (!r.modes.empty()) lines.push_back(r.modes);
@@ -491,8 +527,9 @@ void BrowseSection::input_details(const SectionFrame &f) {
 
 Rect BrowseSection::button(int i) const {
 	constexpr float x[] = {466, 854, 1128, 1422, 1632, 1826};
-	if (!available && i == 0) return {x[0], 150, x[2] - x[0] - 12, 64};
-	return {x[i], 150, x[i + 1] - x[i] - 12, 64};
+	if (i < 0) return platform_tab(tabs().index);
+	const int end = !available && i == 0 ? 2 : i + 1;
+	return {x[i], 200, x[end] - x[i] - 12, 54};
 }
 
 void BrowseSection::update(const SectionFrame &f) {
@@ -532,6 +569,8 @@ void BrowseSection::update(const SectionFrame &f) {
 	const bool on = f.focused && !dialog_open() && !rail;
 	cards.focus(on && in_grid ? cell - first() : -1);
 	controls.focus(on && !in_grid ? control : -1);
+	tabs_depth.focus(on && !in_grid && control < 0 ? tabs().index : -1);
+	tabs_depth.update(f.dt, ctx.reduced_motion);
 	cards.update(f.dt, ctx.reduced_motion);
 	controls.update(f.dt, ctx.reduced_motion);
 	focus = on ? (in_grid ? card(cell - first()) : button(control)) : Rect{};
@@ -572,6 +611,7 @@ void BrowseSection::build_hints() {
 		tips.push_back({Button::triangle, "More info"});
 	} else {
 		if (in_grid) tips.push_back({Button::cross, "Details"});
+		else if (control < 0) tips.push_back({Button::cross, count() ? "View games" : "Filters"});
 		else if (control != 4 || !loading.valid()) tips.push_back({Button::cross, control == 0 ? "Search" : control == 4 ? "Refresh" : "Choose"});
 		if (in_grid && count() > page_size) tips.push_back({Button::l2, "Page", Button::r2});
 		if (control || in_grid) tips.push_back({Button::triangle, "Search"});
@@ -596,6 +636,18 @@ void BrowseSection::draw_grid(const SectionDraw &d) const {
 	const auto &k = tokens();
 	const auto &fonts = ctx.fonts;
 	auto &list = d.list;
+	// Keep all four choices visible alongside the result count, even when no service can check cache.
+	list.bordered_rect({466, 143, 412, 50}, 17, k.card, 1, k.line);
+	for (int i = 0; i < platform_count; ++i) {
+		const Rect r = platform_tab(i);
+		const bool selected_tab = i == tabs().index;
+		const bool on = tabs_depth.focused() == i;
+		DepthScope lift(list, r, tabs_depth, i);
+		if (selected_tab)
+			list.bordered_rect(r, 13, on ? k.accent : k.accent.with_alpha(0.16f), 2, k.accent);
+		text(list, fonts.semibold, browse::platforms[i], r.cx(), baseline(r.cy(), 25), 25,
+		     lift.tint(on ? k.accent_text : selected_tab ? k.accent : k.muted), Align::center);
+	}
 	const std::string labels[] = {query.empty() ? "Search games" : query,
 	    !required ? "All releases" : required == available ? "Cached only" : required == browse::torbox ? "TorBox" : "Premiumize",
 	    genre.empty() ? "All genres" : genre, sorts[sort], loading.valid() ? "Loading…" : "Refresh"};
@@ -631,15 +683,17 @@ void BrowseSection::draw_grid(const SectionDraw &d) const {
 		status = join({status, "Posters unavailable  " + std::to_string(posters.failed())});
 	const std::string total = std::to_string(count()) + (count() == 1 ? " game" : " games");
 	const auto page = "Page " + std::to_string(1 + cell / page_size) + " of " + std::to_string((count() + page_size - 1) / page_size);
-	text(list, fonts.semibold, join({"PS5", total, count() > page_size ? page : ""}),
-	     470, 250, 24, k.text);
-	text(list, fonts.regular, fitted(fonts.regular, status, 24, 950), 1812, 250, 24,
+	const auto summary = join({total, count() > page_size ? page : ""});
+	text(list, fonts.semibold, summary, 900, 177, 24, k.text);
+	const float remaining = 1812 - 900 - fonts.semibold.measure(summary, 24) - 24;
+	text(list, fonts.regular, fitted(fonts.regular, status, 24, remaining), 1812, 177, 24,
 	     tb.failed() || pm.failed() || !error.empty() ? k.warn : k.muted, Align::right);
 	if (!count()) {
-		const bool wait = loading.valid() || (required && checking());
+		const bool absent = !rows.empty() && !platform_info.releases;
+		const bool wait = loading.valid() || (!absent && required && checking());
 		std::string heading = wait ? loading.valid() ? "Loading the catalog…" : "Checking your services…" :
-		                      rows.empty() ? "Catalog unavailable" : "No matching games";
-		std::string note = wait ? "" : rows.empty() ? error : "Try another search or change the filters.";
+		                      rows.empty() ? "Catalog unavailable" : absent ? std::string("No ") + browse::label(platform) + " releases saved" : "No matching games";
+		std::string note = wait ? "" : rows.empty() ? error : absent ? "Press Square to refresh the catalog or switch platforms." : "Try another search or change the filters.";
 		text(list, fonts.display, heading, d.area.cx(), 540, 42, k.text, Align::center);
 		text(list, fonts.regular, note, d.area.cx(), 602, 27, k.muted, Align::center);
 		return;
@@ -674,7 +728,7 @@ void BrowseSection::draw_menu(const SectionDraw &d) const {
 	const auto &k = tokens();
 	const int n = static_cast<int>(options.size()), shown = std::min(9, n);
 	const int start = std::clamp(menu - 4, 0, n - shown);
-	const Rect box{button(control).x - 90, 224, 468, 32.0f + 70 * shown};
+	const Rect box{button(control).x - 90, 264, 468, 32.0f + 70 * shown};
 	veil(list, 0.65f);
 	Painter paint(list, ctx.fonts, ctx.glass_theme, d.glass_texture);
 	glass_panel(list, paint, ctx.glass_theme, box);
@@ -701,7 +755,7 @@ void BrowseSection::draw_details(const SectionDraw &d) const {
 	const auto status = !has ? "Sign in to a service" : LibraryHub::check_after_add(accounts[source]) ? "Check after adding" : cached() ? "Cached" : waiting ? "Checking…" :
 	                    bit && !(r.checked & bit) ? "Cache unknown" : "Library only";
 	const auto score = r.rating ? "IGDB  " + std::to_string(r.rating) + " / 100" : "";
-	const auto fact = join({"PS5", r.year, score});
+	const auto fact = join({browse::label(r.platform), r.year, score});
 	Painter paint(list, fonts, ctx.theme);
 	const Rect info{456, 142, 564, 790};
 	list.gradient_rect(info, 24, k.raised, k.card.with_alpha(0.94f));
