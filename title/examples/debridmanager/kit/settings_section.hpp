@@ -7,8 +7,8 @@
 //   Downloads      the download folder (the folder picker), unpack, delete archives, auto-remove, files at a time, connections
 //                  per file, date format: each change goes to the service as the 1.x web UI sent it (core/download_settings.hpp)
 //   Display        Reduce motion, kept in the title's own save data
-//   Service and updates   the service's version, port and uptime; Check for updates; Install service update; the title's own
-//                  update, behind core/title_update.hpp's TitleUpdater
+//   Service and updates   the app's own update, behind core/title_update.hpp's TitleUpdater; then the service's version, port and
+//                  uptime (the app carries the service, so it has no update of its own)
 //   About          version, What's new (release-notes.txt) and Licences (the staged notices)
 //
 // ← → on the strip change the page, ↓ goes into it, ↑ comes back. ← on a row asks for the rail (a stepper takes ← → itself);

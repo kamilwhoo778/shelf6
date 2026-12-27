@@ -551,20 +551,6 @@ TEST(worker_a_service_without_a_boot_id_is_told_apart_by_its_process) {
 	CHECK_EQ(rig.worker->snapshot()->service_epoch, 1u);
 }
 
-TEST(worker_a_service_update_holds_the_bundled_service_back) {
-	Rig rig;
-	rig.worker->step();
-	rig.worker->service_restarting();
-	rig.net.gone(8089);
-	rig.advance(2000, 8);   // 16 s: past the usual 15 s wait
-	CHECK(rig.net.sent.empty());
-	CHECK_EQ(std::string(state_name(rig.worker->snapshot()->daemon.state)), std::string("waiting"));
-	rig.net.service(8089, "2.1.0");
-	rig.advance(250, 2);
-	CHECK(rig.worker->snapshot()->connected());
-	CHECK(rig.net.sent.empty());
-}
-
 TEST(worker_results_are_capped) {
 	Rig rig;
 	rig.worker->step();

@@ -1,9 +1,6 @@
-Debrid Manager 2.4.0
+Debrid Manager 2.4.1
 
-- Press Square in Browse to refresh the catalogs and see PSVR and PSVR2 games.
-- Filter GFS links by service. Choose each part of a multipart release in order.
-- Thanks to @Desesperado3 and GFS for helping expand Browse.
-- Use View files to download a file or stream an eligible package to the installer.
-- TorBox adds links to your library first and checks again after three seconds. Premiumize queues GoFile links.
-- Browse shows cache progress for each service and retries incomplete batches.
-- More PlayStation and IGDB covers now load in Browse.
+- When a new version is out, Debrid Manager asks at startup if you want to update.
+- Choose Update now to install it, or Not now to be asked again the next time you open the app.
+- The app update is now at the top of Settings > Service and updates.
+- The separate service install is gone. It usually failed and was not needed: updating the app updates the service too.

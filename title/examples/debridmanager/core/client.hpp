@@ -19,7 +19,7 @@ struct Request {
 	int total_ms = kDefaultTotalMs;
 	// debrid-manager: Task 10b. The answer is a file (an icon, a picture), not JSON: Reply::body holds its bytes
 	bool binary = false;
-	bool own_lane = false;   // a sign-in: sent at once, not behind the slow requests that ask a provider (see Worker::lane_loop)
+	bool own_lane = false;   // a sign-in, the check for a newer version: sent at once, and not in the way of the libraries (see Worker::lane_loop)
 };
 
 struct Reply {
@@ -108,10 +108,10 @@ namespace api {
 
 Request health();
 Request status();
-Request update_check(bool fresh);  // GET update[?fresh=1]
-Request update_install();          // POST update
-// The title's own update (Task 9): GET title/update[?fresh=1 asks GitLab again | ?cached=1 never does], POST title/update starts it
-Request title_update_info(bool fresh, bool cached);
+// The title's own update (Task 9): GET title/update?fresh=1 asks GitLab for the newest release, ?cached=1 never does (the progress
+// of a running update), POST title/update starts it
+Request title_update_check();
+Request title_update_progress();
 Request title_update_start();
 Request list(const std::string &kind, int limit, int offset, bool fresh);  // TorBox: torrents, webdl, usenet
 Request rd_torrents(int page, int limit);

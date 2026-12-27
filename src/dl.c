@@ -113,14 +113,6 @@ static int busy(const job *j) {
            j->state == J_MOVING || j->state == J_REGISTERING;
 }
 
-int dl_busy(void) {
-    int active = 0;
-    pthread_mutex_lock(&g_lock);
-    for (int i = 0; i < g_njobs; i++) if (busy(g_jobs[i])) { active = 1; break; }
-    pthread_mutex_unlock(&g_lock);
-    return active;
-}
-
 // ---------- disk space ----------
 
 static dev_t device_of(const char *path) {

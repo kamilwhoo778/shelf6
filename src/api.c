@@ -1076,15 +1076,6 @@ void api_handle(http_req *r) {
     else if (get && !strncmp(p, "pm/", 3)) route_pm(r, p + 3);
     else if (get && !strcmp(p, "signin")) route_signin(r, 0);
     else if (get && !strcmp(p, "update")) route_update(r);
-    else if (post && !strcmp(p, "update")) {
-        char version[64] = "", err[256] = "";
-        if (update_install(version, sizeof version, err, sizeof err)) json_err(r->fd, 409, err);
-        else {
-            sbuf b; sb_init(&b);
-            sb_puts(&b, "{\"ok\":true,\"version\":"); sb_json_str(&b, version); sb_puts(&b, "}");
-            http_send_json(r->fd, 200, &b); sb_free(&b);
-        }
-    }
     else if (get && !strcmp(p, "title/update")) route_title_update(r, 0);
     else if (post && !strcmp(p, "title/update")) route_title_update(r, 1);
     else if (get && !strcmp(p, "dirs")) route_dirs(r);

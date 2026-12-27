@@ -1,9 +1,6 @@
-// The download settings (parse, steppers, writes as the web page sends them, rollback), the service update flow and
-// the title updater's placeholder.
+// The download settings (parse, steppers, writes as the web page sends them, rollback) and the title updater's placeholder.
 #include "check.hpp"
 #include "download_settings.hpp"
-#include "fixture_service.hpp"
-#include "service_update.hpp"
 #include "title_update.hpp"
 
 #include <cstdlib>
@@ -288,114 +285,7 @@ TEST(a_failed_first_load_says_so) {
 	CHECK_EQ(r.store.take_error(), "disk error");
 }
 
-// ---------- service update ----------
-
-namespace {
-struct UpdateRig {
-	std::shared_ptr<FixedSource> source = std::make_shared<FixedSource>(Snapshot());
-	ResultRouter router{*source};
-	ServiceUpdate update{router};
-	std::shared_ptr<FixtureService> service = std::make_shared<FixtureService>(std::getenv("DM_FIXTURES") ? std::getenv("DM_FIXTURES") : ".");
-	UpdateRig() {
-		auto svc = service;
-		source->respond([svc](const Request &r) { return (*svc)(r); });
-	}
-	void run(double seconds, double dt = 0.05) {
-		for (double t = 0; t < seconds; t += dt) {
-			source->tick(dt);
-			router.pump();
-		}
-	}
-};
-} // namespace
-
-TEST(an_up_to_date_service_says_so) {
-	UpdateRig r;
-	r.update.check(true);
-	CHECK(r.update.view().phase == UpdatePhase::Checking);
-	CHECK(r.update.busy());
-	r.run(0.2);
-	CHECK(r.update.view().phase == UpdatePhase::UpToDate);
-	CHECK_EQ(r.update.view().text, "Up to date (2.0.0)");
-	CHECK(!r.update.can_install());
-	CHECK_EQ(r.update.take_announcement(), "Up to date (2.0.0)");
-	CHECK_EQ(r.update.take_announcement(), "");
-	CHECK_EQ(r.service->requests.back().path, "update?fresh=1");
-}
-
-TEST(a_quiet_check_asks_without_fresh_and_says_nothing_when_current) {
-	UpdateRig r;
-	r.update.check(false);
-	r.run(0.2);
-	CHECK_EQ(r.service->requests.back().path, "update");
-	CHECK_EQ(r.update.take_announcement(), "");
-}
-
-TEST(a_newer_release_can_be_installed) {
-	UpdateRig r;
-	r.service->body("update?", "{\"ok\":true,\"current\":\"2.0.0\",\"latest\":\"v2.1.0\",\"newer\":true,\"url\":\"u\",\"name\":\"n\",\"published\":\"p\",\"error\":\"\",\"checked_ago_s\":3}");
-	r.update.check(true);
-	r.run(0.2);
-	CHECK(r.update.view().phase == UpdatePhase::Available);
-	CHECK_EQ(r.update.view().text, "Update available: v2.1.0");
-	CHECK(r.update.can_install());
-	CHECK_EQ(r.update.take_announcement(), "Update available: v2.1.0");
-	r.update.install();
-	CHECK(r.update.view().phase == UpdatePhase::Installing);
-	CHECK(r.update.busy());
-	r.run(0.2);
-	CHECK(r.update.view().phase == UpdatePhase::Restarting);
-	CHECK_EQ(r.update.view().version, "v2.1.0");
-	CHECK(r.service->requests.back().post);
-	CHECK_EQ(r.service->requests.back().path, "update");
-	// the service comes back with the new version
-	r.update.observe("2.0.0");
-	CHECK(r.update.view().phase == UpdatePhase::Restarting);
-	r.update.observe("2.1.0");
-	CHECK(r.update.view().phase == UpdatePhase::UpToDate);
-	CHECK_EQ(r.update.view().text, "Updated to 2.1.0");
-}
-
-TEST(install_needs_a_known_newer_release) {
-	UpdateRig r;
-	r.update.install();
-	CHECK(r.update.view().phase == UpdatePhase::Idle);
-	CHECK(r.service->requests.empty());
-}
-
-TEST(a_failed_install_and_a_failed_check_say_why) {
-	UpdateRig r;
-	r.service->body("update?", "{\"ok\":true,\"current\":\"2.0.0\",\"latest\":\"v2.1.0\",\"newer\":true,\"error\":\"\"}");
-	r.update.check(true);
-	r.run(0.2);
-	r.service->fail("update", "the payload manager is not running", 409);
-	r.update.install();
-	r.run(0.2);
-	CHECK(r.update.view().phase == UpdatePhase::InstallFailed);
-	CHECK_EQ(r.update.view().text, "Update failed: the payload manager is not running");
-	CHECK(!r.update.busy());
-	UpdateRig e;
-	e.service->body("update?", "{\"ok\":true,\"current\":\"2.0.0\",\"latest\":\"\",\"newer\":false,\"error\":\"GitLab refused for now (rate limit), try later\"}");
-	e.update.check(true);
-	e.run(0.2);
-	CHECK(e.update.view().phase == UpdatePhase::CheckFailed);
-	CHECK_EQ(e.update.view().text, "Could not check: GitLab refused for now (rate limit), try later");
-	CHECK_EQ(e.update.take_announcement(), "Update check: GitLab refused for now (rate limit), try later");
-	UpdateRig f;
-	f.service->fail("update", "boom", 500);
-	f.update.check(true);
-	f.run(0.2);
-	CHECK(f.update.view().phase == UpdatePhase::CheckFailed);
-}
-
-TEST(only_one_check_at_a_time) {
-	UpdateRig r;
-	r.service->slow("update", 1.0);
-	r.update.check(true);
-	r.update.check(true);
-	r.run(2.0);
-	CHECK_EQ(r.service->requests.size(), static_cast<size_t>(1));
-}
+// ---------- the title's own update ----------
 
 TEST(the_title_update_placeholder_does_nothing_and_says_so) {
 	PlaceholderTitleUpdater p;

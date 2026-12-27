@@ -54,11 +54,11 @@ core_sources=("$core"/json.cpp "$core"/http.cpp "$core"/daemon.cpp "$core"/clien
     "$core"/shell_model.cpp "$core"/rail.cpp "$core"/source.cpp "$core"/pngdecode.cpp "$core"/mark_geometry.cpp
     "$core"/library.cpp "$core"/library_hub.cpp
     "$core"/downloads.cpp "$core"/speed_history.cpp "$core"/transitions.cpp "$core"/downloads_monitor.cpp)
-# debrid-manager: Task 8: settings and accounts (QR code, sign-in, settings, folder browser, preferences, burst, update, notes).
+# debrid-manager: Task 8: settings and accounts (QR code, sign-in, settings, folder browser, preferences, burst, notes).
 # The QR library is C: its own object.
 "${CC:-/usr/bin/clang}" -O1 -w -c "$title/third_party/qrcodegen/qrcodegen.c" -o "$out/qrcodegen.o"
 core_sources+=("$core"/qr.cpp "$out/qrcodegen.o" "$core"/accounts.cpp "$core"/signin.cpp "$core"/download_settings.cpp
-    "$core"/folder_browser.cpp "$core"/preferences.cpp "$core"/amber_burst.cpp "$core"/service_update.cpp "$core"/text_doc.cpp)
+    "$core"/folder_browser.cpp "$core"/preferences.cpp "$core"/amber_burst.cpp "$core"/text_doc.cpp)
 # debrid-manager: Task 9: the title's own update
 core_sources+=("$core"/title_update.cpp)
 # debrid-manager: Task 10b: the Install section's model, the requests it sends, and its picture cache

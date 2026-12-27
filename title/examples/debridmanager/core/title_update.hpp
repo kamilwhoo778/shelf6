@@ -76,13 +76,16 @@ struct TitleUpdateState {
 	bool close_prompt() const { return phase == TitleUpdatePhase::WaitingForClose; }
 };
 
+// Who wants to know. Asked: the "Check now" button, so the answer is announced. AtStart: the app itself, when it opens; only the
+// card changes, and the question at the start (core/update_prompt.hpp) reads it.
+enum class CheckKind { Asked, AtStart };
+
 class TitleUpdater {
 public:
 	virtual ~TitleUpdater() = default;
 	virtual TitleUpdateState state() const = 0;
-	// Ask whether a newer title is out; fresh asks GitLab again (the "Check now" button), otherwise the service's cached
-	// answer. Does nothing while busy.
-	virtual void check(bool fresh = true) = 0;
+	// Ask GitLab, through the service, whether a newer title is out. Does nothing while busy.
+	virtual void check(CheckKind kind = CheckKind::Asked) = 0;
 	// Update now. Does nothing when !state().can_install().
 	virtual void install() = 0;
 	// Once a frame
@@ -120,7 +123,7 @@ public:
 	ServiceTitleUpdater(ResultRouter &router, std::string title_version) : router_(router), title_version_(std::move(title_version)) {}
 
 	TitleUpdateState state() const override { return state_; }
-	void check(bool fresh = true) override;
+	void check(CheckKind kind = CheckKind::Asked) override;
 	void install() override;
 	void update(double dt) override;
 	std::string take_announcement() override;
@@ -155,7 +158,7 @@ public:
 		s.pill = "Not available";
 		return s;
 	}
-	void check(bool = true) override {}
+	void check(CheckKind = CheckKind::Asked) override {}
 	void install() override {}
 };
 

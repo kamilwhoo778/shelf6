@@ -511,6 +511,8 @@ check "update: another GitLab error says GitLab and the status" bash -c "curl -s
 curl -s "http://127.0.0.1:$mport/control?gl_status=0" > /dev/null
 check "update: and it recovers" bash -c "curl -s '$base/api/update?fresh=1' | grep -q '\"error\":\"\"'"
 
+check "update: the service offers no install of its own (it comes with the title)" bash -c "[[ \$(post update -X POST -o /dev/null -w '%{http_code}') == 404 ]]"
+
 # ---------- title updates ----------
 # The service installs a new title (PPSA83626.zip from the release) into $brew by renaming folders, only while the
 # title is closed (no request carrying the title's header for 5 seconds). $brew stands in for /data/homebrew.

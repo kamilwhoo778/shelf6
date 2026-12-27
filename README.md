@@ -24,7 +24,7 @@ Debrid Manager is a full-screen app on the PS5 home screen. Sign in to your debr
 - **An Install screen.** Finished downloads are listed with their icons. Packages (`.pkg`) go through the console's own installer. Game folders and disk images are added to your library through ShadowMountPlus or Kraken Mount, and a game folder is made runnable when it is installed. The app checks free space and warns about a game that is already installed, an older version, or a patch without its base game.
 - **Install and clean up by themselves, if you want.** Two settings, both off by default: install packages automatically when they finish, and delete the downloaded files after the console confirms the install.
 - **Install disk images directly.** Choose Install on a .ffpkg, .exfat, .ffpfs or .ffpfsc file and select a connected drive. The list updates as drives are connected or removed. Follow it in Downloads. Your mounter registers the finished image where it was saved. Keep the drive connected to play. Triangle on a file still downloads it normally.
-- **Updates from inside the app.** Settings shows when a new version is out and installs it. What's new appears after an update.
+- **Updates from inside the app.** The app checks for a new version when it starts and asks whether to install it. What's new appears after an update.
 
 ## What you need
 

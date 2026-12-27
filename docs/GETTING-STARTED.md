@@ -64,7 +64,7 @@ The code expires after a short time; choose **Try again** for a new one. Signing
 
 ## Updating
 
-After the first install, updates come from inside the app. **Settings → Service and updates** shows when a new version is out. **Update now** downloads it, checks it and prepares it; the app then asks you to close it, and the new version is put in place while the app is closed. The service then starts the app again; if it does not, open it from the home screen. The first launch after an update shows **What's new**.
+After the first install, updates come from inside the app. Every time it starts, the app checks for a new version and asks whether you want to update. Choose **Not now** to keep using the version you have; it asks again the next time it starts, and **Settings → Service and updates** has the same update. **Update now** downloads it, checks it and prepares it; the app then asks you to close it, and the new version is put in place while the app is closed. The service then starts the app again; if it does not, open it from the home screen. The first launch after an update shows **What's new**.
 
 ## Upgrading from 2.0.2 or earlier
 
@@ -87,7 +87,7 @@ Version 2.0 replaces the web page that older versions served in the console brow
 - Stop the old payload if it is still running; the new service replaces a running older copy by itself.
 - The old **Debrid Manager** tile under **Media** is no longer added or used. If you still have it, delete it from the home screen.
 - Your accounts, queue and settings stay in `/data/debrid-manager` and carry over. Downloads stay in their folders.
-- The app now carries the matching service and replaces an older running one by itself. **Settings → Service and updates** can still install a newer service through Payload Manager's source.
+- The app now carries the matching service and replaces an older running one by itself, so updating the app updates the service too.
 
 If you are coming from TorBox for PS5 1.2.0 or earlier, stop its server first and remove its old tile if installed. Debrid Manager moves the old app data to `/data/debrid-manager` on first start, including queue and settings. The account sign-in flow changes to device codes.
 

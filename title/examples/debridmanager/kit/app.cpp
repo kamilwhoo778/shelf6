@@ -279,7 +279,7 @@ App::LightAim App::light_aim() const {
 	if (startup_amount_ > 0.5f)
 		return {{960.0f, 380.0f, 0.0f, 0.0f}, 1.0f};
 	// a dialog, a panel or the menu over the screen: the light stays where the focus is, much dimmer, under the veil
-	const bool covered = menu_.open || sections_[static_cast<size_t>(current_)]->dialog_open();
+	const bool covered = menu_.open || update_prompt_.open() || sections_[static_cast<size_t>(current_)]->dialog_open();
 	const float dim = covered ? 0.4f : 1.0f;
 	if (zone_ == Zone::Content) {
 		const Rect r = sections_[static_cast<size_t>(current_)]->focus_rect();
@@ -419,6 +419,36 @@ void App::show_whats_new_once(hui::ui::Feedback &fb) {
 	sections_[static_cast<size_t>(SectionId::Settings)]->open_whats_new();
 	zone_ = Zone::Content;
 	fb.play(Cue::modal_open);
+}
+
+// A newer version was found at the start: the app asks whether to update. "Update now" starts it and shows its card in Settings, which
+// says how far it is and then asks to close the app; "Not now" leaves everything as it is until the next start.
+void App::update_prompt(const InputFrame &input, float dt, hui::ui::Feedback &fb) {
+	if (startup_active_)
+		update_prompt_.dismiss();   // the service went away, and with it what would do the update
+	const bool free = !startup_active_ && !startup_showing() && !menu_.open && !whats_new_pending_ && !sections_[static_cast<size_t>(current_)]->dialog_open();
+	UpdatePrompt::Pad pad;
+	pad.confirm = input.is_pressed(hui::Action::confirm);
+	pad.back = input.is_pressed(hui::Action::back);
+	pad.left = input.nav == hui::Direction::left;
+	pad.right = input.nav == hui::Direction::right;
+	const TitleUpdateState state = title_updater_.state();
+	switch (update_prompt_.step(state, free, pad, dt)) {
+	case UpdatePrompt::Event::Opened:
+		update_question_ = {state.headline, state.text, "Update now", "Not now", false};
+		fb.play(Cue::modal_open);
+		break;
+	case UpdatePrompt::Event::Moved: fb.play(Cue::focus); break;
+	case UpdatePrompt::Event::Update:
+		title_updater_.install();
+		switch_section(static_cast<int>(SectionId::Settings), false, fb);
+		sections_[static_cast<size_t>(SectionId::Settings)]->open_update();
+		zone_ = Zone::Content;
+		fb.play(Cue::launch);
+		break;
+	case UpdatePrompt::Event::Later: fb.play(Cue::back); break;
+	case UpdatePrompt::Event::None: break;
+	}
 }
 
 void App::update_shell(const InputFrame &input, float dt, hui::ui::Feedback &fb) {
@@ -594,7 +624,11 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 	prefs_.reduce_motion = reduced_;
 	for (const auto &section : sections_)
 		section->watch(*snapshot_);
-	update_rail(input, feedback);
+	// While the question at the start is open the pad is its own: nothing else sees a press
+	const bool asking = update_prompt_.open();
+	InputFrame idle;
+	idle.connected = input.connected;
+	update_rail(asking ? idle : input, feedback);
 	keeper_.update(dt, prefs_);
 	celebrate_ = std::max(0.0f, celebrate_ - dt);
 	time_ += dt;
@@ -629,11 +663,13 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 	}
 	images_.update(dt);
 
-	// debrid-manager: Task 9. The title's own update runs whatever section is open: it asks once when the service answers, polls the
-	// job while one runs, and says in a toast when the update is ready for the title to close, or failed
+	// debrid-manager: Task 9. The title's own update runs whatever section is open: it asks GitLab once when the service answers (a newer
+	// version brings up the question, see update_prompt()), polls the job while one runs, and says in a toast when the update is ready
+	// for the title to close, or failed
 	if (snapshot_->connected() && !title_update_asked_) {
 		title_update_asked_ = true;
-		title_updater_.check(false);
+		title_updater_.check(CheckKind::AtStart);
+		update_prompt_.begin();
 	}
 	title_updater_.update(dt);
 	{
@@ -692,7 +728,9 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 			menu_.pill.update(dt, graphite_amber().omega);
 	}
 
-	if (menu_.open) {
+	if (asking) {
+		update_shell(idle, dt, feedback);
+	} else if (menu_.open) {
 		update_menu(input, feedback);
 	} else if (input.is_pressed(hui::Action::menu)) {
 		open_menu(feedback);
@@ -701,6 +739,8 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 	} else {
 		update_shell(input, dt, feedback);
 	}
+	update_prompt(input, dt, feedback);
+	update_prompt_amount_.step(update_prompt_.open(), dt, reduced_);
 
 	// debrid-manager: Polish P5. Every toast that appeared this frame sounds by its kind, wherever it was pushed from (the shell, a
 	// section's answer from the service, the title's updater): a failure is the error cue, a success the saved chime. Both are
@@ -782,7 +822,10 @@ void App::draw(hui::app::Frame &frame) const {
 		SectionDraw d{list, frame.overlay, discard_behind_, fade, frame.glass_texture, content_rect(), *snapshot_, true, time_, light_};
 		guide_.draw(d);
 	}
-	frame.glass = toasts || menu_.amount > 0.01f || dialog || guide_.visible();
+	const bool asking = update_prompt_amount_ > 0.005f;
+	if (asking)
+		draw_confirm_panel(frame.overlay, section_context_, frame.glass_texture, update_question_, update_prompt_.focus(), update_prompt_amount_);
+	frame.glass = toasts || menu_.amount > 0.01f || dialog || guide_.visible() || asking;
 	if (frame.glass) {
 		draw_menu(frame.overlay, frame.glass_texture);
 		draw_toasts(frame.overlay, frame.glass_texture);
@@ -890,13 +933,14 @@ void App::draw_shell(hui::app::Frame &frame, float alpha) const {
 	behind_.clear();
 	discard_overlay_.clear();
 	discard_behind_.clear();
+	const float under = 1.0f - util::kUnderFade * smooth01(update_prompt_amount_);   // the section fades back behind the question at the start
 	if (swap_.active() && swap_from_ != current_) {
 		const Pose out = swap_.outgoing();
-		draw_section(frame, swap_from_, out.alpha, out.dy, false);
+		draw_section(frame, swap_from_, out.alpha * under, out.dy, false);
 		const Pose arriving = swap_.incoming();
-		draw_section(frame, current_, arriving.alpha, arriving.dy, true);
+		draw_section(frame, current_, arriving.alpha * under, arriving.dy, true);
 	} else {
-		draw_section(frame, current_, 1.0f, 0.0f, true);
+		draw_section(frame, current_, under, 0.0f, true);
 	}
 	draw_rail(list, 1.0f);
 	draw_strip(list, 1.0f);
@@ -1126,6 +1170,10 @@ void App::draw_hints(DrawList &list, float alpha) const {
 				hints.push_back({b.pad == StartupPad::Cross ? Button::cross : Button::square, b.label});
 		}
 		hints.push_back({Button::options, "Menu"});
+	} else if (update_prompt_.open()) {
+		hints.push_back({Button::dpad, "Choose"});
+		hints.push_back({Button::cross, "Select"});
+		hints.push_back({Button::circle, "Not now"});
 	} else if (menu_.open) {
 		hints.push_back({Button::dpad, "Choose"});
 		hints.push_back({Button::cross, "Select"});

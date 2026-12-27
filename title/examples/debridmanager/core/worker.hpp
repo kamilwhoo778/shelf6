@@ -118,8 +118,6 @@ public:
 	// start(); without one nothing beats (the tests that script the network).
 	using Heartbeat = std::function<void(int port)>;
 	void set_heartbeat(Heartbeat beat) { heartbeat_ = std::move(beat); }
-	// The service is being replaced by a newer one (its own update): do not start the bundled one meanwhile (30 s)
-	void service_restarting();
 
 	// One round of work: actions, the supervisor, the polls that are due. Returns the delay in milliseconds
 	// until the next round is useful (0 = again at once).
@@ -168,7 +166,6 @@ private:
 	bool refresh_ = false;
 	bool retry_ = false;
 	std::string space_folder_;
-	bool hold_start_ = false;
 
 	std::thread thread_;
 	bool stop_ = false;

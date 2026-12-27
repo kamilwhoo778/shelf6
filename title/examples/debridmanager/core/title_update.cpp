@@ -201,13 +201,14 @@ void ServiceTitleUpdater::adopt(const TitleUpdateInfo &info) {
 	}
 }
 
-void ServiceTitleUpdater::check(bool fresh) {
+void ServiceTitleUpdater::check(CheckKind kind) {
 	if (state_.busy())
 		return;
 	const uint64_t epoch = ++epoch_;
+	const bool announce = kind == CheckKind::Asked;
 	state_.phase = TitleUpdatePhase::Checking;
 	describe();
-	router_.submit(api::title_update_info(fresh, false), [this, epoch, fresh](const ActionResult &r) {
+	router_.submit(api::title_update_check(), [this, epoch, announce](const ActionResult &r) {
 		if (epoch != epoch_)
 			return;
 		if (!r.reply.ok) {
@@ -215,17 +216,17 @@ void ServiceTitleUpdater::check(bool fresh) {
 			last_error_ = "Could not check: " + (r.reply.unreachable ? std::string("the service did not answer") : r.reply.error);
 			info_.available = false;
 			describe();
-			if (fresh)
+			if (announce)
 				announcement_ = last_error_;
 			return;
 		}
 		const TitleUpdateInfo info = parse_title_update(r.reply.json);
 		adopt(info);
-		if (fresh && state_.phase == TitleUpdatePhase::Available)
+		if (announce && state_.phase == TitleUpdatePhase::Available)
 			announcement_ = "Update available: Debrid Manager " + info.latest;
-		else if (fresh && state_.phase == TitleUpdatePhase::UpToDate)
+		else if (announce && state_.phase == TitleUpdatePhase::UpToDate)
 			announcement_ = "Debrid Manager is up to date (" + state_.installed + ")";
-		else if (fresh && state_.phase == TitleUpdatePhase::Failed)
+		else if (announce && state_.phase == TitleUpdatePhase::Failed)
 			announcement_ = state_.text;
 	});
 }
@@ -260,7 +261,7 @@ void ServiceTitleUpdater::poll() {
 		return;
 	polling_ = true;
 	const uint64_t epoch = epoch_;
-	router_.submit(api::title_update_info(false, true), [this, epoch](const ActionResult &r) {
+	router_.submit(api::title_update_progress(), [this, epoch](const ActionResult &r) {
 		polling_ = false;
 		if (epoch != epoch_)
 			return;

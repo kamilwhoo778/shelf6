@@ -20,10 +20,12 @@
 #include "../core/preferences.hpp"
 #include "../core/rail.hpp"
 #include "../core/title_update.hpp"
+#include "../core/update_prompt.hpp"
 #include "../core/version.hpp"
 #include "../core/shell_model.hpp"
 #include "../core/source.hpp"
 #include "atmosphere.hpp"
+#include "confirm_panel.hpp"
 #include "mark3d.hpp"
 #include "section.hpp"
 #include "text_viewer.hpp"
@@ -121,6 +123,7 @@ private:
 	void update_menu(const hui::InputFrame &input, hui::ui::Feedback &fb);
 	void open_menu(hui::ui::Feedback &fb);
 	void show_whats_new_once(hui::ui::Feedback &fb);
+	void update_prompt(const hui::InputFrame &input, float dt, hui::ui::Feedback &fb);
 	void close_menu(hui::ui::Feedback &fb);
 	void switch_section(int index, bool keep_zone, hui::ui::Feedback &fb);
 	void update_rail(const hui::InputFrame &input, hui::ui::Feedback &fb);
@@ -216,7 +219,10 @@ private:
 	hui::ui::Pulse try_pulse_;
 	hui::ui::Pulse guide_pulse_;   // the Getting started button, pressed
 	float celebrate_ = 0.0f;       // seconds the light bar stays amber after an account was signed in (Task 8)
-	bool title_update_asked_ = false;  // the quiet check of the title's own update was made
+	bool title_update_asked_ = false;  // the check for a newer version was made at this start
+	UpdatePrompt update_prompt_;       // "Debrid Manager 2.1.0 is available": the question it brings up (core/update_prompt.hpp)
+	Presence update_prompt_amount_;
+	Confirm update_question_;          // its words, kept while the panel fades out
 	bool whats_new_pending_ = false;   // debrid-manager: Task 9. This run is the first of a newer title version: What's new opens once
 };
 

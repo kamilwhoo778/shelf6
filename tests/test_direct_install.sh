@@ -84,7 +84,7 @@ start_app() {
         TORBOX_UPDATE_URL=http://127.0.0.1:$mport/gitlab/api/v4/projects/90242554/releases?per_page=5 \
         TORBOX_APP_DIR="$app" TORBOX_DOWNLOADS="$work/dl" TORBOX_ROOTS="$work" TORBOX_PORT=$port TORBOX_LEGACY_PORT=0 \
         DEBRID_HOMEBREW_DIR="$brew" DEBRID_SMP_PORT=$smpport DEBRID_LOADER_PORT=$lport DEBRID_TEST_USER="$user" DEBRID_TEST_APP_DB="$work/app.db" \
-        DEBRID_MANAGER_PORT=1 DEBRID_TEST_FREE_FILE="$work/free" TORBOX_TEST_NET_DOWN_FILE="$work/net-down" DEBRID_SPACE_RESERVE=0 DEBRID_INSTALL_ATTACH_MS=2000 DEBRID_TUNE_MS=${tune_ms:-10000} DEBRID_INSTALL_CALL_MS=2000 \
+        DEBRID_TEST_FREE_FILE="$work/free" TORBOX_TEST_NET_DOWN_FILE="$work/net-down" DEBRID_SPACE_RESERVE=0 DEBRID_INSTALL_ATTACH_MS=2000 DEBRID_TUNE_MS=${tune_ms:-10000} DEBRID_INSTALL_CALL_MS=2000 \
         DEBRID_INSTALL_CONFIRM_MS=2500 DEBRID_INSTALL_RETRY_MS=1000 DEBRID_INSTALL_PAUSED_MS=14000 DEBRID_INSTALL_HELD_MS=1000 TORBOX_INSTALL_QUIET_MS=1500 TORBOX_INSTALL_STALL_MS=6000 TORBOX_INSTALL_CANCEL_MS=2000 \
         TORBOX_INSTALL_SAVE_MS=300 "$bin" >> "$work/app.log" 2>&1 &
     app_pid=$!
@@ -432,8 +432,6 @@ add stale-slow.pkg already_installed > /dev/null
 check "result: a reinstall is not finished by the old copy's status" no_early_end stale-slow.pkg
 add norecord.pkg > /dev/null
 check "result: while it is being confirmed it is finishing" wait_q norecord.pkg finishing 5
-r=$(post update -X POST)
-check "result: ... which keeps a title update from starting" has "$r" 'wait for downloads and installs to finish'
 check "result: finished and not in the records is unconfirmed" wait_q norecord.pkg unconfirmed 10
 check "result: ... and says so" test "$(q norecord.pkg error)" = 'Sent to the PS5, but the result could not be confirmed.'
 add error.pkg > /dev/null

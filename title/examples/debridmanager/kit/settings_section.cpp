@@ -1,5 +1,5 @@
 // Debrid Manager - the Settings screen. See settings_section.hpp for what it does; core/accounts.hpp, signin.hpp,
-// download_settings.hpp, folder_browser.hpp, service_update.hpp, title_update.hpp, preferences.hpp and text_doc.hpp hold what
+// download_settings.hpp, folder_browser.hpp, title_update.hpp, preferences.hpp and text_doc.hpp hold what
 // it knows. This file builds the rows, draws them and takes the pad.
 //
 // Layout (the content area is 1368 x 790 at 456,142):
@@ -13,10 +13,10 @@
 #include "../core/client.hpp"
 #include "../core/download_settings.hpp"
 #include "../core/installs.hpp"
-#include "../core/service_update.hpp"
 #include "../core/signin.hpp"
 #include "../core/text_doc.hpp"
 #include "../core/version.hpp"
+#include "confirm_panel.hpp"
 #include "depth.hpp"
 #include "filament.hpp"
 #include "folder_picker.hpp"
@@ -82,8 +82,6 @@ enum class Id {
 	DlDateOrder,
 	DisReduce,
 	DisCode,
-	SvcCheck,
-	SvcInstall,
 	TitleUpdate,
 	AboutNotes,
 	AboutLicences,
@@ -124,10 +122,6 @@ const char *account_action(const Account &a) {
 constexpr float kHeaderDetailH = 46.0f;   // a line of text under a header
 float header_height(bool first) { return first ? 48.0f : 78.0f; }
 
-struct Confirm {
-	std::string heading, body, yes, no;
-	bool danger = false;
-};
 
 const char *provider_service_id(SectionId id) { return provider_id(id); }
 
@@ -162,7 +156,6 @@ public:
 	explicit SettingsSection(SectionContext &context)
 	    : context_(context),
 	      store_(context.results),
-	      update_(context.results),
 	      card_(context),
 	      picker_(context),
 	      viewer_(context) {
@@ -179,7 +172,6 @@ public:
 		cell_ = 0;
 		first_cell_ = true;
 		want_rail_ = false;
-		asked_update_ = false;
 		scroll_.position.snap(0.0f);
 		was_connected_ = context_.source.snapshot()->connected();
 		if (was_connected_)
@@ -237,6 +229,15 @@ public:
 		open_notes();
 	}
 
+	// "Update now" was chosen at the start: the page with the update's card, which shows how far it is and then asks to close
+	void open_update() override {
+		close_layers();
+		page_ = Page::Service;
+		bar_ = false;
+		first_cell_ = true;
+		scroll_.position.snap(0.0f);
+	}
+
 	void update(const SectionFrame &f) override;
 	void draw(const SectionDraw &d) const override;
 
@@ -281,7 +282,7 @@ private:
 	void step(const Row &row, int delta, bool wrap, hui::ui::Feedback &fb);
 	void start_signin(SectionId provider, hui::ui::Feedback &fb);
 	void leave_card();
-	void ask(Confirm confirm, int kind, SectionId provider, hui::ui::Feedback &fb);
+	void ask(Confirm confirm, SectionId provider, hui::ui::Feedback &fb);
 	void run_confirm(hui::ui::Feedback &fb);
 	void sign_out(SectionId provider);
 	void open_notes();
@@ -297,12 +298,10 @@ private:
 	void draw_tabs(const SectionDraw &d) const;
 	void draw_rows(const SectionDraw &d) const;
 	void draw_row(const SectionDraw &d, size_t index, const Rect &r) const;
-	void draw_confirm(const SectionDraw &d) const;
 	float draw_pill(DrawList &list, float right, float cy, const std::string &text, bool active, float focus, bool danger = false) const;
 
 	SectionContext &context_;
 	SettingsStore store_;
-	ServiceUpdate update_;
 	// What ShadowMountPlus is doing, asked for (GET installs, without the rescan that the Install section's polling asks for) while
 	// the Downloads page is on screen: "Install automatically" says it needs it. Answers counts the settled ones (see smp_requirement).
 	inst::Smp smp_;
@@ -320,7 +319,6 @@ private:
 	bool first_cell_ = true;
 	bool want_rail_ = false;
 	bool was_connected_ = false;
-	bool asked_update_ = false;
 	std::vector<Row> rows_;
 	std::vector<float> tops_;
 	float content_h_ = 0.0f;
@@ -398,7 +396,6 @@ private:
 	bool confirm_open_ = false;
 	Presence confirm_amount_;
 	int confirm_focus_ = 0;
-	int confirm_kind_ = 0;     // 0 sign out, 1 install the service update
 	SectionId confirm_provider_ = SectionId::TorBox;
 	Confirm confirm_;
 
@@ -562,18 +559,7 @@ void SettingsSection::build_rows(const Snapshot &snapshot) {
 			action(Id::DisCode, "Enter code", "Unlock an optional section on this console.", "Enter", true);
 		break;
 	case Page::Service: {
-		const Health &h = snapshot.daemon.health;
-		add_header("Debrid Manager service");
-		info("Version", connected && !h.version.empty() ? h.version : "Not connected");
-		info("Port", snapshot.daemon.port > 0 ? std::to_string(snapshot.daemon.port) : "Unknown");
-		info("Running for", connected && h.uptime_s > 0 ? format_uptime(h.uptime_s) : "Not known");
-		const UpdateView &u = update_.view();
-		action(Id::SvcCheck, "Check for updates", u.text.empty() ? std::string("Asks GitLab for the newest release.") : u.text, u.phase == UpdatePhase::Checking ? "Checking..." : "Check now",
-		       connected && !update_.busy());
-		action(Id::SvcInstall, "Install service update",
-		       update_.can_install() ? "Version " + u.info.latest + " is ready. The service restarts when it is installed." : "Nothing to install. Check for updates first.",
-		       u.phase == UpdatePhase::Installing || u.phase == UpdatePhase::Restarting ? "Installing..." : "Install", connected && update_.can_install());
-		add_header("Debrid Manager title");
+		add_header("Updates");
 		{
 			const TitleUpdateState t = context_.title_update.state();
 			Row r;
@@ -591,6 +577,12 @@ void SettingsSection::build_rows(const Snapshot &snapshot) {
 			                                                                                                                  : -1.0f;
 			add(std::move(r));
 		}
+		// the service has no update of its own: the app carries it, and replaces an older one that runs
+		const Health &h = snapshot.daemon.health;
+		add_header("Background service", "Part of the app. Updating the app updates it too.");
+		info("Version", connected && !h.version.empty() ? h.version : "Not connected");
+		info("Port", snapshot.daemon.port > 0 ? std::to_string(snapshot.daemon.port) : "Unknown");
+		info("Running for", connected && h.uptime_s > 0 ? format_uptime(h.uptime_s) : "Not known");
 		break;
 	}
 	case Page::About:
@@ -653,9 +645,8 @@ void SettingsSection::leave_card() {
 	card_.close();
 }
 
-void SettingsSection::ask(Confirm confirm, int kind, SectionId provider, hui::ui::Feedback &fb) {
+void SettingsSection::ask(Confirm confirm, SectionId provider, hui::ui::Feedback &fb) {
 	confirm_ = std::move(confirm);
-	confirm_kind_ = kind;
 	confirm_provider_ = provider;
 	confirm_open_ = true;
 	// the safe choice has the focus when the other one removes something
@@ -676,13 +667,8 @@ void SettingsSection::sign_out(SectionId provider) {
 }
 
 void SettingsSection::run_confirm(hui::ui::Feedback &fb) {
-	if (confirm_kind_ == 0) {
-		sign_out(confirm_provider_);
-		fb.play(Cue::select);
-	} else {
-		update_.install();
-		fb.play(Cue::launch);
-	}
+	sign_out(confirm_provider_);
+	fb.play(Cue::select);
 }
 
 void SettingsSection::open_notes() {
@@ -745,7 +731,7 @@ void SettingsSection::ask_sign_out(const Account &a, hui::ui::Feedback &fb) {
 	c.yes = "Sign out";
 	c.no = "Cancel";
 	c.danger = true;
-	ask(std::move(c), 0, a.section, fb);
+	ask(std::move(c), a.section, fb);
 }
 
 void SettingsSection::activate(const Row &row, hui::ui::Feedback &fb) {
@@ -812,26 +798,6 @@ void SettingsSection::activate(const Row &row, hui::ui::Feedback &fb) {
 		context_.navigation.reduce_motion = !context_.reduced_motion;
 		toggle_cue(fb, !context_.reduced_motion);
 		break;
-	case Id::SvcCheck:
-		if (row.enabled) {
-			update_.check(true);
-			fb.play(Cue::select);
-		} else {
-			fb.play(Cue::error);
-		}
-		break;
-	case Id::SvcInstall:
-		if (row.enabled) {
-			Confirm c;
-			c.heading = "Install the update?";
-			c.body = "The service downloads version " + update_.view().info.latest + " and restarts to finish, so transfers may stop for a moment. The title reconnects by itself.";
-			c.yes = "Install";
-			c.no = "Not now";
-			ask(std::move(c), 1, SectionId::TorBox, fb);
-		} else {
-			fb.play(Cue::error);
-		}
-		break;
 	case Id::TitleUpdate: {
 		const TitleUpdateState t = context_.title_update.state();
 		if (t.close_prompt()) {
@@ -844,7 +810,7 @@ void SettingsSection::activate(const Row &row, hui::ui::Feedback &fb) {
 			context_.title_update.install();
 			fb.play(Cue::launch);
 		} else if (t.can_check()) {
-			context_.title_update.check(true);
+			context_.title_update.check();
 			fb.play(Cue::select);
 		} else {
 			fb.play(Cue::error);
@@ -898,14 +864,6 @@ void SettingsSection::update(const SectionFrame &f) {
 	if (connected && !was_connected_)
 		store_.load();
 	was_connected_ = connected;
-	if (connected && !asked_update_) {
-		asked_update_ = true;
-		update_.check(false);
-	}
-	update_.observe(snapshot.daemon.health.version);
-	const std::string said = update_.take_announcement();
-	if (!said.empty())
-		toast(said, ToastKind::Info);
 	// (the title's own update is stepped by the shell, in every section: it keeps polling while another page is open)
 	{
 		const std::string err = store_.take_error();
@@ -1193,8 +1151,6 @@ void SettingsSection::build_hints() {
 	case Row::Kind::Action:
 		switch (row.id) {
 		case Id::DisCode: hints_.push_back({Button::cross, context_.prefs.browse_enabled ? "Hide" : "Enter code"}); break;
-		case Id::SvcCheck: hints_.push_back({Button::cross, "Check for updates"}); break;
-		case Id::SvcInstall: hints_.push_back({Button::cross, "Install"}); break;
 		case Id::TitleUpdate: {
 			const TitleUpdateState t = context_.title_update.state();
 			hints_.push_back({Button::cross, t.close_prompt() ? "Close Debrid Manager" : t.can_install() ? (t.phase == TitleUpdatePhase::Failed ? "Try again" : "Update now") : t.busy() ? "Updating" : "Check for updates"});
@@ -1424,43 +1380,6 @@ void SettingsSection::draw_rows(const SectionDraw &d) const {
 	}
 }
 
-void SettingsSection::draw_confirm(const SectionDraw &d) const {
-	const Tokens &k = tokens();
-	const float a = util::shown(confirm_amount_);
-	DrawList &list = d.overlay;
-	veil(list, a);
-	const float w = 900.0f, inner = w - 80.0f;
-	const std::vector<std::string> body_lines = context_.fonts.regular.font->wrap(confirm_.body, 26.0f, inner);
-	const float h = 122.0f + 36.0f * static_cast<float>(body_lines.size()) + 28.0f + 64.0f + 40.0f - 6.0f;
-	const Rect r{(kScreenW - w) / 2.0f, (kScreenH - h) / 2.0f - 20.0f, w, h};
-	util::push_panel(list, r, a, context_.reduced_motion);
-	Painter paint(list, context_.fonts, context_.glass_theme, d.glass_texture);
-	glass_panel(list, paint, context_.glass_theme, r, kGlassCover);
-	util::panel_content(list, a);   // the backing leads, the content follows
-	const float x = r.x + 40.0f;
-	hui::ui::text(list, context_.fonts.display, confirm_.heading, x, r.y + 70.0f, 36.0f, k.text);
-	float y = r.y + 122.0f;
-	for (const std::string &part : body_lines) {
-		hui::ui::text(list, context_.fonts.regular, part, x, y, 26.0f, k.muted);
-		y += 36.0f;
-	}
-	const float by = r.y + r.h - 40.0f - 64.0f;
-	const float yw = std::max(220.0f, context_.fonts.semibold.measure(confirm_.yes, 26.0f) + 64.0f);
-	const float nw = std::max(220.0f, context_.fonts.semibold.measure(confirm_.no, 26.0f) + 64.0f);
-	const Rect yes{x, by, yw, 64.0f};
-	const bool yes_on = confirm_focus_ == 0;
-	if (confirm_.danger) {
-		list.bordered_rect(yes, context_.glass_theme.radius, yes_on ? k.danger : k.danger.with_alpha(0.10f), 1.5f, k.danger.with_alpha(yes_on ? 1.0f : 0.6f));
-		hui::ui::text(list, context_.fonts.semibold, confirm_.yes, yes.cx(), baseline(yes.cy(), 26.0f), 26.0f, yes_on ? k.accent_text : k.danger, Align::center);
-		paint.focus_ring(yes, context_.glass_theme.radius, yes_on ? 1.0f : 0.0f);
-	} else {
-		lit_button(list, paint, yes, confirm_.yes, ButtonKind::primary, Look{yes_on ? 1.0f : 0.0f, 0.0f, false});
-	}
-	lit_button(list, paint, {x + yw + 20.0f, by, nw, 64.0f}, confirm_.no, confirm_.danger ? ButtonKind::primary : ButtonKind::secondary, Look{confirm_focus_ == 1 ? 1.0f : 0.0f, 0.0f, false});
-	list.pop_transform();
-	list.pop_opacity();
-}
-
 void SettingsSection::draw(const SectionDraw &d) const {
 	const float under = std::max({card_.shown(), picker_.shown(), viewer_.shown(), smooth01(confirm_amount_)});
 	d.list.push_opacity(1.0f - kUnderFade * under);   // the page fades back behind the glass
@@ -1468,7 +1387,7 @@ void SettingsSection::draw(const SectionDraw &d) const {
 	draw_rows(d);
 	d.list.pop_opacity();
 	if (confirm_amount_ > 0.005f)
-		draw_confirm(d);
+		draw_confirm_panel(d.overlay, context_, d.glass_texture, confirm_, confirm_focus_, confirm_amount_);
 	if (card_.visible()) {
 		const Account account = account_for(d.snapshot, card_provider_);
 		card_.draw(d, card_view_, account, card_focus_);

@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define APP_NAME "Debrid Manager" // shown in the title, the page and the notifications
-#define APP_VERSION "2.4.0"
+#define APP_VERSION "2.4.1"
 #define DM_PROTOCOL 1 // the version of the loopback API the title and this service agree on
 #define APP_TITLE_ID "PPSA83626"
 #define APP_REPO "johninnld/debrid-manager-ps5" // the project on gitlab.com whose releases the update check reads
@@ -254,7 +254,6 @@ void signin_json(int p, sbuf *out);
 
 // ---- update check (update.c) ----
 void update_init(void);
-int update_install(char *version, size_t version_len, char *err, size_t errlen);
 // out gets {"ok":true,"current","latest","newer","url","name","published","checked"}; fresh skips the cache.
 void update_json(sbuf *out, int fresh);
 int update_version_cmp(const char *a, const char *b); // "v1.2.3" style versions: <0, 0, >0
@@ -352,7 +351,6 @@ void dl_space_json(sbuf *out, const char *folder, long long need, long long arch
                    int drives);
 void dl_default_folder(char *out, size_t len);
 void dl_jobs_json(sbuf *out);
-int dl_busy(void);
 int dl_cancel(int id);
 int dl_pause(int id);
 // -1 (or NULL) leaves a setting as it is.
@@ -459,7 +457,6 @@ int stream_resolve(const inst_source *src, char *direct, size_t dlen, char *name
                    char *err, size_t errlen);
 void stream_handle(http_req *req); // GET/HEAD /stream/<token>/...
 void stream_list_json(sbuf *out, int first); // the streams that belong to no install in the queue, as entries of an array
-int stream_busy(void);
 void stream_init(void); // restores streams saved before a restart
 
 // ---- the installer helper (installer.c) ----
@@ -504,7 +501,6 @@ int iq_remove(const char *id, int force); // takes it off the list; force also s
 // 7 needs an answer, 8 finishing, 9 done but not confirmed, 10 held (its game did not install). -1 when it is not on the list.
 int iq_state(const char *token, int *ins, long long *done, long long *total, char *err, size_t errlen);
 const char *iq_state_name(int state);
-int iq_busy(void); // one is being installed now
 void iq_list_json(sbuf *out); // GET /api/streams: the queue, then the other streams
 
 // ---- installing finished downloads through ShadowMountPlus (smp.c) ----

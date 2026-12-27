@@ -913,14 +913,6 @@ int iq_state(const char *token, int *ins, long long *done, long long *total, cha
     return e ? 0 : -1;
 }
 
-int iq_busy(void) {
-    int busy = 0;
-    pthread_mutex_lock(&g_lock);
-    for (int i = 0; i < g_n; i++) busy |= runs(g_q[i]);
-    pthread_mutex_unlock(&g_lock);
-    return busy;
-}
-
 const char *iq_state_name(int state) {
     static const char *const names[] = {"", "starting", "installing", "installed", "failed", "stopped", "waiting", "needs_answer", "finishing", "unconfirmed", "held"};
     return state >= 0 && state < (int)(sizeof names / sizeof *names) ? names[state] : "";

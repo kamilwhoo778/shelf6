@@ -246,12 +246,8 @@ void Supervisor::fail_incompatible(const Health &h) {
 }
 
 bool Supervisor::holding() const {
-	if (clock_.now_ms() < hold_until_ms_)
-		return true;
 	return !highest_seen_.empty() && compare_versions(highest_seen_, config_.bundled_version) > 0;
 }
-
-void Supervisor::hold_start() { hold_until_ms_ = clock_.now_ms() + config_.hold_start_ms; }
 
 void Supervisor::connect(const Scan &s) {
 	if (incompatible(s.best.health)) {
@@ -274,8 +270,6 @@ void Supervisor::begin_wait(bool lost) {
 	status_.port = 0;
 	lost_ = lost;
 	deadline_ms_ = clock_.now_ms() + config_.start_timeout_ms;
-	if (lost && hold_until_ms_ > deadline_ms_)
-		deadline_ms_ = hold_until_ms_; // a newer service is on its way: give it the time it was asked to be held for
 }
 
 // replacing: the older service is still running and there is no Try again button, so the way out is to reopen the app
@@ -387,7 +381,7 @@ void Supervisor::tick() {
 			return;
 		}
 		if (elf_sent_ || holding()) {
-			begin_wait(true); // started already this launch, or a newer one was seen or is coming: wait for it, do not send
+			begin_wait(true); // started already this launch, or a newer one was seen: wait for it, do not send
 			return;
 		}
 		status_.state = DaemonState::Starting;

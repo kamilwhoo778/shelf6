@@ -119,14 +119,6 @@ void Worker::add_result(ActionResult result) {
 		results_.erase(results_.begin(), results_.begin() + (results_.size() - kMaxResults));
 }
 
-void Worker::service_restarting() {
-	{
-		std::lock_guard<std::mutex> lock(mutex_);
-		hold_start_ = true;
-	}
-	wake_.notify_all();
-}
-
 // A restart of the service starts its job numbers again at 1: say so once, and let go of what was read before it
 void Worker::note_boot(const DaemonStatus &status) {
 	if (status.state != DaemonState::Connected)
@@ -457,15 +449,7 @@ int Worker::step() {
 		do_retry = retry_;
 		refresh_ = retry_ = false;
 	}
-	bool do_hold;
-	{
-		std::lock_guard<std::mutex> lock(mutex_);
-		do_hold = hold_start_;
-		hold_start_ = false;
-	}
 	int64_t now = clock_.now_ms();
-	if (do_hold)
-		supervisor_.hold_start();
 	if (do_retry)
 		supervisor_.retry();
 	if (do_refresh) {

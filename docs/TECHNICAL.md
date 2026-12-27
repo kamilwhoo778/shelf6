@@ -41,7 +41,7 @@ and every call it makes is in this table, with the tests, ShadowMountPlus's use 
 | `GET jobs`, `POST jobs/<action>` | the queue: pause, resume, cancel, remove, retry, password, move |
 | `GET/POST settings`, `GET space`, `GET dirs`, `POST mkdir` | settings, the room on a drive (see *Disk space*) and the folder picker |
 | `GET installs`, `GET installs/destinations`, `GET installs/icon`, `GET installs/art`, `POST installs/add`, `POST installs/cancel`, `POST installs/dismiss`, `POST installs/delete`, `POST installs/rescan` | the Install screen (see *Installing finished downloads*) |
-| `GET/POST update` | the service's own update check and install through Payload Manager |
+| `GET update` | whether a newer release is out (the app itself uses `title/update`) |
 | `GET/POST title/update` | the title's update (see *Title updates*) |
 | `GET log`, `GET sha256`, `POST quit` | diagnostics: the log tail, a file's checksum, and `quit` (stops a running copy; a new copy asks an old server on the legacy port this) |
 
@@ -59,8 +59,9 @@ redirect to the file (the download follows it, checking each address). GitLab's 
 checksum is the content of its `PPSA83626.zip.sha256` asset (`<64 hex>  PPSA83626.zip`), or, when a release has no such
 asset, the package's line in its `SHA256SUMS` asset; its size is asked of the server with a HEAD request before the
 download. A release's assets are never replaced or re-uploaded after it is published, so the published checksums stay
-valid. The service itself is installed by Payload Manager from its catalog (`payloads.json`, which carries the ELF's
-checksum), not by the app.
+valid. The service has no update of its own in the app: the title carries it and replaces an older one that runs, so a
+title update brings the new service. A copy that Payload Manager loads at start is updated there, from its catalog
+(`payloads.json`, which carries the ELF's checksum).
 On the console the live title is `/data/homebrew/PPSA83626`; during an update the service also makes
 `.PPSA83626.staged` and keeps `.PPSA83626.previous`.
 
@@ -383,7 +384,7 @@ from the home screen.
 `pid`, `port`, `mode`, `uptime_s` and `title_seen_ms_ago`. Any request that carries `X-Debrid-Manager-Title: <version>`
 updates the time the title was last seen; `title_seen_ms_ago` is -1 when none ever arrived. The service treats the
 title as running while such a request is still being answered (however long that takes: the title waits up to 20 s on
-a provider and 5 minutes for a service update, and sends nothing else on that connection) and for 5 seconds after the
+a provider, and sends nothing else on that connection) and for 5 seconds after the
 latest one began or ended. The title also sends `GET /api/health` with the header every 2 seconds from a thread of its
 own, so a slow provider call never looks like a closed title. `health` also carries `boot_id`, which is new for every
 start of the service: the title forgets what it knows about jobs when it changes (job numbers start again at 1).
@@ -392,7 +393,8 @@ start of the service: the title forgets what it knows about jobs when it changes
 
 The full-screen title (`PPSA83626`) cannot replace its own files while it runs, so the service installs a new one
 from the release asset `PPSA83626.zip` (`src/titleupdate.c`). Release data comes from the same GitLab call and
-6-hour cache as the update check (`src/update.c`).
+6-hour cache as the update check (`src/update.c`). The title asks with `?fresh=1` every time it starts and, when a newer
+version can be installed, shows a question with **Update now** and **Not now** (`core/update_prompt.hpp`), once per start.
 
 `GET /api/title/update` (`?fresh=1` asks GitLab again, `?cached=1` never does; the title uses it to poll progress):
 

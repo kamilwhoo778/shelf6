@@ -61,7 +61,7 @@ The title should first query a small daemon health/protocol endpoint. If the dae
 
 As built, the title follows these rules around the service (`core/daemon.cpp`, `core/worker.cpp`):
 
-- It never sends its bundled ELF over a service that is newer, or while a newer one is still expected. It remembers the highest version it has seen. After the service installs an update and restarts itself, the title waits (30 s) for the service to come back and does not send its own ELF in that gap.
+- It never sends its bundled ELF over a service that is newer. It remembers the highest version it has seen.
 - A service that speaks another protocol than the title is not used. The title stops with a plain message that says both versions and asks for the newest release of both. An older service is still replaced.
 - A separate heartbeat thread calls `GET /api/health` every two seconds, so the service keeps seeing the title as open while one of the title's own requests is slow.
 - `GET /api/health` carries a boot id. When it changes, the service restarted: the title drops everything it held about jobs and installs (download history, speed graph, toasts, confirmations, the install watcher) and reads it again.

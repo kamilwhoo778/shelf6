@@ -31,9 +31,6 @@ public:
 	virtual void refresh() {}
 	// After a failure: look for the service again
 	virtual void retry() {}
-	// The service accepted its own update and restarts as a newer version: the title must not start its bundled (older) one
-	// in the gap
-	virtual void service_restarting() {}
 };
 
 // The real thing: LoopbackNet and the steady clock under a Worker thread, started here and stopped on destruction.
@@ -49,7 +46,6 @@ public:
 	void set_installs_wanted(bool wanted) override { worker_.set_installs_wanted(wanted); }
 	void refresh() override { worker_.refresh(); }
 	void retry() override { worker_.retry(); }
-	void service_restarting() override { worker_.service_restarting(); }
 
 private:
 	LoopbackNet net_;
@@ -95,14 +91,12 @@ public:
 	void set_installs_wanted(bool wanted) override { installs_wanted = wanted; }
 	void refresh() override { refreshes++; }
 	void retry() override { retries++; }
-	void service_restarting() override { restarting_notices++; }
 
 	std::vector<Request> submitted;
 	bool downloads_open = false;
 	bool installs_wanted = false;
 	int refreshes = 0;
 	int retries = 0;
-	int restarting_notices = 0;
 
 private:
 	struct Step {

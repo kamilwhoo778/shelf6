@@ -498,49 +498,6 @@ TEST(supervisor_a_newer_service_that_never_comes_back_fails_without_sending) {
 	CHECK(net.sent.empty()); // still nothing sent: the newer one was seen this launch
 }
 
-TEST(supervisor_a_service_update_in_progress_holds_the_start_for_30_seconds) {
-	FakeNet net;
-	FakeClock clock;
-	net.service(8089, "2.0.0"); // the same version as the bundled one: it is being replaced by 2.1.0
-	Supervisor s(net, clock, config());
-	s.tick();
-	CHECK_EQ(name_of(s), std::string("connected"));
-	s.hold_start();
-	net.gone(8089);
-	for (int i = 0; i < 3; i++) { clock.t += 2000; s.tick(); }
-	s.tick();
-	CHECK_EQ(name_of(s), std::string("waiting"));
-	clock.t += 20000; // longer than the usual 15 s: the hold gives it until 30 s
-	s.tick();
-	CHECK_EQ(name_of(s), std::string("waiting"));
-	CHECK(net.sent.empty());
-	net.service(8089, "2.1.0");
-	s.tick();
-	CHECK_EQ(name_of(s), std::string("connected"));
-	CHECK(net.sent.empty());
-}
-
-TEST(supervisor_the_hold_ends_after_30_seconds_and_then_the_bundled_service_starts) {
-	FakeNet net;
-	FakeClock clock;
-	net.service(8089, "2.0.0");
-	Supervisor s(net, clock, config());
-	s.tick();
-	s.hold_start();
-	net.gone(8089);
-	for (int i = 0; i < 3; i++) { clock.t += 2000; s.tick(); }
-	s.tick();
-	clock.t += 30000;
-	s.tick();
-	CHECK_EQ(name_of(s), std::string("failed"));
-	CHECK(net.sent.empty());
-	s.retry();
-	s.tick();
-	CHECK_EQ(name_of(s), std::string("starting")); // nothing came: the service the title carries starts
-	s.tick();
-	CHECK_EQ(net.sent.size(), (size_t)1);
-}
-
 // ---------- the final review: the protocol ----------
 
 // ---------- loader help: with no payload loader the supervisor keeps looking, by itself, every 2 s ----------

@@ -111,12 +111,7 @@ void add_int(FormFields &form, const char *name, int value) {
 Request health() { return get_request("health"); }
 Request status() { return get_request("status", kLongTotalMs); } // the first call asks each provider who the user is
 
-Request update_check(bool fresh) { return get_request(fresh ? "update?fresh=1" : "update", kLongTotalMs); }
-Request update_install() { return post_request("update", {}, 5 * 60 * 1000); }
-
-Request title_update_info(bool fresh, bool cached) {
-	return get_request(cached ? "title/update?cached=1" : fresh ? "title/update?fresh=1" : "title/update", cached ? kDefaultTotalMs : kLongTotalMs);
-}
+Request title_update_progress() { return get_request("title/update?cached=1", kDefaultTotalMs); }
 Request title_update_start() { return post_request("title/update", {}, kLongTotalMs); }
 
 Request list(const std::string &kind, int limit, int offset, bool fresh) {
@@ -142,6 +137,8 @@ static Request in_own_lane(Request r) {
 	r.own_lane = true;
 	return r;
 }
+// Made at every start: a GitLab that is slow to answer must not hold up the libraries
+Request title_update_check() { return in_own_lane(get_request("title/update?fresh=1", kLongTotalMs)); }
 Request web_status(const std::string &id) { return in_own_lane(post_request("browse/web-status", {{"id", id}}, kLongTotalMs)); }
 Request browse_hoster(const std::string &provider, const std::string &url, bool cache) {
 	return in_own_lane(post_request(cache ? "browse/web-cache" : "browse/hoster", {{"provider", provider}, {"url", url}}, kSearchAddTotalMs));

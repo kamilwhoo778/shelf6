@@ -104,7 +104,7 @@ struct SectionContext {
 	// debrid-manager: Task 8. The title's own preferences (Reduce motion, and the library's provider, sort and quick
 	// filters): sections read them when they open and write the ones they own; the shell saves them when they settle
 	Preferences &prefs;
-	// What Settings > Service and updates > "Debrid Manager title" asks (Task 9 supplies the real one)
+	// What the update card in Settings > Service and updates asks (Task 9 supplies the real one)
 	TitleUpdater &title_update;
 	// The title's own folder ("/app0" on the console): the notices and the release notes are read from it
 	const std::string &app_root;
@@ -206,6 +206,8 @@ public:
 	virtual void open_accounts(SectionId provider) {}
 	// debrid-manager: Task 9. The title was updated since What's new was last shown: the release notes open (Settings only)
 	virtual void open_whats_new() {}
+	// "Update now" was chosen in the question at the start: the update's card has the pad (Settings only)
+	virtual void open_update() {}
 	// debrid-manager: Task 10b. A finished download's Install button: open on the items of that download (Install section only)
 	virtual void open_install(int job_id) {}
 };

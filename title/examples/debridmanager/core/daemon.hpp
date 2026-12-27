@@ -123,9 +123,6 @@ struct SupervisorConfig {
 	int start_timeout_ms = kStartTimeoutMs;
 	int lost_after_misses = 3; // answers missed in a row before a connected service counts as gone
 	int protocol = kProtocol;  // the protocol this title speaks (the service's DM_PROTOCOL): another one is not used
-	// After the service was asked to restart as a newer version (hold_start), the bundled ELF is not sent for this long:
-	// the service is briefly absent while the new copy takes over, and sending the older bundled one then would win
-	int hold_start_ms = 30000;
 	// Failed because no payload loader answers: look again this often, for the loader and for a service that appeared by itself
 	int loader_watch_ms = kLoaderWatchMs;
 };
@@ -154,8 +151,6 @@ public:
 	void tick();
 	// After a failure: look again. A service already started or replaced this launch is not sent again.
 	void retry();
-	// The service is being replaced by a newer one (its own update): wait for it instead of starting the bundled one
-	void hold_start();
 
 	DaemonState state() const { return status_.state; }
 	const DaemonStatus &status() const { return status_; }
@@ -179,7 +174,7 @@ private:
 	void connect(const Scan &s);
 	bool incompatible(const Health &h) const { return h.protocol != config_.protocol; }
 	void fail_incompatible(const Health &h);
-	// Do not send the bundled ELF: a newer service was seen this launch, or one is being installed
+	// Do not send the bundled ELF: a newer service was seen this launch
 	bool holding() const;
 	void begin_wait(bool lost);
 	void do_send(bool replacing);
@@ -197,7 +192,6 @@ private:
 	bool waiting_for_replacement_ = false;
 	bool lost_ = false;
 	std::string highest_seen_;   // the newest service version that answered this launch
-	int64_t hold_until_ms_ = 0;
 	int64_t deadline_ms_ = 0;
 	int64_t next_watch_ms_ = 0;
 	int misses_ = 0;

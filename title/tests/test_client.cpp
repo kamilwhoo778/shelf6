@@ -22,8 +22,6 @@ TEST(api_reads) {
 	CHECK_EQ(api::jobs().path, std::string("jobs"));
 	CHECK_EQ(api::streams().path, std::string("streams"));
 	CHECK_EQ(api::settings().path, std::string("settings"));
-	CHECK_EQ(api::update_check(false).path, std::string("update"));
-	CHECK_EQ(api::update_check(true).path, std::string("update?fresh=1"));
 	CHECK_EQ(api::list("torrents", 50, 100, false).path, std::string("list?kind=torrents&limit=50&offset=100"));
 	CHECK_EQ(api::list("webdl", 1000, 0, true).path, std::string("list?kind=webdl&limit=1000&offset=0&fresh=1"));
 	CHECK_EQ(api::rd_torrents(2, 100).path, std::string("rd/torrents?limit=100&page=2"));
@@ -81,19 +79,15 @@ TEST(api_posts) {
 	CHECK(r.post);
 	CHECK_EQ(r.path, std::string("mkdir"));
 	CHECK_EQ(form_text(r), std::string("path=%2Fdata%2Fnew+folder"));
-	r = api::update_install();
-	CHECK(r.post);
-	CHECK_EQ(r.path, std::string("update"));
-	CHECK(r.form.empty());
-	CHECK(r.total_ms > 60000); // the service downloads and checks the release before it answers
 }
 
 TEST(api_title_update) {
-	Request r = api::title_update_info(false, false);
+	Request r = api::title_update_check();
 	CHECK(!r.post);
-	CHECK_EQ(r.path, std::string("title/update"));
-	CHECK_EQ(api::title_update_info(true, false).path, std::string("title/update?fresh=1"));
-	r = api::title_update_info(true, true);   // a progress poll never asks GitLab, whatever else is set
+	CHECK_EQ(r.path, std::string("title/update?fresh=1"));
+	CHECK(r.own_lane);   // it is made at the start: a GitLab that does not answer must not hold up the libraries
+	r = api::title_update_progress();   // a progress poll never asks GitLab
+	CHECK(!r.post);
 	CHECK_EQ(r.path, std::string("title/update?cached=1"));
 	CHECK(r.total_ms <= 5000);
 	r = api::title_update_start();

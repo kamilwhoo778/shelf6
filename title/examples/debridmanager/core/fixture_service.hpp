@@ -11,8 +11,8 @@
 //   pm/folder                        -> pm-root.json;  pm/folder?id=X -> pm-folder-X.json
 //   pm/transfers                     -> pm-transfers.json
 //   settings -> settings.json, space?... -> space.json, POST download / install -> {"ok":true}
-//   (Task 8) signin?provider= -> signin-idle.json, POST signin -> signin-waiting.json, update[?fresh=1] -> update-current.json,
-//   POST update -> update-started.json, POST settings -> settings.json, dirs?path=/a/b -> dirs-a_b.json (the path with / as _),
+//   (Task 8) signin?provider= -> signin-idle.json, POST signin -> signin-waiting.json,
+//   POST settings -> settings.json, dirs?path=/a/b -> dirs-a_b.json (the path with / as _),
 //   dirs (no path) -> dirs-data.json, POST mkdir -> {"ok":true}
 //   (Task 10b) installs -> installs-ready.json, installs/destinations -> installs-destinations.json,
 //   installs/icon?path=/a/b/Name -> icon-Name.png, installs/art?path=/a/b/Name&kind=pic1 -> art-Name-pic1.png (binary answers;
@@ -287,14 +287,10 @@ private:
 				return "signin-waiting.json";
 			if (starts("settings"))
 				return "settings.json";
-			if (starts("update"))
-				return "update-started.json";
 			return std::string();
 		}
 		if (starts("signin"))
 			return "signin-idle.json";
-		if (starts("update"))
-			return "update-current.json";
 		if (starts("dirs")) {
 			std::string path = decode(query(p, "path"));
 			while (path.size() > 1 && path.back() == '/')

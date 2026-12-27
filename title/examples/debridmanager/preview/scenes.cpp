@@ -422,21 +422,14 @@ SceneSetup settings_page(const SceneEnv &env) { return settings_scene(env, "stat
 SceneSetup settings_downloads_no_smp(const SceneEnv &env) {
 	return settings_scene(env, "status-accounts.json", SectionId::Settings, [&env](FixtureService &s) { s.body("installs", env.read_fixture("installs-no-smp.json")); });
 }
-SceneSetup settings_service_page(const SceneEnv &env) {
-	return settings_scene(env, "status-accounts.json", SectionId::Settings, [&env](FixtureService &s) {
-		const std::string newer = env.read_fixture("update-newer.json");
-		s.body("update", newer);
-	});
-}
-
 // debrid-manager: Task 9. Settings > Service and updates with the title's own update in one state: the service answers GET and POST
-// title/update with the fixture. The pad focuses the title's card (three rows down from the tabs).
-SceneSetup title_update_scene(const SceneEnv &env, const char *fixture) {
-	return settings_scene(env, "status-accounts.json", SectionId::Settings, [&env, fixture](FixtureService &s) {
-		s.body("update", env.read_fixture("update-current.json"));
-		s.body("title/update", env.read_fixture(fixture));
-	});
+// title/update with the fixture. The pad focuses the update's card (the first row under the tabs). A fixture with a newer version brings
+// up the question at the start first: its scenes answer it.
+SceneSetup title_update_scene(const SceneEnv &env, const char *fixture, std::optional<SectionId> section = SectionId::Settings) {
+	return settings_scene(env, "status-accounts.json", section, [&env, fixture](FixtureService &s) { s.body("title/update", env.read_fixture(fixture)); });
 }
+SceneSetup update_prompt_scene(const SceneEnv &env) { return title_update_scene(env, "title-update-available.json", SectionId::TorBox); }
+SceneSetup settings_update_current(const SceneEnv &env) { return title_update_scene(env, "title-update-current.json"); }
 SceneSetup settings_update_available(const SceneEnv &env) { return title_update_scene(env, "title-update-available.json"); }
 SceneSetup settings_update_progress(const SceneEnv &env) { return title_update_scene(env, "title-update-downloading.json"); }
 SceneSetup settings_update_ready(const SceneEnv &env) { return title_update_scene(env, "title-update-ready.json"); }
@@ -738,11 +731,14 @@ SceneSetup downloads_deleting(const SceneEnv &env) { return downloads_history(en
 	DM_SCENE("settings-downloads-no-smp", "Settings > Downloads without ShadowMountPlus: Install automatically says it needs it", "cross,up,right,down,down,down,down,down,down,wait32", settings_downloads_no_smp) \
 	DM_SCENE("folder-picker", "The folder picker: drives, breadcrumbs, folders and the files already in this one (dimmed)", "cross,up,right,down,cross", settings_page) \
 	DM_SCENE("settings-display", "Settings > Display: Reduce motion", "cross,up,right,right,down", settings_page) \
-	DM_SCENE("settings-service", "Settings > Service and updates: the service's version, port and uptime, a newer release, and the title's own update", "cross,up,right,right,right,down,down,down", settings_service_page) \
-	DM_SCENE("settings-update-available", "Settings > Service and updates: Debrid Manager 2.1.0 is available, Update now focused", "cross,up,right,right,right,down,down,down", settings_update_available) \
-	DM_SCENE("settings-update-progress", "The title update downloading: the phase in words, 12.0 MB of 28.8 MB and the amber filament", "cross,up,right,right,right,down,down,down", settings_update_progress) \
-	DM_SCENE("settings-update-ready", "The update is ready: Close Debrid Manager to finish the update", "cross,up,right,right,right,down,down,down", settings_update_ready) \
-	DM_SCENE("settings-update-failed", "Update now was pressed and the service refused the download: the reason in words and Try again", "cross,up,right,right,right,down,down,down,cross,wait6", settings_update_failed) \
+	DM_SCENE("update-prompt", "A newer version is out when the app starts: the question over the library, Update now focused", "wait10", update_prompt_scene) \
+	DM_SCENE("update-prompt-accepted", "Update now in that question: Settings > Service and updates opens on the update's card", "wait10,cross,wait8", update_prompt_scene) \
+	DM_SCENE("update-prompt-declined", "Not now in that question: the library, with the pad on the list on the left", "wait10,right,cross,wait8", update_prompt_scene) \
+	DM_SCENE("settings-service", "Settings > Service and updates: the app is up to date, then the service's version, port and uptime", "cross,up,right,right,right,down", settings_update_current) \
+	DM_SCENE("settings-update-available", "Settings > Service and updates: Debrid Manager 2.1.0 is available, Update now focused", "wait10,circle,wait8,cross,up,right,right,right,down", settings_update_available) \
+	DM_SCENE("settings-update-progress", "The title update downloading: the phase in words, 12.0 MB of 28.8 MB and the amber filament", "cross,up,right,right,right,down", settings_update_progress) \
+	DM_SCENE("settings-update-ready", "The update is ready: Close Debrid Manager to finish the update", "cross,up,right,right,right,down", settings_update_ready) \
+	DM_SCENE("settings-update-failed", "Update now at the start, and the download failed its check: the card says why, and Try again", "wait10,cross,wait12", settings_update_failed) \
 	DM_SCENE("settings-about", "Settings > About: the version, What's new and Licences", "cross,up,right,right,right,right,down", settings_page) \
 	DM_SCENE("settings-whatsnew", "About > What's new: the release notes in a scrollable panel", "cross,up,right,right,right,right,down,cross", settings_page) \
 	DM_SCENE("settings-licences", "About > Licences: the staged notices in a scrollable panel", "cross,up,right,right,right,right,down,down,cross", settings_page) \
