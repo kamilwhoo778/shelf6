@@ -2,7 +2,8 @@ Debrid Manager 2.4.0
 
 - Press Square in Browse to refresh the catalogs and see PSVR and PSVR2 games.
 - Filter GFS links by service. Choose each part of a multipart release in order.
+- Thanks to @Desesperado3 and GFS for helping expand Browse.
 - Use View files to download a file or stream an eligible package to the installer.
-- TorBox and Premiumize GoFile links go to your library first. Browse checks TorBox again after three seconds.
+- TorBox adds links to your library first and checks again after three seconds. Premiumize queues GoFile links.
 - Browse shows cache progress for each service and retries incomplete batches.
 - More PlayStation and IGDB covers now load in Browse.
