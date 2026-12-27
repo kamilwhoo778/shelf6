@@ -9,7 +9,7 @@ Debrid Manager is a full-screen app on the PS5 home screen. You use it with the 
 Have a jailbroken PS5 with these running:
 
 - a **payload loader** that accepts ELF files on port 9021 (for example elfldr or etaHEN). The app uses it to start the background service, and the service uses it to install packages, so the loader must be running before you open the app. After a console restart, start the loader first.
-- **ShadowMountPlus**, which puts homebrew titles from `/data/homebrew` on the home screen. The Install screen uses it too. Without it, `.pkg` files can still be installed through the console's own installer, but game folders and disk images need it.
+- **ShadowMountPlus or Kraken Mount**, which puts homebrew titles from `/data/homebrew` on the home screen. The Install screen uses it too. Without it, `.pkg` files can still be installed through the console's own installer, but game folders and disk images need it.
 
 You also need a network connection and at least one TorBox, Real-Debrid, Premiumize or AllDebrid account. A phone is handy for approving the sign-in, but nothing is typed or opened on it except the code.
 
@@ -28,7 +28,7 @@ You also need a network connection and at least one TorBox, Real-Debrid, Premium
    ```
 
    Many clients have a command line or a "raw command" box for this; in a plain `ftp` client the command is `quote SITE CHMOD 755 <path>`.
-5. Let ShadowMountPlus pick it up, for example by starting it again or asking it to scan. **Debrid Manager** appears on the home screen.
+5. Let your mounter pick it up, for example by starting it again or asking it to scan. **Debrid Manager** appears on the home screen.
 
 The service, `debrid-manager.elf`, is inside the app. You do not send it to the console yourself. If you used an older Debrid Manager payload and Payload Manager still loads it automatically, update that entry from the current catalog (see [No payload loader](#no-payload-loader)) or turn its autoload off: the app starts its own service.
 

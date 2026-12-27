@@ -421,7 +421,15 @@ is not started over it, and the new version is simply installed. Host builds rea
 `DEBRID_SMP_PORT`, `DEBRID_TITLE_WAIT_MS`, `DEBRID_TEST_GITLAB_ONLY` (applies the console's gitlab.com-only rule to the release's
 files) and `DEBRID_TEST_TITLE_FAIL_*` files that make a step fail, for the tests.
 
-## Installing finished downloads (ShadowMountPlus)
+## Installing finished downloads
+
+**Kraken Mount.** The v1 version response on loopback port 10101 identifies Kraken by `kraken_mount_version`. The existing `smp` object includes `mounter` (`kraken`, `shadowmountplus` or empty). Kraken uses local discovery, the console queue for manual and automatic PKGs, and its native API on loopback port 8097 (`DEBRID_KRAKEN_PORT` on host). `pkg_install` describes the SMP queue only.
+
+Only local mounted drives from `GET /api/state` are offered. The service uses `POST /api/files/mkdir` and non-replacing `POST /api/files/job` copies into homebrew. It follows the copy by operation, paths and job ID. Kraken has no job-specific cancel, so the Files tab handles cancellation. Direct images use `POST /api/scanpath` for the dedicated installations folder. The v1 scan wakes discovery. Only a ready, registered, mounted, present entry with the matching folder or image path counts. Paused scans suspend the registration timeout. The updater checks the new version and the mounted directory before automatic relaunch.
+
+Before cleanup the service checks Kraken’s state, scan settings, install lists and active file job. Unknown ownership keeps the files. A previously detected Kraken installation can therefore require starting Kraken again before removing a package.
+
+### ShadowMountPlus
 
 **Direct disk images.** For a single image selected in Browse, Search or a provider library, `POST installs/image` uses the ordinary file download fields with the selected drive's `image_path` from `GET installs/destinations?images=1`. The open picker refreshes every two seconds and follows the selected path. Losing that path requires choosing a drive again. The service checks the listed destinations against the current local mounts before offering them and checks the mount again at transfer time. Internal images go in `/data/debrid-manager/installations`. M.2 and USB images go in `data/debrid-manager/installations` under the mount point. Each transfer uses the resumable downloader and a temporary file on that drive. After a size check and rename, the download worker asks ShadowMountPlus to register the image via `manual/add`. A failed registration can be retried from Downloads using the saved file. Direct image jobs stay outside ordinary download cleanup and installation discovery. Registration acknowledges the source and requests a scan. The scan determines whether the game can be mounted.
 

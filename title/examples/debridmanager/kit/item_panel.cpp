@@ -476,7 +476,7 @@ void ItemPanel::refresh_image_drives() {
 		next.known = true;
 		if (next.drives.empty())
 			next.error = !r.reply.error.empty() ? r.reply.error : !next.available ?
-			             "Start ShadowMountPlus to register disk images." : "No writable drives available. Check the drive and ShadowMountPlus.";
+			             "Start ShadowMountPlus or Kraken Mount to register disk images." : "No writable drives available. Check the drive and mounter.";
 		drive_ = inst::follow_drive(drives_, drive_, next);
 		drives_ = std::move(next);
 	});
@@ -538,7 +538,7 @@ void ItemPanel::draw_image(const SectionDraw &d) const {
 	paint.heading("Install disk image", x, box.y + 65, 38, k.text);
 	paint.body(plan_.size > 0 ? format_bytes(plan_.size) : "Size unknown", x + w, box.y + 63, 26, k.accent, Align::right);
 	hui::ui::text(list, fonts.semibold, util::fitted(fonts.semibold, plan_.title, 28, w), x, box.y + 115, 28, k.text);
-	hui::ui::paragraph(list, fonts.regular, "The image downloads directly to this drive. ShadowMountPlus adds it to your library when complete. Keep the drive connected to play.",
+	hui::ui::paragraph(list, fonts.regular, "The image downloads directly to this drive. Your mounter adds it to the library after the download. Keep the drive connected to play.",
 	                   x, box.y + 158, 25, w, 33, k.muted, 2);
 	if (!count) {
 		hui::ui::paragraph(list, fonts.semibold, drives_.known ? drives_.error : "Finding installation drives…",

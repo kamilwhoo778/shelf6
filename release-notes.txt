@@ -1,4 +1,7 @@
-Debrid Manager 2.2.9
+Debrid Manager 2.3.0
 
-- Browse checks up to 1,000 releases at a time on TorBox and Premiumize, so cached results appear sooner.
-- Browse and Search handle large TorBox file lists faster.
+- Use Kraken Mount or ShadowMountPlus. Install shows the active mounter and version.
+- With Kraken Mount, the console installs packages, including automatic installs.
+- Add folders and disk images with Kraken Mount. If scanning pauses, close Debrid Manager and any running game.
+- Cleanup keeps packages that Kraken Mount may still need.
+- After an update, Debrid Manager waits for Kraken Mount to mount the new version before reopening.

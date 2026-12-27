@@ -21,6 +21,7 @@
 //                  was open when the update was asked for and was open until the swap (see job.launch)
 // A crash during the swap leaves live missing and previous present: at the next start previous is renamed back.
 #include "app.h"
+#include "kraken.h"
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -688,6 +689,7 @@ void titleupdate_init(void) {
 typedef struct {
     char zip_url[512], sha_url[512], sums_url[512], tag[64];
     long long size;
+    int kraken;
     int launch; // start the title once it is installed: it was open when the update was asked for (and still is at the swap)
 } job;
 
@@ -811,7 +813,9 @@ static void *job_main(void *arg) {
     char err[400] = "";
     paths();
     int rc = run_job(j, err, sizeof err);
-    int launch = j->launch;
+    int launch = j->launch, kraken = j->kraken;
+    char expected[64];
+    snprintf(expected, sizeof expected, "%s", j->tag);
     free(j);
     pthread_mutex_lock(&g_fs_lock);
     if (exists(g_staged)) remove_tree(g_staged);
@@ -828,13 +832,42 @@ static void *job_main(void *arg) {
     }
     set_phase("rescanning", 0, 0);
     char warning[300] = "";
-    if (!smp_scan()) {
-        plat_log("title update: ShadowMountPlus did not answer");
-        snprintf(warning, sizeof warning, "ShadowMountPlus did not answer, so the new title may show up after its next scan.");
+    int scanned = smp_scan();
+    if (kraken || km_active()) {
+        // Kraken may still be serving the old directory after the swap.
+        // Never relaunch that mount, even if the scan request succeeded.
+        int ready = 0;
+        int64_t until = plat_now_ms() + 90000;
+        while (!httpd_stopped() && plat_now_ms() < until) {
+            char why[240];
+            int result = km_registered(g_live, APP_TITLE_ID, expected, why, sizeof why);
+            if (result == KM_READY) {
+#ifdef __PROSPERO__
+                struct stat live, mounted;
+                ready = !stat(g_live, &live) && !stat("/system_ex/app/" APP_TITLE_ID, &mounted) &&
+                        live.st_ino == mounted.st_ino;
+#else
+                ready = 1;
+#endif
+                if (ready) break;
+            }
+            if (result == KM_ERROR) break;
+            plat_sleep_ms(2000);
+        }
+        if (!ready) {
+            launch = 0;
+            snprintf(warning, sizeof warning, "Update saved. Wait for Kraken Mount to register the new version before opening Debrid Manager.");
+        }
+    } else {
+        if (!scanned) {
+            plat_log("title update: ShadowMountPlus did not answer");
+            snprintf(warning, sizeof warning, "ShadowMountPlus did not answer, so the new title may show up after its next scan.");
+        }
+        plat_sleep_ms(1500);
     }
-    plat_sleep_ms(1500); // it mounts the new folder in the background
     int launched = !launch;
-    if (!launch) plat_log("title update: the title was not open when the update was asked for, so it is not started; the new version is installed");
+    if (!launch && warning[0]) plat_log("title update: no automatic relaunch. %s", warning);
+    else if (!launch) plat_log("title update: the title was not open when the update was asked for, so it is not started; the new version is installed");
     else launched = launch_title() == 0;
     for (int tries = 1; !launched && tries < 8 && !httpd_stopped(); tries++) {
         plat_sleep_ms(1500);
@@ -936,6 +969,7 @@ int titleupdate_start(char *err, size_t elen) {
         return say(err, elen, "Debrid Manager is installed in another folder (%s). Move it to %s, or remove that copy, and try again.", where, g_live);
     job *j = calloc(1, sizeof *j);
     if (!j) return say(err, elen, "Out of memory.");
+    j->kraken = km_active();
     j->launch = title_running(); // the title is open now (the request that asked for this came from it, as a rule)
     snprintf(j->zip_url, sizeof j->zip_url, "%s", rel.zip_url);
     snprintf(j->sha_url, sizeof j->sha_url, "%s", rel.sha_url);

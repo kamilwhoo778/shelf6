@@ -534,7 +534,7 @@ void SettingsSection::build_rows(const Snapshot &snapshot) {
 		toggle(Id::DlDeleteArchives, "Delete archives after successful unpacking", "Only removes archives after their contents have been extracted.", s.delete_archives);
 		add_header("Installing");
 		toggle(Id::DlAutoInstall, "Install automatically after download",
-		       "Packages that finish downloading go straight to the console's installer, even with this title closed. Needs ShadowMountPlus. Folders and images wait in Install.",
+		       "Packages that finish downloading go straight to the console's installer, even with this title closed. Needs ShadowMountPlus or Kraken Mount. Folders and images wait in Install.",
 		       s.auto_install, inst::smp_requirement(smp_, smp_answers_));
 		toggle(Id::DlDeleteAfterInstall, "Delete after successful installation",
 		       "The downloaded files are removed only once the installation is confirmed. A failed or unconfirmed one keeps them.", s.delete_after_install);

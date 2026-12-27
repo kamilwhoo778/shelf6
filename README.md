@@ -20,16 +20,16 @@ Debrid Manager is a full-screen app on the PS5 home screen. Sign in to your debr
 - **Sign in without typing.** Scan the QR code on the screen with a phone and approve it there.
 - **Downloads that keep going.** Download one file or a whole item. Downloads continue with the app closed. On the author's wired PS5 a 17.4 GB package finished in 190 seconds, about 91 MB/s, with the app closed. Your speed depends on the provider, your network and the storage you save to.
 - **Archives unpacked for you.** ZIP and RAR files are unpacked after the download, including multipart RAR, and the app asks for the password on screen when an archive needs one.
-- **An Install screen.** Finished downloads are listed with their icons. Packages (`.pkg`) go through the console's own installer. Game folders and disk images are added to your library through [ShadowMountPlus](https://github.com/drakmor/shadowMountPlus), and a game folder is made runnable when it is installed. The app checks free space and warns about a game that is already installed, an older version, or a patch without its base game.
+- **An Install screen.** Finished downloads are listed with their icons. Packages (`.pkg`) go through the console's own installer. Game folders and disk images are added to your library through ShadowMountPlus or Kraken Mount, and a game folder is made runnable when it is installed. The app checks free space and warns about a game that is already installed, an older version, or a patch without its base game.
 - **Install and clean up by themselves, if you want.** Two settings, both off by default: install packages automatically when they finish, and delete the downloaded files after the console confirms the install.
-- **Install disk images directly.** Choose Install on a .ffpkg, .exfat, .ffpfs or .ffpfsc file and select a connected drive. The list updates as drives are connected or removed. Follow it in Downloads. ShadowMountPlus registers the finished image where it was saved. Keep the drive connected to play. Triangle on a file still downloads it normally.
+- **Install disk images directly.** Choose Install on a .ffpkg, .exfat, .ffpfs or .ffpfsc file and select a connected drive. The list updates as drives are connected or removed. Follow it in Downloads. Your mounter registers the finished image where it was saved. Keep the drive connected to play. Triangle on a file still downloads it normally.
 - **Updates from inside the app.** Settings shows when a new version is out and installs it. What's new appears after an update.
 
 ## What you need
 
 - A jailbroken PS5 that runs homebrew, set up the usual way (kstuff or HEN). Firmware 14.00 to 14.42 needs version 2.2.2 or newer.
 - An ELF loader listening on port 9021, such as elfldr or etaHEN. The app uses it to start its background service, so it should be running before you open the app. If none answers, the app says so, offers a **Getting started** page and carries on by itself once one does. Payload Manager can load the service at start instead ([how](docs/GETTING-STARTED.md#no-payload-loader)).
-- [ShadowMountPlus](https://github.com/drakmor/shadowMountPlus). It puts the app on the home screen, and it is what installs game folders and disk images and does auto-install. Packages can still be installed through the console's installer without it.
+- **ShadowMountPlus or Kraken Mount** for the home screen, game folders, images and automatic package installs. Start one mounter at a time. Install shows its name and version. With Kraken Mount, close Debrid Manager when prompted so scanning can resume. Packages can also be installed manually through the console's installer without a mounter.
 - An account with TorBox, Real-Debrid, Premiumize or AllDebrid. The subscription is separate from this app.
 
 ## Install
@@ -45,7 +45,7 @@ Debrid Manager is a full-screen app on the PS5 home screen. Sign in to your debr
    SITE CHMOD 755 /data/homebrew/PPSA83626/assets/pkg-installer.elf
    ```
 
-4. Let ShadowMountPlus scan. **Debrid Manager** appears on the home screen. Open it, with the ELF loader running.
+4. Let ShadowMountPlus or Kraken Mount scan. **Debrid Manager** appears on the home screen. Open it, with the ELF loader running.
 
 [Getting started](docs/GETTING-STARTED.md) has the details, the first sign-in and what to do when coming from an earlier version. Coming from 2.0.0? The app has a new title ID, so 2.0.1 is installed by hand once as a new tile; delete the old one afterwards. [Using Debrid Manager](docs/USER-GUIDE.md) covers browsing, downloading, installing, storage and updates. After the first install, updates are made from inside the app.
 

@@ -293,7 +293,9 @@ Explanation explain(const Item &it) {
 		}
 		return e;
 	}
-	if (it.image_saved && it.failed)
+	if (it.image_saved && it.busy)
+		e = {"Registering image", "The image is saved.", it.note, "Keep the drive connected."};
+	else if (it.image_saved && it.failed)
 		e = {"Registration failed", "The image is saved.", it.note, "Retry registers the saved image without downloading it again."};
 	else if (it.image_install && it.complete)
 		e = {"Image registered", format_bytes(it.total), it.note, "Removing this entry keeps the image on its drive."};

@@ -52,7 +52,7 @@ struct Item {
 	std::string base_path;
 	std::string warning;
 	bool can_install = true;   // false: ShadowMountPlus cannot install this kind of source
-	std::string via;           // "shadowmountplus" or "console"
+	std::string via;           // "shadowmountplus", "kraken" or "console"
 	Cleanup cleanup = Cleanup::Off;
 	bool deleted_after_install = false;
 	bool confirmed = false;
@@ -67,6 +67,7 @@ struct Item {
 };
 
 struct Smp {
+	bool kraken = false;
 	bool known = false;
 	bool available = false;
 	std::string version;

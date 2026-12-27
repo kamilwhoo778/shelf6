@@ -1,5 +1,6 @@
-// Installing finished downloads through ShadowMountPlus (SMP), the homebrew on the console that has a JSON API on
-// loopback port 10101 (docs/api.md in its repository).
+// Installing finished downloads through ShadowMountPlus (SMP) or Kraken Mount.
+// Both expose /api/v1 on loopback port 10101. Kraken also uses its native
+// storage and library API on port 8097 (kraken.c).
 //
 // What this file does:
 //   1 detects SMP (version and its capabilities, cached 30 s) and sends it requests: one function builds every
@@ -17,6 +18,7 @@
 // keeps up to date. Locks: g_lock guards the tables here and is never held across an SMP request, a disk walk or a
 // call into dl.c (which has a lock of its own).
 #include "app.h"
+#include "kraken.h"
 
 #include <ctype.h>
 #include <curl/curl.h>
@@ -191,6 +193,35 @@ static size_t to_sink(char *p, size_t sz, size_t n, void *ud) {
     return sb_add(s->out, p, len) ? 0 : len;
 }
 
+int mount_http(const char *url, const char *arg, size_t cap, sbuf *out, int *over) {
+    CURL *c = curl_easy_init();
+    if (!c) return 0;
+    sink s = {out, cap, 0};
+    struct curl_slist *h = NULL;
+    if (arg) h = curl_slist_append(h, "Content-Type: application/json");
+    h = curl_slist_append(h, "Connection: close");
+    curl_easy_setopt(c, CURLOPT_URL, url);
+    curl_easy_setopt(c, CURLOPT_NOPROXY, "*");
+    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(c, CURLOPT_FORBID_REUSE, 1L);
+    curl_easy_setopt(c, CURLOPT_HTTPHEADER, h);
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 1000L);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT, 10L);
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, to_sink);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, &s);
+    if (arg) {
+        curl_easy_setopt(c, CURLOPT_POST, 1L);
+        curl_easy_setopt(c, CURLOPT_POSTFIELDS, arg);
+    }
+    CURLcode rc = curl_easy_perform(c);
+    long code = 0;
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+    curl_slist_free_all(h);
+    curl_easy_cleanup(c);
+    if (over) *over = s.over;
+    return rc == CURLE_OK ? (int)code : 0;
+}
+
 static int smp_port(void) {
     int port = SMP_PORT;
 #ifndef __PROSPERO__
@@ -216,38 +247,13 @@ static void smp_call(const char *endpoint, int get, const char *arg, size_t cap,
     }
     char url[4400];
     snprintf(url, sizeof url, "http://127.0.0.1:%d/api/v1/%s%s%s", smp_port(), endpoint, get ? "?" : "", get && arg ? arg : "");
-    CURL *c = curl_easy_init();
-    if (!c) {
-        snprintf(r->error, sizeof r->error, "could not start a request");
+    int over = 0;
+    int code = mount_http(url, get ? NULL : arg ? arg : "{}", cap, &r->body, &over);
+    if (!code) {
+        snprintf(r->error, sizeof r->error, over ? "ShadowMountPlus sent too much" : "ShadowMountPlus did not answer");
         return;
     }
-    sink s = {&r->body, cap, 0};
-    struct curl_slist *h = NULL;
-    if (!get) h = curl_slist_append(h, "Content-Type: application/json");
-    h = curl_slist_append(h, "Connection: close");
-    curl_easy_setopt(c, CURLOPT_URL, url);
-    curl_easy_setopt(c, CURLOPT_NOPROXY, "*");
-    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(c, CURLOPT_FORBID_REUSE, 1L);
-    curl_easy_setopt(c, CURLOPT_HTTPHEADER, h);
-    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 1000L);
-    curl_easy_setopt(c, CURLOPT_TIMEOUT, 10L);
-    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, to_sink);
-    curl_easy_setopt(c, CURLOPT_WRITEDATA, &s);
-    if (!get) {
-        curl_easy_setopt(c, CURLOPT_POST, 1L);
-        curl_easy_setopt(c, CURLOPT_POSTFIELDS, arg ? arg : "{}");
-    }
-    CURLcode rc = curl_easy_perform(c);
-    long code = 0;
-    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
-    curl_slist_free_all(h);
-    curl_easy_cleanup(c);
-    if (rc != CURLE_OK) {
-        snprintf(r->error, sizeof r->error, s.over ? "ShadowMountPlus sent too much" : "ShadowMountPlus did not answer");
-        return;
-    }
-    r->http = (int)code;
+    r->http = code;
     r->ok = code >= 200 && code < 300;
     if (!get && r->body.data) { // a JSON answer says how it went too: status is zero, or an error number
         long long status = jint(r->body.data, "status", 0);
@@ -294,6 +300,8 @@ typedef struct {
     char title_id[16], title_name[160], content_id[48], kind[8], version[24], icon_rev[64];
     long long size;            // what it takes to install: the package's size, or the measured size of a folder
     int installed, base_installed, base_queued, has_icon, replaceable;
+    int kraken;                // folder or image sent to Kraken, independent of subsequent capability changes
+    km_copy copy;
     int via_smp;               // classified through SMP (its title, kind and version are known)
     int rel;                   // 0 not installed, 1 the same version is installed, 2 a newer one is
     char installed_version[24];
@@ -350,7 +358,7 @@ typedef struct {
 
 typedef struct {
     int64_t checked_ms;
-    int ok, pkg_install, install_source, add_manual;
+    int ok, pkg_install, install_source, add_manual, kraken;
     int list_games, list_images, list_manual; // what it reports of the games it runs (listing them is read-only)
     char version[32], error[200];
 } caps_t;
@@ -363,6 +371,7 @@ static int g_nitems;
 static root_t g_roots[MAX_ROOTS];
 static int g_nroots;
 static caps_t g_caps;
+static int g_seen_kraken; // keep protecting sources during an outage
 static struct {
     int valid, running, completed, total, n;
     qentry e[32];
@@ -419,6 +428,10 @@ static caps_t read_caps(void) {
     if (r.ok && r.body.data) {
         c.ok = 1;
         jstr(r.body.data, "shadowmount_version", c.version, sizeof c.version);
+        if (!c.version[0]) {
+            jstr(r.body.data, "kraken_mount_version", c.version, sizeof c.version);
+            c.kraken = c.version[0] != 0;
+        }
         for (const char *e = json_array_first(json_find(r.body.data, "capabilities")); e; e = json_array_next(e)) {
             char cap[48];
             if (json_string(e, cap, sizeof cap)) continue;
@@ -429,10 +442,18 @@ static caps_t read_caps(void) {
             else if (!strcmp(cap, "list_images")) c.list_images = 1;
             else if (!strcmp(cap, "list_manual_sources")) c.list_manual = 1;
         }
+        if (c.kraken) {
+            c.pkg_install = 0; // keep PKGs on instqueue, never the SMP package queue
+            c.install_source = c.add_manual = 1;
+        }
     } else if (r.http) snprintf(c.error, sizeof c.error, "ShadowMountPlus answered, but not with its version");
     else snprintf(c.error, sizeof c.error, "ShadowMountPlus is not running");
     resp_free(&r);
     return c;
+}
+
+int km_active(void) {
+    return read_caps().kraken;
 }
 
 static void caps_refresh(void) {
@@ -444,7 +465,12 @@ static void caps_refresh(void) {
     caps_t c = read_caps();
     pthread_mutex_lock(&g_lock);
     if (c.ok != g_caps.ok || c.pkg_install != g_caps.pkg_install || c.install_source != g_caps.install_source ||
-        c.add_manual != g_caps.add_manual) g_revision++;
+        c.add_manual != g_caps.add_manual || c.kraken != g_caps.kraken || strcmp(c.version, g_caps.version)) g_revision++;
+    if (c.kraken != g_caps.kraken) {
+        g_dests_ok = g_ndests = 0;
+        for (int i = 0; i < g_nroots; i++) g_roots[i].dirty++;
+    }
+    if (c.kraken) g_seen_kraken = 1;
     g_caps = c;
     pthread_mutex_unlock(&g_lock);
 }
@@ -535,7 +561,7 @@ int smp_prepare_image(const char *folder, char *err, size_t errlen) {
     }
     pthread_mutex_unlock(&g_lock);
     if (!supported)
-        snprintf(err, errlen, "Start ShadowMountPlus with manual source support and try again.");
+        snprintf(err, errlen, "Start ShadowMountPlus or Kraken Mount and try again.");
     else if (!offered || !image_directory(folder, 1))
         snprintf(err, errlen, "The installation drive is unavailable or its folder cannot be created.");
     else return 1;
@@ -559,6 +585,20 @@ int smp_register_image(const char *path) {
     sb_json_str(&request, path);
     sb_puts(&request, "}");
     smp_resp r;
+    caps_t caps = read_caps();
+    if (!caps.ok || !caps.add_manual) {
+        sb_free(&request);
+        return 0;
+    }
+    if (caps.kraken) {
+        char folder[1024];
+        dir_name(path, folder, sizeof folder);
+        int ready = registration_path(request.data) && km_scan_images(folder);
+        sb_free(&request);
+        if (!ready) return 0;
+        smp_scan();
+        return 2; // accepted, not registered yet
+    }
     smp_post("manual/add", request.data, &r);
     sb_free(&request);
     const int ok = r.ok && r.body.data && jint(r.body.data, "status", -1) == 0 &&
@@ -581,49 +621,73 @@ static int dest_cmp(const void *a, const void *b) { return strcmp(((const dest_t
 
 // Lists the drives (worker): each drive's homebrew folder is where a game folder or image is installed to.
 static void dests_refresh(void) {
-    smp_resp r;
-    smp_post("storage", "{}", &r);
+    caps_t caps;
+    caps_copy(&caps);
+    smp_resp r = {0};
+    if (caps.kraken) r.ok = km_state(&r.body);
+    else smp_post("storage", "{}", &r);
     dest_t d[MAX_DESTS];
     int n = 0, ok = r.ok && r.body.data;
     if (ok) {
         const char *body = r.body.data;
-        for (const char *e = json_array_first(json_find(body, "destinations")); e && n < MAX_DESTS; e = json_array_next(e)) {
-            char path[1024], root[600];
-            jstr(e, "path", path, sizeof path);
-            dir_name(path, root, sizeof root);
-            if (strcmp(base_name(path), "homebrew") || !drive_mount(root) || jbool(e, "remote")) continue;
-            memset(&d[n], 0, sizeof d[n]);
-            snprintf(d[n].path, sizeof d[n].path, "%s", path);
-            snprintf(d[n].root, sizeof d[n].root, "%s", root);
-            d[n].exists = 1;
-            d[n].free = jint(e, "available_bytes", jint(e, "free_bytes", -1));
-            d[n].total = jint(e, "total_bytes", -1);
-            d[n].read_only = jbool(e, "read_only");
-            n++;
-        }
-        // A drive whose homebrew folder is not made yet is in the mounts: it gets the folder when something is installed.
-        for (const char *e = json_array_first(json_find(body, "mounts")); e && n < MAX_DESTS; e = json_array_next(e)) {
-            char mp[600];
-            jstr(e, "mount_point", mp, sizeof mp);
-            if (!drive_mount(mp) || jbool(e, "read_only")) continue;
-            int have = 0;
-            for (int i = 0; i < n; i++) have |= !strcmp(d[i].root, mp);
-            if (have) continue;
-            memset(&d[n], 0, sizeof d[n]);
-            snprintf(d[n].root, sizeof d[n].root, "%s", mp);
-            snprintf(d[n].path, sizeof d[n].path, "%s/homebrew", mp);
-            d[n].free = jint(e, "available_bytes", jint(e, "free_bytes", -1));
-            d[n].total = jint(e, "total_bytes", -1);
-            n++;
-        }
-        int internal = 0;
-        for (int i = 0; i < n; i++) internal |= !strcmp(d[i].root, DATA_ROOT);
-        if (!internal && n < MAX_DESTS) { // the internal storage is always there, with or without its folder
-            memset(&d[n], 0, sizeof d[n]);
-            snprintf(d[n].root, sizeof d[n].root, "%s", DATA_ROOT);
-            snprintf(d[n].path, sizeof d[n].path, "%s/homebrew", DATA_ROOT);
-            d[n].free = d[n].total = -1;
-            n++;
+        if (caps.kraken) {
+            char roots[66][300];
+            int count = plat_roots(roots, 66);
+            for (const char *e = json_array_first(json_find(body, "drives")); e && n < MAX_DESTS; e = json_array_next(e)) {
+                char root[600];
+                jstr(e, "mount", root, sizeof root);
+                if (!drive_mount(root) || jbool(e, "read_only")) continue;
+                int local = 0;
+                for (int i = 0; i < count; ++i) local |= !strcmp(root, roots[i]);
+                struct stat st;
+                if (!local || lstat(root, &st) || !S_ISDIR(st.st_mode) || access(root, W_OK)) continue;
+                dest_t *dest = &d[n++];
+                memset(dest, 0, sizeof *dest);
+                snprintf(dest->root, sizeof dest->root, "%s", root);
+                snprintf(dest->path, sizeof dest->path, "%s/homebrew", root);
+                dest->exists = !lstat(dest->path, &st) && S_ISDIR(st.st_mode);
+                dest->free = jint(e, "free", -1);
+                dest->total = jint(e, "total", -1);
+            }
+        } else {
+            for (const char *e = json_array_first(json_find(body, "destinations")); e && n < MAX_DESTS; e = json_array_next(e)) {
+                char path[1024], root[600];
+                jstr(e, "path", path, sizeof path);
+                dir_name(path, root, sizeof root);
+                if (strcmp(base_name(path), "homebrew") || !drive_mount(root) || jbool(e, "remote")) continue;
+                memset(&d[n], 0, sizeof d[n]);
+                snprintf(d[n].path, sizeof d[n].path, "%s", path);
+                snprintf(d[n].root, sizeof d[n].root, "%s", root);
+                d[n].exists = 1;
+                d[n].free = jint(e, "available_bytes", jint(e, "free_bytes", -1));
+                d[n].total = jint(e, "total_bytes", -1);
+                d[n].read_only = jbool(e, "read_only");
+                n++;
+            }
+            // A drive whose homebrew folder is not made yet is in the mounts: it gets the folder when something is installed.
+            for (const char *e = json_array_first(json_find(body, "mounts")); e && n < MAX_DESTS; e = json_array_next(e)) {
+                char mp[600];
+                jstr(e, "mount_point", mp, sizeof mp);
+                if (!drive_mount(mp) || jbool(e, "read_only")) continue;
+                int have = 0;
+                for (int i = 0; i < n; i++) have |= !strcmp(d[i].root, mp);
+                if (have) continue;
+                memset(&d[n], 0, sizeof d[n]);
+                snprintf(d[n].root, sizeof d[n].root, "%s", mp);
+                snprintf(d[n].path, sizeof d[n].path, "%s/homebrew", mp);
+                d[n].free = jint(e, "available_bytes", jint(e, "free_bytes", -1));
+                d[n].total = jint(e, "total_bytes", -1);
+                n++;
+            }
+            int internal = 0;
+            for (int i = 0; i < n; i++) internal |= !strcmp(d[i].root, DATA_ROOT);
+            if (!internal && n < MAX_DESTS) { // the internal storage is always there, with or without its folder
+                memset(&d[n], 0, sizeof d[n]);
+                snprintf(d[n].root, sizeof d[n].root, "%s", DATA_ROOT);
+                snprintf(d[n].path, sizeof d[n].path, "%s/homebrew", DATA_ROOT);
+                d[n].free = d[n].total = -1;
+                n++;
+            }
         }
         qsort(d, (size_t)n, sizeof d[0], dest_cmp);
         // The homebrew destination list can include empty mount points. For direct installs,
@@ -786,10 +850,56 @@ static int classify_smp(const root_t *rt, found_t *f, int max, smp_resp *last) {
     return rc ? -1 : nf;
 }
 
-// Without SMP: the .pkg files below the root, by their extension. Nothing else is known about them.
-static void scan_fs(const char *path, int depth, found_t *f, int *nf, int max) {
+// Local classification for Kraken and the console installer. A game folder
+// is a single source, even if it contains other packages.
+static int has_game_param(const char *dir);
+
+static void local_source(found_t *x, const char *path, const char *type, long long size) {
+    memset(x, 0, sizeof *x);
+    snprintf(x->path, sizeof x->path, "%s", path);
+    snprintf(x->source_type, sizeof x->source_type, "%s", type);
+    snprintf(x->name, sizeof x->name, "%s", base_name(path));
+    snprintf(x->title_name, sizeof x->title_name, "%s", x->name);
+    snprintf(x->kind, sizeof x->kind, "game");
+    x->size = size;
+    if (strcmp(type, "folder")) return;
+    char param[1100];
+    snprintf(param, sizeof param, "%s/sce_sys/param.json", path);
+    int fd = open(param, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) return; // a PS4 folder may only have param.sfo
+    char *buf = malloc(65537);
+    ssize_t n = buf ? read(fd, buf, 65536) : -1;
+    close(fd);
+    if (n > 0) {
+        buf[n] = 0;
+        jstr(buf, "titleId", x->title_id, sizeof x->title_id);
+        jstr(buf, "contentVersion", x->version, sizeof x->version);
+        const char *lp = json_find(buf, "localizedParameters");
+        char title[160];
+        jstr(json_find(lp, "en-US"), "titleName", title, sizeof title);
+        if (title[0]) snprintf(x->title_name, sizeof x->title_name, "%s", title);
+    }
+    free(buf);
+}
+
+static void scan_fs(const char *path, int depth, found_t *f, int *nf, int max, int kraken) {
     struct stat st;
     if (lstat(path, &st) || depth > 5 || *nf >= max) return;
+    if (kraken && strlen(path) < 1024 && base_name(path)[0] != '.') {
+        if (S_ISREG(st.st_mode) && smp_image_name(path) && st.st_size > 0) {
+            local_source(&f[(*nf)++], path, "image", st.st_size);
+            return;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            char eboot[1100];
+            snprintf(eboot, sizeof eboot, "%s/eboot.bin", path);
+            struct stat bin;
+            if (!lstat(eboot, &bin) && S_ISREG(bin.st_mode) && has_game_param(path)) {
+                local_source(&f[(*nf)++], path, "folder", 0);
+                return;
+            }
+        }
+    }
     if (S_ISREG(st.st_mode)) {
         if (!ends_with(path, ".pkg") || st.st_size <= 0) return;
         found_t *x = &f[(*nf)++];
@@ -818,7 +928,7 @@ static void scan_fs(const char *path, int depth, found_t *f, int *nf, int max) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         char child[2100];
         snprintf(child, sizeof child, "%s/%s", path, e->d_name);
-        if (strlen(child) < 1024) scan_fs(child, depth + 1, f, nf, max);
+        if (strlen(child) < 1024) scan_fs(child, depth + 1, f, nf, max, kraken);
     }
     closedir(d);
 }
@@ -1223,7 +1333,7 @@ static void classify_root(int ri) {
         }
         resp_free(&last);
     }
-    if (mode == 2) scan_fs(rt.path, 0, f, &nf, MAX_PER_ROOT);
+    if (mode == 2) scan_fs(rt.path, 0, f, &nf, MAX_PER_ROOT, caps.kraken);
     for (int i = 0; i < nf; i++) // a game folder lists no size: it is measured
         if (!strcmp(f[i].source_type, "folder") && f[i].size <= 0) {
             long long n = measure(f[i].path);
@@ -1853,7 +1963,7 @@ static void item_json(sbuf *b, const item *it, const caps_t *caps) {
     sb_json_str(b, it->version);
     sb_printf(b, ",\"size\":%lld,\"has_icon\":%s,\"icon_revision\":", it->size, it->has_icon && it->via_smp ? "true" : "false");
     sb_json_str(b, it->icon_rev);
-    sb_printf(b, ",\"classified_by\":\"%s\",\"state\":\"%s\",\"error\":", it->via_smp ? "shadowmountplus" : it->title_id[0] ? "package header" : "file name",
+    sb_printf(b, ",\"classified_by\":\"%s\",\"state\":\"%s\",\"error\":", it->via_smp ? "shadowmountplus" : !is_pkg ? "local" : it->title_id[0] ? "package header" : "file name",
               state_names[it->state]);
     sb_json_str(b, it->error);
     sb_puts(b, ",\"note\":");
@@ -1869,7 +1979,8 @@ static void item_json(sbuf *b, const item *it, const caps_t *caps) {
     sb_puts(b, ",\"warning\":");
     sb_json_str(b, bs ? "The base game is not installed" : "");
     sb_printf(b, ",\"can_install\":%s,\"via\":\"%s\"", can ? "true" : "false",
-              is_pkg && !caps_usable(caps) ? "console" : "shadowmountplus");
+              is_pkg ? (it->token[0] || !caps_usable(caps) ? "console" : "shadowmountplus") :
+              (it->kraken || caps->kraken ? "kraken" : "shadowmountplus"));
     sb_printf(b, ",\"cleanup\":\"%s\",\"deleted_after_install\":%s,\"confirmed\":%s,\"deleting\":%s,\"partial\":%s,\"kept_reason\":", cleanup_names[it->cleanup],
               it->cleanup == CL_DELETED ? "true" : "false", it->confirmed ? "true" : "false", it->deleting ? "true" : "false",
               it->partial ? "true" : "false");
@@ -1878,7 +1989,8 @@ static void item_json(sbuf *b, const item *it, const caps_t *caps) {
 }
 
 static void smp_message(const caps_t *c, char *out, size_t len) {
-    if (!c->ok) snprintf(out, len, "ShadowMountPlus is not running. Packages can still be installed, but game folders and images need it.");
+    if (!c->ok) snprintf(out, len, "Start ShadowMountPlus or Kraken Mount to add folders and images. Packages can still be installed.");
+    else if (c->kraken) out[0] = 0;
     else if (!c->pkg_install) snprintf(out, len, "This ShadowMountPlus is too old to install packages. Update ShadowMountPlus.");
     else if (!c->install_source) snprintf(out, len, "This ShadowMountPlus cannot install game folders and images. Update ShadowMountPlus.");
     else out[0] = 0;
@@ -1966,6 +2078,8 @@ void smp_installs_json(sbuf *out) {
     smp_message(&c, msg, sizeof msg);
     sb_printf(out, "{\"ok\":true,\"revision\":%u,\"smp\":{\"available\":%s,\"version\":", g_revision, c.ok ? "true" : "false");
     sb_json_str(out, c.version);
+    sb_puts(out, ",\"mounter\":");
+    sb_json_str(out, c.kraken ? "kraken" : c.ok ? "shadowmountplus" : "");
     sb_printf(out, ",\"pkg_install\":%s,\"install_game_source\":%s,\"error\":", c.pkg_install ? "true" : "false", c.install_source ? "true" : "false");
     sb_json_str(out, c.error);
     sb_puts(out, ",\"message\":");
@@ -2198,7 +2312,7 @@ static int add_checked(const char *path, const char *dest_arg, int confirm, int 
         char eboot[PATH_MAX + 16];
         snprintf(eboot, sizeof eboot, "%s/eboot.bin", real);
         int game = (!lstat(real, &st) && S_ISDIR(st.st_mode) && !lstat(eboot, &st)) || smp_image_name(real);
-        if (game && !(caps.ok && caps.install_source)) refuse(r, 409, "needs_smp", "Installing game folders and images needs ShadowMountPlus");
+        if (game && !(caps.ok && caps.install_source)) refuse(r, 409, "needs_smp", "Installing game folders and images needs ShadowMountPlus or Kraken Mount.");
         else refuse(r, 404, "not_installable", "This is not something that can be installed.");
         return -1;
     }
@@ -2208,7 +2322,7 @@ static int add_checked(const char *path, const char *dest_arg, int confirm, int 
     else if (it->cleanup == CL_DELETED) refuse(r, 409, "removed", "This was installed and its files were removed.");
     else if (item_deleting_locked(it)) refuse(r, 409, "deleting", "The downloaded files are being deleted.");
     else if (it->partial) refuse(r, 409, "partial", "Some of its files were deleted, so it is not complete. Delete the downloaded files, then download it again.");
-    else if (!is_pkg && !caps.ok) refuse(r, 409, "needs_smp", "Installing game folders and images needs ShadowMountPlus");
+    else if (!is_pkg && !caps.ok) refuse(r, 409, "needs_smp", "Installing game folders and images needs ShadowMountPlus or Kraken Mount.");
     else if (!is_pkg && !caps.install_source) refuse(r, 409, "needs_smp", "Installing game folders and images needs ShadowMountPlus. The version that runs cannot do it: update it.");
     else if (!confirm && (it->rel || it->state == IS_INSTALLED)) {
         r->needs_confirmation = 1;
@@ -2279,6 +2393,25 @@ static int add_checked(const char *path, const char *dest_arg, int confirm, int 
         else refuse(r, 409, "in_progress", "This is already being installed.");
         return -1;
     }
+    if (g_nactions >= MAX_ACTIONS) {
+        pthread_mutex_unlock(&g_lock);
+        refuse(r, 409, "busy", "The install queue is busy. Try again shortly.");
+        return -1;
+    }
+    // A second fast copy can replace the only Files status before the
+    // worker has observed completion of the first.
+    if (!is_pkg && caps.kraken) {
+        for (int i = 0; i < g_nitems; ++i) {
+            const item *other = &g_items[i];
+            if (other->kraken && item_busy(other) && !other->verifying) {
+                pthread_mutex_unlock(&g_lock);
+                refuse(r, 409, "busy", "Wait for the current Kraken Mount copy to finish.");
+                return -1;
+            }
+        }
+    }
+    it->kraken = !is_pkg && caps.kraken;
+    memset(&it->copy, 0, sizeof it->copy);
     it->state = IS_STARTING;
     it->error[0] = it->note[0] = 0;
     it->kept_reason[0] = 0;
@@ -2322,7 +2455,7 @@ int smp_add(const char *path, const char *dest, int confirm, int base_first, sbu
     caps_copy(&caps);
     sb_puts(out, "{\"ok\":true,\"state\":\"starting\",\"path\":");
     sb_json_str(out, path);
-    sb_printf(out, ",\"via\":\"%s\"}", caps_usable(&caps) ? "shadowmountplus" : "console");
+    sb_printf(out, ",\"via\":\"%s\"}", caps_usable(&caps) ? "shadowmountplus" : caps.kraken && !ends_with(path, ".pkg") ? "kraken" : "console");
     return 200;
 }
 
@@ -2555,8 +2688,30 @@ static void run_install(const char *path) {
     } else if (d.free >= 0 && d.free < with_margin(it->size)) {
         space_check_text(msg, sizeof msg, d.label, with_margin(it->size), d.free);
         item_set_failed(path, msg);
+    } else if (it->kraken != caps.kraken || !caps.install_source) {
+        item_set_failed(path, "The active mounter changed. Refresh and try again.");
     } else if (!strcmp(it->source_type, "folder") && make_runnable(it->folder, it->root, it->path, msg, sizeof msg)) {
         item_set_failed(path, msg); // an image is copied as it is
+    } else if (it->kraken) {
+        char target[1200];
+        struct stat st;
+        const char *name = base_name(path);
+        if (!name[0] || name[0] == '.' || snprintf(target, sizeof target, "%s/%s", d.path, name) >= (int)sizeof target ||
+            lstat(path, &st) || !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))) {
+            item_set_failed(path, "Check the downloaded source and drive.");
+        } else if (!km_copy_start(path, d.path, target, msg, sizeof msg)) {
+            item_set_failed(path, msg);
+        } else {
+            pthread_mutex_lock(&g_lock);
+            item *x = find_item_locked(path);
+            if (x && x->state == IS_STARTING) {
+                x->state = IS_INSTALLING;
+                x->total = it->size;
+                x->next_check_ms = 0;
+                g_revision++;
+            }
+            pthread_mutex_unlock(&g_lock);
+        }
     } else {
         int made = 1;
         if (!d.exists) { // the drive's homebrew folder is made when something goes there first
@@ -2655,7 +2810,7 @@ static void run_cancel(const char *path) {
         if (cur_job_is_ours_locked(NULL)) job = g_cur.job_id;
         for (int i = 0; i < g_nitems; i++) {
             item *o = &g_items[i];
-            if (!item_busy(o) || o->verifying) continue;
+            if (!item_busy(o) || o->verifying || o->kraken) continue;
             o->cancel_requested = 1;
             if (o->token[0] && ntok < 16) snprintf(tokens[ntok++], sizeof tokens[0], "%s", o->token);
             else if (!o->token[0] && !strcmp(o->source_type, "pkg") && o->queued_in_smp && o->state == IS_QUEUED && nwaiting < 32)
@@ -2714,8 +2869,14 @@ static void run_cancel(const char *path) {
 int smp_cancel(const char *path, sbuf *out) {
     if (path[0]) {
         pthread_mutex_lock(&g_lock);
-        int known = find_item_locked(path) != NULL;
+        item *target = find_item_locked(path);
+        int known = target != NULL;
+        int kraken = target && target->kraken && item_busy(target);
         pthread_mutex_unlock(&g_lock);
+        if (kraken) {
+            sb_puts(out, "{\"ok\":false,\"error\":\"Manage this copy in Kraken Mount under Files.\"}");
+            return 409;
+        }
         if (!known) {
             sb_puts(out, "{\"ok\":false,\"error\":\"That is not something that is being installed.\"}");
             return 404;
@@ -2808,7 +2969,7 @@ static void apply_smp(const curjob *others, int nothers) {
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < g_nitems; i++) {
         item *it = &g_items[i];
-        if (it->token[0] || (it->state != IS_QUEUED && it->state != IS_INSTALLING) || it->verifying) continue;
+        if (it->kraken || it->token[0] || (it->state != IS_QUEUED && it->state != IS_INSTALLING) || it->verifying) continue;
         if (!strcmp(it->source_type, "pkg") && it->queued_in_smp) {
             int idx = queue_index_locked(it->path);
             if (idx >= 0) {
@@ -2940,6 +3101,17 @@ static int path_in_use_locked(const char *path, const item *skip) {
 // Another install or a running one that uses the same files: they must stay.
 static int in_use_locked(const item *it) { return path_in_use_locked(it->path, it); }
 
+// Only Kraken can run a game directly from a downloaded package. If its
+// listener disappears, an empty SMP queue is not evidence the source is free.
+static int guard_kraken(void) {
+    pthread_mutex_lock(&g_lock);
+    int known = g_seen_kraken;
+    pthread_mutex_unlock(&g_lock);
+    char dir[1100];
+    snprintf(dir, sizeof dir, "%s/krakenmount", DATA_ROOT);
+    return known || access(dir, F_OK) == 0 || errno != ENOENT || km_active();
+}
+
 // After a confirmed installation: removes the item's downloaded files (and the job's archives once everything from
 // them is installed and removed). Never on doubt: any refusal keeps the files and says why.
 static void clean_up(const char *path) {
@@ -2973,7 +3145,8 @@ static void clean_up(const char *path) {
         if (busy) snprintf(why, sizeof why, "Another install still needs these files.");
         else if (locate(snap->path, real, sizeof real, again, sizeof again, &ref) || strcmp(again, snap->root)) // a new download into it?
             snprintf(why, sizeof why, "%s", ref.error[0] ? ref.error : "This download is being worked on again.");
-        else removed = remove_download(snap->folder, snap->root, snap->path, why, sizeof why) == 0;
+        else if (!guard_kraken() || km_can_remove(real, why, sizeof why))
+            removed = remove_download(snap->folder, snap->root, snap->path, why, sizeof why) == 0;
     }
     pthread_mutex_lock(&g_lock);
     it = find_item_locked(path);
@@ -3074,6 +3247,7 @@ typedef struct {
     int ngames, games_over;         // game folders and images in it (and around it): what could run from it
     char games[SC_GAMES][1800];
     int folder_games;               // game folders (not images) inside it
+    int packages;                   // Kraken can run directly from these
     int libs;                       // a folder called fakelib or fakelib2, or .prx or .sprx files, in it: what a fakelib is made of
     char token[24];
     int del_id;                     // SC_COMMIT: the record of the deletion that was queued
@@ -3191,6 +3365,7 @@ static void walk(const char *path, int depth, walk_t *w) {
         if (S_ISREG(st.st_mode)) {
             w->bytes += st.st_size;
             if (is_image_name(base_name(path))) game_found(w->sc, path);
+            if (ends_with(path, ".pkg")) w->sc->packages = 1;
             if (ends_with(path, ".prx") || ends_with(path, ".sprx")) w->sc->libs = 1;
         }
         return;
@@ -3397,6 +3572,16 @@ static int prove_no_game(const scope_t *sc, refusal *r) {
             refuse(r, 409, "unchecked", CANT_CHECK " Its settings could not be read.");
             return -1;
         }
+    }
+    if ((sc->packages || sc->ngames) && guard_kraken()) {
+        for (int i = 0; i < sc->nt; i++) {
+            char why[240];
+            if (!km_can_remove(sc->t[i].real, why, sizeof why)) {
+                refuse(r, 409, "unchecked", "%s", why);
+                return -1;
+            }
+        }
+        if (km_active()) return 0;
     }
     if (!sc->ngames) return 0; // nothing a game can run from
     caps_t caps = read_caps();
@@ -3678,7 +3863,7 @@ static int scope_smp_busy(scope_t *sc, refusal *r) {
 static int scope_measure(scope_t *sc, refusal *r) {
     sc->bytes = 0;
     sc->files = sc->folders = 0;
-    sc->ngames = sc->games_over = sc->folder_games = sc->libs = 0;
+    sc->ngames = sc->games_over = sc->folder_games = sc->libs = sc->packages = 0;
     for (int i = 0; i < sc->nt; i++) {
         struct stat st;
         walk_t w;
@@ -3852,7 +4037,7 @@ static int scope_build(scope_t *sc, int mode, refusal *r) {
             refuse(r, 500, "memory", "Out of memory.");
             return -1;
         }
-        int nasked = sc->ngames;
+        int nasked = sc->ngames, packages = sc->packages;
         memcpy(asked, sc->games, sizeof sc->games);
         int bad = scope_measure(sc, r);
         for (int i = 0; !bad && i < sc->ngames; i++) {
@@ -3860,7 +4045,7 @@ static int scope_build(scope_t *sc, int mode, refusal *r) {
             for (int k = 0; k < nasked && !known; k++) known = !strcmp(asked[k], sc->games[i]);
             if (!known) bad = 1, refuse(r, 409, "changed", CHANGED_TEXT);
         }
-        if (!bad && sc->ngames != nasked) bad = 1, refuse(r, 409, "changed", CHANGED_TEXT);
+        if (!bad && (sc->ngames != nasked || sc->packages != packages)) bad = 1, refuse(r, 409, "changed", CHANGED_TEXT);
         free(asked);
         if (bad || scope_busy(sc, mode, r)) return -1;
     }
@@ -4098,6 +4283,60 @@ int smp_delete_files(const char *path, int job_id, int preview, const char *toke
     return status;
 }
 
+// The single Files slot is not a queue. Only a matching completed job
+// permits checking the destination. Never clean the original on this path.
+static void track_kraken(item *snap) {
+    char target[1200], why[300] = "";
+    snprintf(target, sizeof target, "%s/%s", snap->dest, base_name(snap->path));
+    int result = KM_WAIT;
+    int64_t now = now_ms();
+    if (!snap->verifying) {
+        result = km_copy_poll(snap->path, target, &snap->copy, why, sizeof why);
+        if (result == KM_READY) {
+            struct stat st;
+            int folder = !strcmp(snap->source_type, "folder");
+            if (lstat(target, &st) || (folder ? !S_ISDIR(st.st_mode) : !S_ISREG(st.st_mode) || st.st_size != snap->size)) {
+                snprintf(why, sizeof why, "The copy is missing or incomplete.");
+                result = KM_ERROR;
+            } else if (folder && copy_runnable(snap->dest, base_name(snap->path), why, sizeof why)) {
+                result = KM_ERROR;
+            } else {
+                smp_scan();
+                snap->verifying = 1;
+                snap->verify_deadline_ms = now + 120000;
+            }
+        }
+    }
+    if (snap->verifying) {
+        result = km_registered(target, snap->title_id, snap->version, why, sizeof why);
+        if (result == KM_PAUSED) snap->verify_deadline_ms = now + 120000;
+        if (result == KM_WAIT && now >= snap->verify_deadline_ms) {
+            result = KM_ERROR;
+            snprintf(why, sizeof why, "Copied but not registered. Check the homebrew scan path and exclusions in Kraken Mount.");
+        }
+    }
+    pthread_mutex_lock(&g_lock);
+    item *it = find_item_locked(snap->path);
+    if (it && it->kraken && it->state == IS_INSTALLING) {
+        it->copy = snap->copy;
+        it->done = snap->copy.done;
+        it->total = snap->copy.total;
+        it->verifying = snap->verifying;
+        it->verify_deadline_ms = snap->verify_deadline_ms;
+        it->next_check_ms = now + (result == KM_PAUSED ? 5000 : snap->verifying ? 2500 : 1000);
+        if (result == KM_ERROR) {
+            finish_stopped_locked(it, why, 0);
+        } else if (result == KM_READY) {
+            it->confirmed = it->installed = 1;
+            it->state = IS_INSTALLED;
+            it->verifying = 0;
+            it->note[0] = 0;
+        } else if (snap->verifying) snprintf(it->note, sizeof it->note, "%s", why);
+        g_revision++;
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
 // Confirms the installations that finished and, with the setting on, cleans up after them.
 static void process_verifications(void) {
     int64_t now = now_ms();
@@ -4105,16 +4344,21 @@ static void process_verifications(void) {
     int n = 0;
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < g_nitems && n < 16; i++)
-        if (g_items[i].verifying && now >= g_items[i].next_check_ms) snprintf(paths[n++], 1024, "%s", g_items[i].path);
+        if ((g_items[i].verifying || (g_items[i].kraken && g_items[i].state == IS_INSTALLING)) &&
+            now >= g_items[i].next_check_ms) snprintf(paths[n++], 1024, "%s", g_items[i].path);
     pthread_mutex_unlock(&g_lock);
     item *snap = n ? malloc(sizeof *snap) : NULL;
     for (int k = 0; snap && k < n; k++) {
         pthread_mutex_lock(&g_lock);
         item *it = find_item_locked(paths[k]);
-        int go = it && it->verifying;
+        int go = it && (it->verifying || (it->kraken && it->state == IS_INSTALLING));
         if (go) *snap = *it;
         pthread_mutex_unlock(&g_lock);
         if (!go) continue;
+        if (snap->kraken) {
+            track_kraken(snap);
+            continue;
+        }
         if (!strcmp(snap->source_type, "folder") && !snap->copy_runnable) {
             // The copy is made runnable too, and read back, before anything is confirmed: ShadowMountPlus copies the modes
             // it finds, and a drive may keep its own. A copy that is not runnable is not installed, and nothing is cleaned up.
@@ -4392,13 +4636,14 @@ static void auto_install_pass(void) {
     dl_install_settings_get(&auto_on, NULL, NULL, 0);
     caps_t caps;
     caps_copy(&caps);
-    if (!auto_on || !caps_usable(&caps)) return;
+    if (!auto_on || (!caps_usable(&caps) && !caps.kraken)) return;
     char paths[32][1024];
     int rank[32], n = 0;
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < g_nitems && n < 32; i++) {
         item *it = &g_items[i];
         int base;
+        if (caps.kraken && !it->title_id[0]) continue; // unknown files need an explicit choice
         if (it->auto_tried || item_deleting_locked(it) || it->state != IS_READY || strcmp(it->source_type, "pkg") || it->rel || base_status_locked(it, &base) == 2) continue;
         it->auto_tried = 1;
         snprintf(paths[n], 1024, "%s", it->path);
@@ -4453,6 +4698,7 @@ static void *worker(void *arg) {
         if (want) dests_refresh();
         track();
         process_verifications();
+        dl_check_images();
         restart_queue();
     }
     return NULL;

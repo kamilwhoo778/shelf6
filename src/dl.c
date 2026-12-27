@@ -9,6 +9,7 @@
 // A finished zip or rar is then unpacked (extract.c) by a second thread, so the next download is not held up. A
 // download is only started when it fits on its drive, and one that does not can be moved to another drive.
 #include "app.h"
+#include "kraken.h"
 
 #include <curl/curl.h>
 #include <errno.h>
@@ -23,9 +24,9 @@
 #include <unistd.h>
 
 // The numbers are saved in queue.tsv: new states go at the end.
-enum { J_QUEUED, J_STARTING, J_RUNNING, J_DONE, J_FAILED, J_PAUSED, J_CANCELLED, J_UNPACKING, J_MOVING };
+enum { J_QUEUED, J_STARTING, J_RUNNING, J_DONE, J_FAILED, J_PAUSED, J_CANCELLED, J_UNPACKING, J_MOVING, J_REGISTERING };
 static const char *state_names[] = {"queued", "starting", "downloading", "done", "failed", "paused", "cancelled",
-                                    "unpacking", "moving"};
+                                    "unpacking", "moving", "downloading"};
 // Why a failed job needs the user.
 #define F_NOSPACE 1  // it does not fit on its drive: another folder
 #define F_PASSWORD 2 // the archive needs a password
@@ -53,6 +54,7 @@ typedef struct job {
     int id, state;
     int image; // 1: transfer into installations, 2: complete file, registration only
     unsigned long long image_inode;
+    int64_t register_next, register_deadline;
     int owners, complete, waiting_parts; // job pointers held by workers; postprocessing success is not just J_DONE
     int64_t remove_after_ms;
     volatile int stop; // 1 = pause, 2 = cancel (delete the partial file)
@@ -108,7 +110,7 @@ static int test_env_int(const char *name, int def) {
 
 static int busy(const job *j) {
     return j->state == J_QUEUED || j->state == J_STARTING || j->state == J_RUNNING || j->state == J_UNPACKING ||
-           j->state == J_MOVING;
+           j->state == J_MOVING || j->state == J_REGISTERING;
 }
 
 int dl_busy(void) {
@@ -2505,14 +2507,69 @@ static void register_image(job *j) {
         set_state(j, J_FAILED, "The saved image is missing or has changed. Check the installation drive.");
         return;
     }
-    if (!smp_register_image(j->path)) {
-        set_state(j, J_FAILED, "Image saved. Start ShadowMountPlus and retry to register it.");
+    int registered = smp_register_image(j->path);
+    if (registered == 2) {
+        pthread_mutex_lock(&g_lock);
+        j->state = J_REGISTERING;
+        j->register_next = 0;
+        j->register_deadline = plat_now_ms() + 120000;
+        snprintf(j->note, sizeof j->note, "Waiting for Kraken Mount to scan.");
+        save_queue_locked();
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    if (!registered) {
+        set_state(j, J_FAILED, "Image saved. Check ShadowMountPlus or Kraken Mount and retry to register it.");
         return;
     }
     pthread_mutex_lock(&g_lock);
     snprintf(j->note, sizeof j->note, "Added to ShadowMountPlus. Keep the image on this drive.");
     pthread_mutex_unlock(&g_lock);
     finish_download(j, 1);
+}
+
+// Do not occupy a download slot while the title itself is pausing the scan.
+// The queue already persists the file identity and registration-only retry.
+void dl_check_images(void) {
+    int64_t now = plat_now_ms();
+    pthread_mutex_lock(&g_lock);
+    job *j = NULL;
+    for (int i = 0; i < g_njobs; i++) {
+        job *candidate = g_jobs[i];
+        if (candidate->state == J_REGISTERING && !candidate->owners && candidate->register_next <= now &&
+            (!j || candidate->register_next < j->register_next)) j = candidate;
+    }
+    if (j) j->owners++;
+    pthread_mutex_unlock(&g_lock);
+    if (!j) return;
+
+    char why[240] = "";
+    int result = km_registered(j->path, "", "", why, sizeof why);
+    struct stat st;
+    if (!image_job_valid(j, why, sizeof why) || lstat(j->path, &st) || !S_ISREG(st.st_mode) ||
+        st.st_size != j->total || (unsigned long long)st.st_ino != j->image_inode) {
+        result = KM_ERROR;
+        snprintf(why, sizeof why, "Check the saved image and reconnect its drive.");
+    }
+    pthread_mutex_lock(&g_lock);
+    if (result == KM_PAUSED) j->register_deadline = now + 120000;
+    if (result == KM_READY) {
+        snprintf(j->note, sizeof j->note, "Registered with Kraken Mount. Keep this drive connected.");
+        j->state = J_DONE;
+        completed_locked(j);
+    } else if (result == KM_ERROR || now >= j->register_deadline) {
+        j->state = J_FAILED;
+        j->finished_ms = now;
+        j->note[0] = 0;
+        snprintf(j->err, sizeof j->err, "%s", result == KM_ERROR ? why :
+                 "Image saved. Kraken Mount has not registered it. Check scan settings and retry.");
+    } else {
+        j->register_next = now + (result == KM_PAUSED ? 5000 : 2500);
+        snprintf(j->note, sizeof j->note, "%s", why);
+    }
+    j->owners--;
+    if (j->state != J_REGISTERING) save_queue_locked();
+    pthread_mutex_unlock(&g_lock);
 }
 
 static void publish_image(job *j, const char *part) {
@@ -2542,7 +2599,7 @@ static void publish_image(job *j, const char *part) {
     pthread_mutex_lock(&g_lock);
     j->image = 2;
     j->image_inode = (unsigned long long)st.st_ino;
-    snprintf(j->note, sizeof j->note, "Registering with ShadowMountPlus...");
+    snprintf(j->note, sizeof j->note, "Registering image...");
     save_queue_locked();
     pthread_mutex_unlock(&g_lock);
     register_image(j);

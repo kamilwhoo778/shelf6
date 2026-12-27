@@ -176,11 +176,11 @@ TEST(without_shadowmountplus_a_folder_says_what_it_needs) {
 	const Item *folder = find(in, "Tidal.Vault");
 	CHECK(folder && !folder->can_install);
 	const Words w = words_of(*folder, -1.0);
-	CHECK_EQ(w.chip, "Needs ShadowMountPlus");
-	CHECK_EQ(w.detail, "Installing game folders and images needs ShadowMountPlus.");
+	CHECK_EQ(w.chip, "Needs a mounter");
+	CHECK_EQ(w.detail, "Game folders and images need ShadowMountPlus or Kraken Mount.");
 	const Action a = action_for(*folder);
 	CHECK(!a.enabled);
-	CHECK_EQ(a.reason, "Installing game folders and images needs ShadowMountPlus.");
+	CHECK_EQ(a.reason, "Game folders and images need ShadowMountPlus or Kraken Mount.");
 	// a package without ShadowMountPlus goes through the console's installer: it can be installed
 	const Item *pkg = find(in, "Lantern.Keeper.pkg");
 	CHECK(pkg && pkg->can_install && pkg->kind == Kind::Base);
@@ -381,6 +381,18 @@ TEST(the_progress_of_an_install) {
 	CHECK(fraction_of(in, idle) < 0.0);
 }
 
+TEST(kraken_uses_the_console_queue_and_can_defer_registration) {
+	const Installs in = parse_installs(parse(R"({"smp":{"mounter":"kraken","available":true,"version":"0.6.3","pkg_install":false,"install_game_source":true}})"));
+	CHECK(in.smp.kraken);
+	CHECK_EQ(in.smp.version, "0.6.3");
+	CHECK(!banner_of(in.smp, true).show);
+	CHECK_EQ(smp_requirement(in.smp, 2), "");
+	Item it = parse_item(parse(R"({"state":"installing","via":"kraken","source_type":"image","note":"Close Debrid Manager to scan."})"));
+	CHECK_EQ(words_of(it, 1.0).chip, "Registering");
+	CHECK_EQ(words_of(it, 1.0).detail, it.note);
+	CHECK(action_for(it).kind == ActionKind::None);
+}
+
 TEST(the_shadowmountplus_banner) {
 	Installs in = ready();
 	CHECK(!banner_of(in.smp, true).show);
@@ -389,7 +401,7 @@ TEST(the_shadowmountplus_banner) {
 	CHECK(!banner_of(none.smp, false).show);
 	Banner b = banner_of(none.smp, true);
 	CHECK(b.show && b.problem);
-	CHECK_EQ(b.title, "ShadowMountPlus was not found");
+	CHECK_EQ(b.title, "No mounter found");
 	CHECK(b.body.find("console's installer") != std::string::npos);
 	CHECK(b.body.find("game folders and images") != std::string::npos || b.body.find("Game folders and images") != std::string::npos);
 	// limited: what is missing
@@ -637,7 +649,7 @@ TEST(install_automatically_says_it_needs_shadowmountplus_when_it_is_not_there) {
 	missing.known = true;
 	missing.available = false;
 	CHECK_EQ(smp_requirement(missing, 1), "");   // the first answer after the title starts is provisional
-	CHECK_EQ(smp_requirement(missing, 2), "Needs ShadowMountPlus");
+	CHECK_EQ(smp_requirement(missing, 2), "Needs a mounter");
 	Smp old;
 	old.known = true;
 	old.available = true;
@@ -650,7 +662,7 @@ TEST(install_automatically_says_it_needs_shadowmountplus_when_it_is_not_there) {
 	CHECK_EQ(smp_requirement(fine, 5), "");
 	// the fixture of a console without it
 	const Installs none = parse_installs(parse(fixture("installs-no-smp.json")));
-	CHECK_EQ(smp_requirement(none.smp, 3), "Needs ShadowMountPlus");
+	CHECK_EQ(smp_requirement(none.smp, 3), "Needs a mounter");
 	CHECK_EQ(smp_requirement(ready().smp, 3), "");
 }
 

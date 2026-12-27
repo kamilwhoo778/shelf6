@@ -381,6 +381,7 @@ private:
 	inst::Counts counts_;             // of rows_
 	inst::Banner banner_;
 	float banner_h_ = 0.0f, live_h_ = 0.0f, strip_h_ = 0.0f;
+	bool kraken_copy_ = false;
 	std::string strip_title_;     // "Installing Lantern Keeper"
 	std::string strip_more_;      // "2 more waiting: ..."
 	double strip_fraction_ = -1.0;
@@ -450,6 +451,7 @@ void InstallSection::rebuild() {
 	banner_ = inst::banner_of(in.smp, settled);
 
 	// the queue's words
+	kraken_copy_ = false;
 	strip_title_.clear();
 	strip_more_.clear();
 	strip_fraction_ = -1.0;
@@ -461,6 +463,8 @@ void InstallSection::rebuild() {
 		return it.kind == inst::Kind::Patch || it.kind == inst::Kind::Dlc ? t + " (" + inst::kind_label(it) + ")" : t;
 	};
 	for (const inst::Item &it : rows_) {
+		if (it.busy() && it.via == "kraken")
+			kraken_copy_ = true;
 		if (it.state == inst::State::Installing && !running)
 			running = &it;
 		else if (it.state == inst::State::Queued || it.state == inst::State::Starting) {
@@ -471,10 +475,17 @@ void InstallSection::rebuild() {
 	if (running) {
 		strip_title_ = "Installing " + inst::title_of(*running);
 		strip_fraction_ = inst::fraction_of(in, *running);
+		if (running->via == "kraken") {
+			strip_more_ = running->note.empty() ? "Manage the copy in Kraken Mount under Files." : running->note;
+			if (!running->note.empty()) {
+				strip_title_ = "Registering " + inst::title_of(*running);
+				strip_fraction_ = -1.0;
+			}
+		}
 	} else if (waiting > 0) {
 		strip_title_ = "Starting the install";
 	}
-	if (waiting > 0) {
+	if (waiting > 0 && strip_more_.empty()) {
 		strip_more_ = "Waiting: " + waiting_titles[0];
 		if (waiting > 1)
 			strip_more_ += waiting == 2 ? ", " + waiting_titles[1] : ", " + waiting_titles[1] + " and " + std::to_string(waiting - 2) + " more";
@@ -798,7 +809,8 @@ void InstallSection::build_hints() {
 		return;
 	}
 	if (zone_ == Zone::Strip) {
-		hints_.push_back({Button::cross, counts_.busy > 1 ? "Cancel all" : "Cancel install"});
+		if (!kraken_copy_)
+			hints_.push_back({Button::cross, counts_.busy > 1 ? "Cancel all" : "Cancel install"});
 		return;
 	}
 	if (const inst::Item *it = focused_item()) {
@@ -841,7 +853,7 @@ void InstallSection::input_grid(const SectionFrame &f) {
 			go(Zone::Grid);
 		else if (pad.nav == Direction::up && live_)
 			go(Zone::Live);
-		if (pad.is_pressed(Action::confirm)) {
+		if (pad.is_pressed(Action::confirm) && !kraken_copy_) {
 			if (counts_.busy > 1) {
 				flow_.ask_cancel_all(counts_.busy);   // several installs end with one press: ask first (as Downloads does)
 				f.feedback.play(Cue::modal_open);
@@ -1013,7 +1025,8 @@ void InstallSection::draw_header(const SectionDraw &d) const {
 	}
 	hui::ui::text(d.list, context_.fonts.regular, fitted(context_.fonts.regular, status, 28.0f, kArea.w - 360.0f), kArea.x, kArea.y + 36.0f, 28.0f, color);
 	if (in.smp.available) {
-		const std::string label = in.smp.version.empty() ? std::string("ShadowMountPlus") : "ShadowMountPlus " + in.smp.version;
+		const std::string name = in.smp.kraken ? "Kraken Mount" : "ShadowMountPlus";
+		const std::string label = in.smp.version.empty() ? name : name + " " + in.smp.version;
 		const float w = context_.fonts.regular.measure(label, 24.0f) + 30.0f;
 		d.list.rounded_rect({kArea.x + kArea.w - w, kArea.y + 12.0f, w, 36.0f}, 18.0f, k.raised.with_alpha(0.8f));
 		hui::ui::text(d.list, context_.fonts.regular, label, kArea.x + kArea.w - w / 2.0f, kArea.y + 12.0f + 18.0f + 24.0f * 0.36f, 24.0f, k.muted, Align::center);
@@ -1128,8 +1141,9 @@ void InstallSection::draw_strip(const SectionDraw &d) const {
 	spec.dim = scope.dim();
 	draw_filament_bar(d.list, x, c.y + 70.0f, w, spec);
 	const std::string more = strip_more_.empty() ? std::string("Nothing else is waiting.") : strip_more_;
-	hui::ui::text(d.list, context_.fonts.regular, fitted(context_.fonts.regular, more, 24.0f, w - 220.0f), x, c.y + 108.0f, 24.0f, scope.tint(k.muted));
-	hui::ui::text(d.list, context_.fonts.semibold, counts_.busy > 1 ? "Cancel all" : "Cancel install", x + w, c.y + 108.0f, 24.0f, scope.tint(focus > 0.5f ? k.accent : k.muted), Align::right);
+	hui::ui::text(d.list, context_.fonts.regular, fitted(context_.fonts.regular, more, 24.0f, kraken_copy_ ? w : w - 220.0f), x, c.y + 108.0f, 24.0f, scope.tint(k.muted));
+	if (!kraken_copy_)
+		hui::ui::text(d.list, context_.fonts.semibold, counts_.busy > 1 ? "Cancel all" : "Cancel install", x + w, c.y + 108.0f, 24.0f, scope.tint(focus > 0.5f ? k.accent : k.muted), Align::right);
 }
 
 void InstallSection::draw_card(const SectionDraw &d, size_t index, const Rect &c) const {

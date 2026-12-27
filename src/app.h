@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define APP_NAME "Debrid Manager" // shown in the title, the page and the notifications
-#define APP_VERSION "2.2.9"
+#define APP_VERSION "2.3.0"
 #define DM_PROTOCOL 1 // the version of the loopback API the title and this service agree on
 #define APP_TITLE_ID "PPSA83626"
 #define APP_REPO "johninnld/debrid-manager-ps5" // the project on gitlab.com whose releases the update check reads
@@ -511,7 +511,8 @@ void iq_list_json(sbuf *out); // GET /api/streams: the queue, then the other str
 int smp_image_name(const char *name);
 int smp_image_directory(const char *folder);
 int smp_prepare_image(const char *folder, char *err, size_t errlen);
-int smp_register_image(const char *path);
+int smp_register_image(const char *path); // 0 failed, 1 SMP accepted, 2 verify Kraken in the background
+void dl_check_images(void);
 void smp_init(void); // after dl_init: starts the worker
 void smp_installs_json(sbuf *out);      // GET /api/installs
 void smp_destinations_json(sbuf *out, int fresh);  // GET /api/installs/destinations

@@ -91,6 +91,7 @@ Installs parse_installs(const json::Value &doc) {
 	out.revision = doc.integer("revision");
 	const json::Value &smp = doc["smp"];
 	out.smp.known = smp.is_object();
+	out.smp.kraken = smp.str("mounter") == "kraken";
 	out.smp.available = smp.flag("available");
 	out.smp.version = smp.str("version");
 	out.smp.pkg_install = smp.flag("pkg_install");
@@ -342,6 +343,10 @@ Words words_of(const Item &item, double fraction) {
 			w.chip = "Installing";
 		}
 		w.detail = "Installing";
+		if (item.via == "kraken" && !item.note.empty()) {
+			w.chip = "Registering";
+			w.detail = item.note;
+		}
 		return w;
 	}
 	case State::Queued:
@@ -366,9 +371,9 @@ Words words_of(const Item &item, double fraction) {
 		return w;
 	}
 	if (!item.can_install) {
-		w.chip = "Needs ShadowMountPlus";
+		w.chip = "Needs a mounter";
 		w.tone = Tone::Warning;
-		w.detail = item.folder_or_image() ? std::string("Installing game folders and images needs ShadowMountPlus.") : std::string("This cannot be installed right now.");
+		w.detail = item.folder_or_image() ? std::string("Game folders and images need ShadowMountPlus or Kraken Mount.") : std::string("This cannot be installed right now.");
 		return w;
 	}
 	if (item.base_missing) {
@@ -408,6 +413,10 @@ Action action_for(const Item &item) {
 		return a;
 	}
 	if (item.busy()) {
+		if (item.via == "kraken") {
+			a.reason = item.note.empty() ? "Manage the copy in the Files tab of Kraken Mount." : item.note;
+			return a;
+		}
 		a.kind = ActionKind::Cancel;
 		a.label = "Cancel install";
 		return a;
@@ -429,7 +438,7 @@ Action action_for(const Item &item) {
 		a.reason = "Some of its files were deleted, so it is not complete. Delete the downloaded files, then download it again.";
 	} else if (!item.can_install) {
 		a.enabled = false;
-		a.reason = library ? "Installing game folders and images needs ShadowMountPlus." : "This cannot be installed right now.";
+		a.reason = library ? "Game folders and images need ShadowMountPlus or Kraken Mount." : "This cannot be installed right now.";
 	}
 	return a;
 }
@@ -526,24 +535,24 @@ InstallActivity activity_of(const Counts &c) {
 // ---------- ShadowMountPlus ----------
 
 std::string smp_requirement(const Smp &smp, int answers) {
-	if (!smp.known)
+	if (!smp.known || smp.kraken)
 		return std::string();
 	if (smp.available)
 		return smp.pkg_install ? std::string() : std::string("Needs a newer ShadowMountPlus");
-	return answers >= 2 ? std::string("Needs ShadowMountPlus") : std::string();
+	return answers >= 2 ? std::string("Needs a mounter") : std::string();
 }
 
 Banner banner_of(const Smp &smp, bool settled) {
 	Banner b;
-	if (!smp.known)
+	if (!smp.known || smp.kraken)
 		return b;
 	if (!smp.available) {
 		if (!settled)
 			return b;
 		b.show = true;
 		b.problem = true;
-		b.title = "ShadowMountPlus was not found";
-		b.body = "Packages still install through the console's installer. Game folders and images need ShadowMountPlus.";
+		b.title = "No mounter found";
+		b.body = "Packages still install through the console's installer. Game folders and images need ShadowMountPlus or Kraken Mount.";
 		return b;
 	}
 	if (smp.pkg_install && smp.install_game_source)
