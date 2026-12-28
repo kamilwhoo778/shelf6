@@ -84,7 +84,7 @@ class TitleUpdater {
 public:
 	virtual ~TitleUpdater() = default;
 	virtual TitleUpdateState state() const = 0;
-	// Ask GitLab, through the service, whether a newer title is out. Does nothing while busy.
+	// Ask GitHub, through the service, whether a newer title is out. Does nothing while busy.
 	virtual void check(CheckKind kind = CheckKind::Asked) = 0;
 	// Update now. Does nothing when !state().can_install().
 	virtual void install() = 0;

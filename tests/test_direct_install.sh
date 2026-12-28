@@ -3,7 +3,7 @@
 # and the result. tests/fake_loader.py plays the loader and the console, tests/mock_torbox.py serves the packages. It uses
 # its own ports and folders, so it can run beside tests/test_host.sh.
 #
-#   tests/test_direct_install.sh [PART...]    PART: start, queue, result, reads, away, speed, servers, stall, tune, outage, held, sums (all of them without one)
+#   tests/test_direct_install.sh [PART...]    PART: start, queue, result, reads, away, speed, pace, servers, stall, tune, outage, held, sums (all of them without one)
 #
 # The parts do not depend on each other: they run at the same time, each with its own service, console and ports.
 set -euo pipefail
@@ -11,7 +11,7 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 bin=$here/build/host/debrid-manager
 [[ -x $bin && -x $here/build/host/pkg-installer ]] || "$here/build.sh" host
 if [[ ${DM_PART:-} == '' ]]; then
-    (($#)) || set -- start queue result reads away speed servers stall tune outage held sums
+    (($#)) || set -- start queue result reads away speed pace servers stall tune outage held sums
     out=$(mktemp -d "${TMPDIR:-/tmp}/direct-install.XXXXXX")
     jobs=() failed=0
     for p; do DM_PART=$p bash "${BASH_SOURCE[0]}" > "$out/$p.log" 2>&1 & jobs+=($!); done
@@ -23,7 +23,7 @@ if [[ ${DM_PART:-} == '' ]]; then
     echo "all direct-install checks passed"
     exit 0
 fi
-case $DM_PART in start) n=0;; queue) n=1;; result) n=2;; reads) n=3;; away) n=4;; speed) n=5;; servers) n=6;; outage) n=7;; held) n=8;; tune) n=9;; stall) n=10;; sums) n=11;; *) echo "no part $DM_PART" >&2; exit 1;; esac
+case $DM_PART in start) n=0;; queue) n=1;; result) n=2;; reads) n=3;; away) n=4;; speed) n=5;; servers) n=6;; outage) n=7;; held) n=8;; tune) n=9;; stall) n=10;; sums) n=11;; pace) n=12;; *) echo "no part $DM_PART" >&2; exit 1;; esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/direct-install.XXXXXX")
 [[ $DM_PART != tune ]] || tune_ms=1000
 n=$((n + ${DM_PORT_SHIFT:-0})) # a second checkout that runs its tests at the same time takes other ports
@@ -81,7 +81,7 @@ stop_loader() { kill $loader_pid; wait $loader_pid 2>/dev/null || true; }
 start_app() {
     env TORBOX_API_BASE=http://127.0.0.1:$mport/v1/api RD_API_BASE=http://127.0.0.1:$mport/rest/1.0 RD_OAUTH_BASE=http://127.0.0.1:$mport/oauth/v2 \
         PM_API_BASE=http://127.0.0.1:$mport PM_CLIENT_ID=pm-client-1 AD_API_BASE=http://127.0.0.1:$mport/ad AD_DELAYED_POLL_MS=500 DEBRID_SIGNIN_INTERVAL_MS=200 \
-        TORBOX_UPDATE_URL=http://127.0.0.1:$mport/gitlab/api/v4/projects/90242554/releases?per_page=5 \
+        TORBOX_UPDATE_URL=http://127.0.0.1:$mport/github/repositories/1515296719/releases?per_page=5 \
         TORBOX_APP_DIR="$app" TORBOX_DOWNLOADS="$work/dl" TORBOX_ROOTS="$work" TORBOX_PORT=$port TORBOX_LEGACY_PORT=0 \
         DEBRID_HOMEBREW_DIR="$brew" DEBRID_SMP_PORT=$smpport DEBRID_LOADER_PORT=$lport DEBRID_TEST_USER="$user" DEBRID_TEST_APP_DB="$work/app.db" \
         DEBRID_TEST_FREE_FILE="$work/free" TORBOX_TEST_NET_DOWN_FILE="$work/net-down" DEBRID_SPACE_RESERVE=0 DEBRID_INSTALL_ATTACH_MS=2000 DEBRID_TUNE_MS=${tune_ms:-10000} DEBRID_INSTALL_CALL_MS=2000 \
@@ -487,7 +487,7 @@ check "queue: its file has no leftover temporary one" test ! -e "$app/install-qu
 
 fi
 
-if [[ $DM_PART == reads || $DM_PART == away || $DM_PART == speed || $DM_PART == servers || $DM_PART == stall || $DM_PART == tune ]]; then
+if [[ $DM_PART == reads || $DM_PART == away || $DM_PART == speed || $DM_PART == pace || $DM_PART == servers || $DM_PART == stall || $DM_PART == tune ]]; then
 # ---------- one install after another through every provider ----------
 ins_state() { get streams | jq_ "[x['install']+' '+x['status']+' '+x['content_id']+' '+x['error'] for x in d['streams'] if x['id']=='${1:0:8}'][0]"; }
 wait_install() { # token, wanted state prefix, seconds
@@ -744,6 +744,34 @@ check "install: bytes exact across the restart" grep -q "^restart.pkg ok $((70 *
 check "restart: ... and it was sent once" test "$(grep -c '^install restart.pkg\|^install.*PPSA71106' "$con/console.log")" = 1
 fi
 
+if [[ $DM_PART == pace ]]; then
+# How many connections are at work, and what an install waits for: the download, or the PS5.
+said() { get streams | jq_ "[str(x.get('$2')) for x in d['streams'] if x['id']=='${1:0:8}'][0]"; } # TOKEN FIELD
+measured() { for _ in $(seq 120); do [[ $(said "$1" speed_ok) == True ]] && return 0; sleep 0.25; done; return 1; }
+busy() { local most=0 n; for _ in $(seq 8); do n=$(said "$1" conns_busy); ((n <= most)) || most=$n; sleep 0.15; done; echo "$most"; } # the most at once
+gone() { for _ in $(seq 75); do [[ $(get streams) == *"${1:0:8}"* ]] || return 0; sleep 0.2; done; return 1; }
+mkpkg slowline.pkg PPSA71601 base 01.000 $((400 * M))
+dtok=$(token "$(post install -d kind=url --data-urlencode "url=$(local_url slowline.pkg)?rate=2000000" -d name=slowline.pkg)")
+wait_install "$dtok" installing 20 || true
+check "pace: nothing is said before it is measured" test "$(said "$dtok" pace)" = ""
+measured "$dtok" || true
+check "pace: a slow server: all of its connections are at work" test "$(busy "$dtok") of $(said "$dtok" conns)" = "6 of 6"
+check "pace: ... and the install waits for the download" test "$(said "$dtok" pace)" = download
+post stream/remove -d id="${dtok:0:8}" -d force=1 > /dev/null; gone "$dtok" || true
+mkpkg slowpull.pkg PPSA71602 base 01.000 $((900 * M))
+stok=$(token "$(post install -d kind=url --data-urlencode "url=$(local_url slowpull.pkg)" -d name=slowpull.pkg)")
+wait_install "$stok" installing 20 || true
+measured "$stok" || true
+check "pace: a slow PS5: half of the connections or more have nothing to do" test "$(busy "$stok")" -le 3
+check "pace: ... with a lot ready for it" test "$(said "$stok" ahead)" -ge $((256 * M))
+check "pace: ... and the install waits for the PS5" test "$(said "$stok" pace)" = ps5
+post stream/remove -d id="${stok:0:8}" -d force=1 > /dev/null; gone "$stok" || true
+mkpkg over.pkg PPSA71603 base 01.000 $((8 * M))
+otok=$(token "$(post install -d kind=url --data-urlencode "url=$(local_url over.pkg)" -d name=over.pkg)")
+wait_install "$otok" installed 30 || true
+idle() { for _ in $(seq 50); do [[ "$(said "$otok" conns) $(said "$otok" conns_busy) $(said "$otok" pace)" == "0 0 " ]] && return 0; sleep 0.2; done; return 1; }
+check "pace: one that has ended has no connections and waits for nothing" idle
+fi
 if [[ $DM_PART == away ]]; then
 mkpkg partial.pkg PPSA71104 base 01.000 $((8 * M))
 ptok=$(token "$(post install -d kind=url --data-urlencode "url=$(local_url partial.pkg)" -d name=partial.pkg)")

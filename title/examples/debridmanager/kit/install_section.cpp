@@ -52,7 +52,7 @@ constexpr float kHeaderH = 64.0f;
 constexpr float kCardW = 648.0f, kCardH = 164.0f, kGapX = 24.0f, kGapY = 20.0f;
 constexpr float kFadeH = 44.0f;
 constexpr float kStripH = 124.0f, kStripGap = 16.0f;
-constexpr float kLiveH = 212.0f, kPlotW = 440.0f;   // the running Stream Install, and its graph
+constexpr float kLiveH = 248.0f, kPlotW = 440.0f;   // the running Stream Install, and its graph
 constexpr float kPanelW = 640.0f;
 // Polish P3 and fix round 1 (S3): the Install details panel floats over the game's art and lets it show through. With the art in, the art
 // behind is veiled by kArtVeil (what the whole screen sees); the panel's glass has a thin graphite surface (kClearGlassSurface, theme.hpp) and,
@@ -1076,6 +1076,10 @@ void InstallSection::draw_live(const SectionDraw &d) const {
 	hui::ui::text(d.list, regular, fitted(regular, it.metrics, 26.0f, w - pace_w - 20.0f), x, c.y + 130.0f, 26.0f, scope.tint(k.muted));
 	hui::ui::text(d.list, semibold, it.pace, x + w, c.y + 130.0f, 26.0f, scope.tint(k.accent), Align::right);
 
+	// how many connections are at work, and what everything waits for
+	const std::string flow = it.connections.empty() || it.waits.empty() ? it.connections : it.connections + " \xC2\xB7 " + it.waits;
+	hui::ui::text(d.list, regular, fitted(regular, flow, 24.0f, w), x, c.y + 170.0f, 24.0f, scope.tint(k.muted));
+
 	// what comes next, or that it goes on by itself
 	std::string next;
 	int waiting = 0;
@@ -1086,8 +1090,8 @@ void InstallSection::draw_live(const SectionDraw &d) const {
 		next += " and " + std::to_string(waiting - 1) + " more";
 	if (next.empty())
 		next = "It goes on when you close this app or play a game.";
-	hui::ui::text(d.list, regular, fitted(regular, next, 24.0f, w - 120.0f), x, c.y + 178.0f, 24.0f, scope.tint(k.muted));
-	hui::ui::text(d.list, semibold, "Stop", x + w, c.y + 178.0f, 24.0f, scope.tint(focus > 0.5f ? k.accent : k.muted), Align::right);
+	hui::ui::text(d.list, regular, fitted(regular, next, 24.0f, w - 120.0f), x, c.y + 214.0f, 24.0f, scope.tint(k.muted));
+	hui::ui::text(d.list, semibold, "Stop", x + w, c.y + 214.0f, 24.0f, scope.tint(focus > 0.5f ? k.accent : k.muted), Align::right);
 
 	// the last 60 seconds
 	const float gx = c.x + c.w - 28.0f - kPlotW;

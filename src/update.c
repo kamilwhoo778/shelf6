@@ -1,4 +1,4 @@
-// Update check: asks GitLab for the newest release of APP_REPO (no key, no account data sent) and compares its tag
+// Update check: asks GitHub for the newest release of APP_REPO (no key, no account data sent) and compares its tag
 // with APP_VERSION. The answer is kept for 6 hours, so the check is one small call a few times a day.
 #include "app.h"
 
@@ -83,20 +83,19 @@ int sha256_for(const char *sums, const char *name, char hex[65]) {
     return -1;
 }
 
-// Reads the title package's assets out of the release's "assets": {"links": [...]}. GitLab gives a name and an address
-// for each (direct_asset_url answers with a redirect to the file, which the download follows) and no size or digest, so
-// the package's checksum is the content of its .sha256 asset (or its line in SHA256SUMS, when there is none).
+// Reads the title package's assets out of the release's "assets": [...]. browser_download_url answers with a redirect to
+// the file, which the download follows. The package's checksum is the content of its .sha256 asset (or its line in
+// SHA256SUMS, when there is none), which the release's own tools made from the package.
 static void read_title_assets(const char *release, title_release *t) {
     memset(t, 0, sizeof *t);
-    const char *links = json_find(json_find(release, "assets"), "links");
-    for (const char *a = json_array_first(links); a; a = json_array_next(a)) {
+    for (const char *a = json_array_first(json_find(release, "assets")); a; a = json_array_next(a)) {
         char name[128] = "", url[512] = "";
         json_string(json_find(a, "name"), name, sizeof name);
-        if (json_string(json_find(a, "direct_asset_url"), url, sizeof url) || !url[0])
-            json_string(json_find(a, "url"), url, sizeof url);
+        json_string(json_find(a, "browser_download_url"), url, sizeof url);
         if (!strcmp(name, APP_TITLE_ID ".zip")) {
             t->has_zip = 1;
             snprintf(t->zip_url, sizeof t->zip_url, "%s", url);
+            t->zip_size = json_int(json_find(a, "size"), 0);
         } else if (!strcmp(name, APP_TITLE_ID ".zip.sha256")) snprintf(t->sha_url, sizeof t->sha_url, "%s", url);
         else if (!strcmp(name, "SHA256SUMS")) snprintf(t->sums_url, sizeof t->sums_url, "%s", url);
     }
@@ -115,21 +114,21 @@ static void check_now(void) {
     memset(&title, 0, sizeof title);
     int status = net_request("GET", g_api, NULL, NULL, &b, NULL, err, sizeof err);
     const char *rel = NULL;
-    if (status == 200 && b.data) // newest first; a release dated in the future ("upcoming") is not out yet
+    if (status == 200 && b.data) // newest first; a pre-release is for testers, not for everyone
         for (const char *r = json_array_first(b.data); r; r = json_array_next(r))
-            if (json_bool(json_find(r, "upcoming_release")) != 1) { rel = r; break; }
+            if (json_bool(json_find(r, "prerelease")) != 1) { rel = r; break; }
     if (status == 200 && rel && !json_string(json_find(rel, "tag_name"), tag, sizeof tag) && tag[0]) {
         json_string(json_find(rel, "name"), name, sizeof name);
-        json_string(json_find(rel, "released_at"), published, sizeof published);
-        snprintf(url, sizeof url, "%s/%s/-/releases/%s", APP_GITLAB, APP_REPO, tag);
+        json_string(json_find(rel, "published_at"), published, sizeof published);
+        snprintf(url, sizeof url, "%s/%s/releases/tag/%s", APP_GITHUB, APP_REPO, tag);
         read_title_assets(rel, &title);
         err[0] = 0;
     } else if (status == 200 && !rel && is_array(b.data)) snprintf(err, sizeof err, "no release published yet");
-    else if (status == 200) snprintf(err, sizeof err, "GitLab's answer could not be read");
-    else if (status == 404) snprintf(err, sizeof err, "GitLab does not have this project's releases");
-    else if (status == 403 || status == 429) snprintf(err, sizeof err, "GitLab refused for now (rate limit), try later");
-    else if (status) snprintf(err, sizeof err, "GitLab answered HTTP %d", status);
-    else if (!err[0]) snprintf(err, sizeof err, "could not reach GitLab");
+    else if (status == 200) snprintf(err, sizeof err, "GitHub's answer could not be read");
+    else if (status == 404) snprintf(err, sizeof err, "GitHub does not have this project's releases");
+    else if (status == 403 || status == 429) snprintf(err, sizeof err, "GitHub refused for now (rate limit), try later");
+    else if (status) snprintf(err, sizeof err, "GitHub answered HTTP %d", status);
+    else if (!err[0]) snprintf(err, sizeof err, "could not reach GitHub");
     sb_free(&b);
     pthread_mutex_lock(&g_lock);
     if (tag[0]) {
@@ -146,7 +145,7 @@ static void check_now(void) {
     else plat_log("update check: latest release %s (running %s)", tag, APP_VERSION);
 }
 
-// Asks GitLab when the answer is stale (or fresh is set); one check at a time.
+// Asks GitHub when the answer is stale (or fresh is set); one check at a time.
 static void refresh(int fresh) {
     pthread_mutex_lock(&g_lock);
     int stale = !g_checked_ms || fresh || plat_now_ms() - g_checked_ms >= UPDATE_CACHE_MS;

@@ -39,7 +39,7 @@
 
 ## Goals and learnings
 
-**Immediate goal:** A clear README on GitLab and two short end-user pages that explain installation, sign-in, discovery, downloads and updates.
+**Immediate goal:** A clear README on GitHub and two short end-user pages that explain installation, sign-in, discovery, downloads and updates.
 **Learning:** Lead documentation screenshots with Downloads when an active transfer can show progress and live speed; use the provider library next to explain the main interface difference. This is a founder preference, not an A/B test.
 
 ## Changelog

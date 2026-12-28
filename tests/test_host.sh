@@ -55,7 +55,7 @@ for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:$mport/ && break; s
 app_env=(TORBOX_API_BASE=http://127.0.0.1:$mport/v1/api RD_API_BASE=http://127.0.0.1:$mport/rest/1.0 RD_OAUTH_BASE=http://127.0.0.1:$mport/oauth/v2
     PM_API_BASE=http://127.0.0.1:$mport PM_CLIENT_ID=pm-client-1 AD_API_BASE=http://127.0.0.1:$mport/ad AD_DELAYED_POLL_MS=300 DEBRID_SIGNIN_INTERVAL_MS=200 DEBRID_ACCOUNT_RETRY_MS=500
     KNABEN_API_BASE=http://127.0.0.1:$mport/knaben/v1 BTDIG_BASE=http://127.0.0.1:$mport/btdig
-    TORBOX_UPDATE_URL=http://127.0.0.1:$mport/gitlab/api/v4/projects/90242554/releases?per_page=5 TORBOX_APP_DIR=$work/app TORBOX_DOWNLOADS=$work/dl
+    TORBOX_UPDATE_URL=http://127.0.0.1:$mport/github/repositories/1515296719/releases?per_page=5 TORBOX_APP_DIR=$work/app TORBOX_DOWNLOADS=$work/dl
     TORBOX_ROOTS=$work TORBOX_PORT=$port TORBOX_LOW_SPEED_TIME=2 TORBOX_STALL_MS=4000 TORBOX_RETRY_MAX_MS=500 TORBOX_LEGACY_PORT=0
     DEBRID_LOADER_PORT=$lport DEBRID_INSTALL_CONFIRM_MS=2500 TORBOX_INSTALL_QUIET_MS=1500 TORBOX_INSTALL_STALL_MS=6000 TORBOX_INSTALL_CANCEL_MS=2000 TORBOX_INSTALL_SAVE_MS=300
     TORBOX_TEST_NET_DOWN_FILE=$work/net-down DEBRID_TEST_KILL_SOCKET_FILE=$work/kill-socket
@@ -493,7 +493,7 @@ fi
 if [[ $DM_PART == updates ]]; then
 # ---------- update check ----------
 r=$(get update)
-check "update: newer release offered (GitLab's array, its own name and date, not the author's)" bash -c "python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert d[\"newer\"] and d[\"latest\"]==\"v9.9.9\" and d[\"url\"]==\"https://gitlab.com/johninnld/debrid-manager-ps5/-/releases/v9.9.9\" and d[\"name\"]==\"Debrid Manager 9.9.9\" and d[\"published\"]==\"2026-12-01T00:00:00.000Z\" and d[\"error\"]==\"\"' '$r'"
+check "update: newer release offered (GitHub's array, its own name and date, not the author's)" bash -c "python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert d[\"newer\"] and d[\"latest\"]==\"v9.9.9\" and d[\"url\"]==\"https://github.com/johninnl-mirror/debrid-manager/releases/tag/v9.9.9\" and d[\"name\"]==\"Debrid Manager 9.9.9\" and d[\"published\"]==\"2026-12-01T00:00:00Z\" and d[\"error\"]==\"\"' '$r'"
 cur=$(jq_ 'd["current"]' <<<"$r")
 curl -s "http://127.0.0.1:$mport/control?release=v$cur" > /dev/null
 r=$(get "update?fresh=1")
@@ -502,13 +502,13 @@ curl -s "http://127.0.0.1:$mport/control?release=v0.9.0" > /dev/null
 check "update: older release is not newer" bash -c "get() { curl -s $base/api/\$1; }; get 'update?fresh=1' | grep -q '\"newer\":false'"
 curl -s "http://127.0.0.1:$mport/control?release=none" > /dev/null
 check "update: no release yet readable" bash -c "curl -s '$base/api/update?fresh=1' | grep -q 'no release published yet'"
-curl -s "http://127.0.0.1:$mport/control?release=v9.9.9&upcoming=v99.0.0" > /dev/null
-check "update: a release dated in the future is skipped" bash -c "curl -s '$base/api/update?fresh=1' | grep -q '\"latest\":\"v9.9.9\"'"
-curl -s "http://127.0.0.1:$mport/control?upcoming=none&gl_status=429" > /dev/null
-check "update: GitLab's rate limit is readable, and the last release is kept" bash -c "python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert \"GitLab refused for now\" in d[\"error\"] and d[\"latest\"]==\"v9.9.9\"' \"\$(curl -s '$base/api/update?fresh=1')\""
-curl -s "http://127.0.0.1:$mport/control?gl_status=500" > /dev/null
-check "update: another GitLab error says GitLab and the status" bash -c "curl -s '$base/api/update?fresh=1' | grep -q 'GitLab answered HTTP 500'"
-curl -s "http://127.0.0.1:$mport/control?gl_status=0" > /dev/null
+curl -s "http://127.0.0.1:$mport/control?release=v9.9.9&prerelease=v99.0.0" > /dev/null
+check "update: a pre-release is skipped" bash -c "curl -s '$base/api/update?fresh=1' | grep -q '\"latest\":\"v9.9.9\"'"
+curl -s "http://127.0.0.1:$mport/control?prerelease=none&gh_status=403" > /dev/null
+check "update: GitHub's rate limit is readable, and the last release is kept" bash -c "python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert \"GitHub refused for now\" in d[\"error\"] and d[\"latest\"]==\"v9.9.9\"' \"\$(curl -s '$base/api/update?fresh=1')\""
+curl -s "http://127.0.0.1:$mport/control?gh_status=500" > /dev/null
+check "update: another GitHub error says GitHub and the status" bash -c "curl -s '$base/api/update?fresh=1' | grep -q 'GitHub answered HTTP 500'"
+curl -s "http://127.0.0.1:$mport/control?gh_status=0" > /dev/null
 check "update: and it recovers" bash -c "curl -s '$base/api/update?fresh=1' | grep -q '\"error\":\"\"'"
 
 check "update: the service offers no install of its own (it comes with the title)" bash -c "[[ \$(post update -X POST -o /dev/null -w '%{http_code}') == 404 ]]"
@@ -563,7 +563,7 @@ mkdir -p "$brew/.PPSA83626.previous"; echo "older" > "$brew/.PPSA83626.previous/
 check "title update: a release without a package offers none" bash -c "[[ \$(get 'title/update?fresh=1' | jq_ 'd[\"installed\"] + \" \" + str(d[\"asset\"]) + \" \" + str(d[\"available\"]) + \" \" + d[\"phase\"]') == '2.0.0 False False idle' ]]"
 scenario v9.9.9 good sidecar
 r=$(get "title/update?fresh=1")
-check "title update: installed, latest and availability (GitLab gives no size)" bash -c "python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert d[\"installed\"]==\"2.0.0\" and d[\"installed_content_version\"]==\"02.000.000\" and d[\"latest\"]==\"9.9.9\" and d[\"newer\"] and d[\"asset\"] and d[\"checksum\"] and d[\"available\"] and d[\"size\"]==0 and d[\"phase\"]==\"idle\" and d[\"title_id\"]==\"PPSA83626\"' '$r'"
+check "title update: installed, latest, availability and the size the release gives" bash -c "python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); assert d[\"installed\"]==\"2.0.0\" and d[\"installed_content_version\"]==\"02.000.000\" and d[\"latest\"]==\"9.9.9\" and d[\"newer\"] and d[\"asset\"] and d[\"checksum\"] and d[\"available\"] and d[\"size\"]==$(wc -c < "$work/served/PPSA83626-good.zip") and d[\"phase\"]==\"idle\" and d[\"title_id\"]==\"PPSA83626\"' '$r'"
 check "title update: POST needs the app header" bash -c "[[ \$(curl -s -o /dev/null -w '%{http_code}' -X POST $base/api/title/update) == 403 ]]"
 
 # A valid update: the folders are swapped and the old title is kept as the previous version.
@@ -572,7 +572,7 @@ check "title update: POST starts the job" bash -c "[[ \$(post title/update -X PO
 check "title update: it finishes" wait_tphase done 30
 check "title update: the new title is live" bash -c "[[ \$(cat $brew/PPSA83626/assets/dm/hello.txt) == 'hello from 09.009.009' ]] && grep -q 09.009.009 $brew/PPSA83626/sce_sys/param.json && [[ \$(cat $brew/PPSA83626/shaders/a.spv | wc -c) -eq 10240 ]]"
 check "title update: the old title is the previous version, the older previous is gone" bash -c "[[ \$(cat $brew/.PPSA83626.previous/marker.txt) == marker-02.000.000 ]]"
-check "title update: the asset addresses redirected to the files and were followed, and the size was asked with a HEAD" bash -c "curl -s http://127.0.0.1:$mport/control/stats | python3 -I -c 'import json,sys; g=json.load(sys.stdin)[\"gitlab\"]; assert g[\"redirect\"]>=3 and g[\"head\"]>=1 and g[\"upload\"]>=2, g'"
+check "title update: the asset addresses redirected to the files and were followed" bash -c "curl -s http://127.0.0.1:$mport/control/stats | python3 -I -c 'import json,sys; g=json.load(sys.stdin)[\"github\"]; assert g[\"redirect\"]>=2 and g[\"file\"]>=2, g'"
 check "title update: no staged or scratch folder is left" nothing_left_over
 check "title update: files are created by the service, never set-uid" bash -c "[[ \$(file_mode $brew/PPSA83626/eboot.bin) == 755 && \$(file_mode $brew/PPSA83626/shaders/a.spv) == 644 && \$(file_mode $brew/PPSA83626/assets) == 755 ]]"
 check "title update: ShadowMountPlus is asked to scan and forget its attempts" grep -qx 'POST /api/v1/scan {"reset_attempts":true}' "$work/smp.log"
@@ -604,51 +604,56 @@ scenario v9.9.9 good sums
 check "title update: with no .sha256 asset the package's line in SHA256SUMS is enough" bash -c "[[ \$(post title/update -X POST | jq_ 'd[\"ok\"]') == True ]]"
 check "title update: ... and the update is installed" wait_tphase done 30
 check "title update: ... and the old title is the previous version" bash -c "[[ \$(cat $brew/.PPSA83626.previous/marker.txt) == marker-02.000.000 ]]"
-# GitLab's release data has no size, so the service asks the server for it (a HEAD request) and checks the free space
-# before it downloads anything.
+# The release says how big the package is: the free space is checked before it is downloaded.
 printf '%s 1000000\n' "$work/app" > "$work/free"
-check "title update: without room for the package it is refused, the size having been asked of the server" tfail_case good sidecar "not enough free space"
+check "title update: without room for the package it is refused" tfail_case good sidecar "not enough free space"
 rm -f "$work/free"
-# The console takes the release's files from gitlab.com only (DEBRID_TEST_GITLAB_ONLY makes the host build apply that rule,
-# which the console's build always does): files on the local mock, on another host or on a look-alike of gitlab.com are
-# refused before anything is fetched, and nothing is installed.
+# The console takes the release's files from GitHub only: github.com, which sends the download on to githubusercontent.com
+# (DEBRID_TEST_GITHUB_ONLY makes the host build apply that rule, which the console's build always does). Files on the local
+# mock, on another host or on a look-alike are refused before anything is fetched, and nothing is installed.
+# The proxy that is not there keeps the two addresses that are allowed from being asked for real.
 kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
-start_app DEBRID_TEST_GITLAB_ONLY=1
-host_case() { # the address the release's files are said to be at
+start_app DEBRID_TEST_GITHUB_ONLY=1 https_proxy=http://127.0.0.1:1 no_proxy=127.0.0.1
+host_case() { # the address the release's files are said to be at, what the error has to say (without one: not allowed)
     make_live 02.000.000
-    curl -s "http://127.0.0.1:$mport/control?gl_host=$1" > /dev/null
+    curl -s "http://127.0.0.1:$mport/control?gh_host=$1" > /dev/null
     scenario v9.9.9 good sidecar
     local code; code=$(post title/update -X POST -o /dev/null -w '%{http_code}')
     [[ $code == 200 ]] || { echo "     POST answered $code"; return 1; }
     wait_tphase failed 30 || { echo "     phase is $(tget phase)"; return 1; }
-    [[ $(tget error) == *"not allowed"* ]] || { echo "     error: $(tget error)"; return 1; }
+    [[ $(tget error) == *"${2:-not allowed}"* ]] || { echo "     error: $(tget error)"; return 1; }
     live_is 02.000.000 && nothing_left_over && [[ ! -e $brew/.PPSA83626.previous ]]
 }
-check "title update: (gitlab.com only) files on a host that is not gitlab.com (here the mock, over http) are refused" host_case none
-check "title update: ... a look-alike (gitlab.com.example.org) is refused" host_case https://gitlab.com.example.org
-check "title update: ... a look-alike (evilgitlab.com) is refused" host_case https://evilgitlab.com
-check "title update: ... gitlab.com's name inside the path is refused" host_case https://example.org/gitlab.com
-check "title update: ... gitlab.com as the user name of another host is refused" host_case "https://gitlab.com@example.org"
-check "title update: ... gitlab.com over plain http is refused" host_case http://gitlab.com
-curl -s "http://127.0.0.1:$mport/control?gl_host=none" > /dev/null
+check "title update: (GitHub only) files on a host that is not GitHub's (here the mock, over http) are refused" host_case none
+check "title update: ... a look-alike (github.com.example.org) is refused" host_case https://github.com.example.org
+check "title update: ... a look-alike (evilgithub.com) is refused" host_case https://evilgithub.com
+check "title update: ... a look-alike (evilgithubusercontent.com) is refused" host_case https://evilgithubusercontent.com
+check "title update: ... a look-alike (githubusercontent.com.example.org) is refused" host_case https://githubusercontent.com.example.org
+check "title update: ... github.com's name inside the path is refused" host_case https://example.org/github.com
+check "title update: ... github.com as the user name of another host is refused" host_case "https://github.com@example.org"
+check "title update: ... github.com over plain http is refused" host_case http://github.com
+check "title update: ... the project's old home is refused" host_case https://gitlab.com
+check "title update: ... github.com itself is asked" host_case https://github.com "connect"
+check "title update: ... and so is the host GitHub sends its downloads on to" host_case https://release-assets.githubusercontent.com "connect"
+curl -s "http://127.0.0.1:$mport/control?gh_host=none" > /dev/null
 # Every address that a redirect sends the download on to is looked at too, not only the first. The mock cannot be
-# gitlab.com (it has no TLS), so "127.0.0.1" stands in for it here (DEBRID_TEST_GITLAB_ONLY=127.0.0.1, over http): the
+# github.com (it has no TLS), so "127.0.0.1" stands in for it here (DEBRID_TEST_GITHUB_ONLY=127.0.0.1, over http): the
 # mock's own addresses are allowed, and "localhost" (the same server under another name) is not.
 kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
-start_app DEBRID_TEST_GITLAB_ONLY=127.0.0.1
-gl_stat() { curl -s "http://127.0.0.1:$mport/control/stats" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["gitlab"][sys.argv[1]])' "$1"; }
-gl_control() { curl -s -G "http://127.0.0.1:$mport/control" "$@" > /dev/null; }
+start_app DEBRID_TEST_GITHUB_ONLY=127.0.0.1
+gh_stat() { curl -s "http://127.0.0.1:$mport/control/stats" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["github"][sys.argv[1]])' "$1"; }
+gh_control() { curl -s -G "http://127.0.0.1:$mport/control" "$@" > /dev/null; }
 redirect_case() { # where the asset addresses redirect to (none: the mock's own), which asset (none: all), more hops, the error text ("": installs)
     make_live 02.000.000
-    gl_control --data-urlencode "gl_redirect=$1" --data-urlencode "gl_redirect_name=$2" --data-urlencode "gl_hops=$3"
+    gh_control --data-urlencode "gh_redirect=$1" --data-urlencode "gh_redirect_name=$2" --data-urlencode "gh_hops=$3"
     scenario v9.9.9 good sidecar
-    local up0 head0 redir0; up0=$(gl_stat upload); head0=$(gl_stat head); redir0=$(gl_stat redirect)
+    local file0 redir0; file0=$(gh_stat file); redir0=$(gh_stat redirect)
     local code; code=$(post title/update -X POST -o /dev/null -w '%{http_code}')
     [[ $code == 200 ]] || { echo "     POST answered $code"; return 1; }
     if [[ -z $4 ]]; then
         wait_tphase done 30 || { echo "     phase is $(tget phase), error: $(tget error)"; return 1; }
-        # the checksum file, the size (HEAD) and the package: each went through all the redirects
-        [[ $(( $(gl_stat redirect) - redir0 )) == $(( 3 * ($3 + 1) )) ]] || { echo "     redirects: $(( $(gl_stat redirect) - redir0 ))"; return 1; }
+        # the checksum file and the package: each went through all the redirects
+        [[ $(( $(gh_stat redirect) - redir0 )) == $(( 2 * ($3 + 1) )) ]] || { echo "     redirects: $(( $(gh_stat redirect) - redir0 ))"; return 1; }
         grep -q 09.009.009 "$brew/PPSA83626/sce_sys/param.json"
         return
     fi
@@ -656,18 +661,21 @@ redirect_case() { # where the asset addresses redirect to (none: the mock's own)
     [[ $(tget error) == *"$4"* ]] || { echo "     error: $(tget error)"; return 1; }
     live_is 02.000.000 && nothing_left_over && [[ ! -e $brew/.PPSA83626.previous ]] || return 1
     # nothing was fetched from the other address: with the package's own redirect only, the checksum file alone was served
-    if [[ $2 == none ]]; then [[ $(gl_stat upload) == "$up0" && $(gl_stat head) == "$head0" ]] || { echo "     files were served"; return 1; }
-    else [[ $(( $(gl_stat upload) - up0 )) == 1 && $(gl_stat head) == "$head0" ]] || { echo "     served: $(( $(gl_stat upload) - up0 )) files, $(( $(gl_stat head) - head0 )) HEADs"; return 1; }
-    fi
+    local files=0; [[ $2 == none ]] || files=1
+    [[ $(( $(gh_stat file) - file0 )) == "$files" ]] || { echo "     served: $(( $(gh_stat file) - file0 )) files"; return 1; }
 }
 check "title update: (redirects) an address on the same host is followed, over several hops" redirect_case none none 4 ""
-check "title update: ... a redirect to another host name is refused, and nothing was fetched from it" redirect_case "http://localhost:$mport/gitlab" none 0 "sent on to an address that is not allowed"
-check "title update: ... another host at the end of a chain of redirects is refused too" redirect_case "http://localhost:$mport/gitlab" none 3 "sent on to an address that is not allowed"
-check "title update: ... a redirect for the package alone (the checksum file was fine) is refused, for its size and its download" redirect_case "http://localhost:$mport/gitlab" PPSA83626.zip 0 "sent on to an address that is not allowed"
-check "title update: ... a redirect to https when the rule is http is refused" redirect_case "https://127.0.0.1:$mport/gitlab" none 0 "sent on to an address that is not allowed"
-check "title update: ... the allowed name as only the user name of another host is refused" redirect_case "http://127.0.0.1@localhost:$mport/gitlab" none 0 "sent on to an address that is not allowed"
+check "title update: ... a redirect to another host name is refused, and nothing was fetched from it" redirect_case "http://localhost:$mport/github" none 0 "sent on to an address that is not allowed"
+check "title update: ... another host at the end of a chain of redirects is refused too" redirect_case "http://localhost:$mport/github" none 3 "sent on to an address that is not allowed"
+check "title update: ... a redirect for the package alone (the checksum file was fine) is refused" redirect_case "http://localhost:$mport/github" PPSA83626.zip 0 "sent on to an address that is not allowed"
+check "title update: ... a redirect to https when the rule is http is refused" redirect_case "https://127.0.0.1:$mport/github" none 0 "sent on to an address that is not allowed"
+check "title update: ... the allowed name as only the user name of another host is refused" redirect_case "http://127.0.0.1@localhost:$mport/github" none 0 "sent on to an address that is not allowed"
 check "title update: ... too many redirects are refused" redirect_case none none 5 "sent on too many times"
-gl_control --data-urlencode "gl_redirect=none" --data-urlencode "gl_redirect_name=none" --data-urlencode "gl_hops=0"
+# GitHub signs the address it sends a download on to, which makes it 910 to 940 characters long today
+gh_control --data-urlencode "gh_signature=3000"
+check "title update: ... a much longer signed address than GitHub's of today is followed" redirect_case none none 0 ""
+gh_control --data-urlencode "gh_signature=800"
+gh_control --data-urlencode "gh_redirect=none" --data-urlencode "gh_redirect_name=none" --data-urlencode "gh_hops=0"
 kill "$app_pid"; wait "$app_pid" 2>/dev/null || true
 start_app
 rm -rf "$brew"; scenario v9.9.9 good sidecar

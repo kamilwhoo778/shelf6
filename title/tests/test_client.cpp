@@ -85,8 +85,8 @@ TEST(api_title_update) {
 	Request r = api::title_update_check();
 	CHECK(!r.post);
 	CHECK_EQ(r.path, std::string("title/update?fresh=1"));
-	CHECK(r.own_lane);   // it is made at the start: a GitLab that does not answer must not hold up the libraries
-	r = api::title_update_progress();   // a progress poll never asks GitLab
+	CHECK(r.own_lane);   // it is made at the start: a GitHub that does not answer must not hold up the libraries
+	r = api::title_update_progress();   // a progress poll never asks GitHub
 	CHECK(!r.post);
 	CHECK_EQ(r.path, std::string("title/update?cached=1"));
 	CHECK(r.total_ms <= 5000);

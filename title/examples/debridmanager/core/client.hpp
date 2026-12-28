@@ -108,7 +108,7 @@ namespace api {
 
 Request health();
 Request status();
-// The title's own update (Task 9): GET title/update?fresh=1 asks GitLab for the newest release, ?cached=1 never does (the progress
+// The title's own update (Task 9): GET title/update?fresh=1 asks GitHub for the newest release, ?cached=1 never does (the progress
 // of a running update), POST title/update starts it
 Request title_update_check();
 Request title_update_progress();

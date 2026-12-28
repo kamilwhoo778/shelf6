@@ -167,6 +167,39 @@ TEST(stream_installs_show_as_the_web_page_shows_them) {
 	CHECK_EQ(dl::items_of(s)[4].speed, (int64_t)0);
 }
 
+// A low number of connections looks like a fault unless it says why: the PS5 has enough waiting for it
+TEST(a_running_install_says_how_many_connections_are_at_work_and_what_it_waits_for) {
+	const auto running = [](const std::string &more) {
+		Snapshot s = snapshot("jobs-active.json", "", 1000);
+		s.streams.value = parse("{\"streams\":[{\"id\":\"x\",\"install\":\"installing\",\"size\":44000000000,\"served\":1000000000,\"name\":\"n\"" + more + "}]}");
+		return dl::items_of(s)[4];
+	};
+	const dl::Item ps5 = running(",\"conns\":16,\"conns_busy\":3,\"ahead\":964689920,\"pace\":\"ps5\"");
+	CHECK_EQ(ps5.connections, std::string("3 of 16 connections \xC2\xB7 920 MB ready"));
+	CHECK_EQ(ps5.waits, std::string("waiting for the PS5"));
+	CHECK_EQ(ps5.note, std::string("The PS5 installer sets the pace."));
+	const dl::Item line = running(",\"conns\":16,\"conns_busy\":16,\"ahead\":0,\"pace\":\"download\"");
+	CHECK_EQ(line.connections, std::string("16 of 16 connections"));
+	CHECK_EQ(line.waits, std::string("waiting for the download"));
+	CHECK_EQ(line.note, std::string("The download sets the pace."));
+	// not measured yet: no claim about what it waits for
+	const dl::Item early = running(",\"conns\":1,\"conns_busy\":1,\"ahead\":0,\"pace\":\"\"");
+	CHECK_EQ(early.connections, std::string("1 of 1 connection"));
+	CHECK(early.waits.empty());
+	CHECK_EQ(early.note, std::string("The PS5 installs it while it downloads."));
+	CHECK(running("").connections.empty());   // nothing is being fetched
+	// the details panel has them too, between how far it is and what sets the pace
+	const dl::Explanation about = dl::explain(ps5);
+	CHECK_EQ(about.summary, ps5.metrics);
+	CHECK_EQ(about.detail, ps5.connections);
+	CHECK_EQ(about.hint, ps5.note);
+	// one that waits its turn has none of it
+	const std::vector<dl::Item> queue = dl::items_of(snapshot("jobs-active.json", "streams-queue.json", 1000));
+	for (const dl::Item &it : queue)
+		if (it.install && it.raw != "installing")
+			CHECK(it.connections.empty() && it.waits.empty());
+}
+
 // Every state a direct install can be in: what it says, and where it counts
 TEST(each_install_state_has_its_word_and_its_place) {
 	const std::vector<dl::Item> items = dl::items_of(snapshot("jobs-active.json", "streams-queue.json", 1000));

@@ -1,6 +1,6 @@
-Debrid Manager 2.4.1
+Debrid Manager 2.5.0
 
-- When a new version is out, Debrid Manager asks at startup if you want to update.
-- Choose Update now to install it, or Not now to be asked again the next time you open the app.
-- The app update is now at the top of Settings > Service and updates.
-- The separate service install is gone. It usually failed and was not needed: updating the app updates the service too.
+- The Install screen now shows how many connections a Stream Install uses, how much data is ready, and whether it is waiting for the download or for the PS5.
+- Only a few busy connections are normal while it waits for the PS5. If an install is slow then, close the app: the install goes on and can run faster.
+- Updates now come from the project's new home on GitHub. The app finds them by itself.
+- If Payload Manager loads Debrid Manager for you, change its source to https://raw.githubusercontent.com/johninnl-mirror/debrid-manager/main/payloads.json

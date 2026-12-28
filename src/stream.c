@@ -49,6 +49,9 @@ typedef struct {
     int64_t linked_ms; // when a new link was last asked for
     int64_t ra_fetched, ahead; // bytes fetched by the read-ahead so far / ready ahead of the installer
     int64_t sp_ms[SP_RING], sp_served[SP_RING], sp_fetched[SP_RING]; // 1 s samples (ring), sp_n of them
+    char sp_ps5[SP_RING];      // in the same samples: was it the PS5 that everything waited for (ps5_slower)
+    int conns, conns_busy;     // the read-ahead's connections: how many it may use, how many are at work
+    int ps5_slower;            // at least half have nothing to do, because enough is ready for the PS5
     int sp_n;
     int64_t saved_served, saved_ms; // `served` survives restarts (streams.tsv); when it was last saved
     int end_seen;                   // the installer read the file's end late in the install
@@ -1140,6 +1143,8 @@ static void *ra_thread(void *arg) {
             for (k = c->k; k <= c->end; k++) win[k % RA_WIN].state = 1;
             c->on = 1, in_flight++;
         }
+        s->conns = t.conns, s->conns_busy = in_flight;
+        s->ps5_slower = 2 * in_flight <= t.conns && (s->ahead >= TUNE_BEHIND * RA_CHUNK || (end == nchunks && !left_to_ask));
         pthread_mutex_unlock(&g_lock);
 
         int running = 0, refused = 0, elsewhere = 0;
@@ -1212,6 +1217,7 @@ static void *ra_thread(void *arg) {
         free(s->win);
         s->win = NULL;
         s->ra_running = 0;
+        s->conns = s->conns_busy = s->ps5_slower = 0;
         pthread_cond_broadcast(&s->cv);
     }
     pthread_mutex_unlock(&g_lock);
@@ -1544,6 +1550,7 @@ static void *monitor_thread(void *arg) {
             if (s->token[0] && (last < 0 || now - s->sp_ms[last] >= 900)) { // one sample a second
                 int k = s->sp_n % SP_RING, oldest = s->sp_n >= SP_RING ? (s->sp_n + 1) % SP_RING : 0;
                 s->sp_ms[k] = now, s->sp_served[k] = s->served, s->sp_fetched[k] = s->ra_fetched;
+                s->sp_ps5[k] = (char)s->ps5_slower;
                 s->sp_n++;
                 if (s->sp_n >= 2) {
                     double dt = (double)(now - s->sp_ms[oldest]) / 1000.0;
@@ -1678,6 +1685,11 @@ static void view_locked(const stream_t *s, stream_view *v) {
     v->ins_time_s = s->ins_finished_ms > s->ins_started_ms ? (s->ins_finished_ms - s->ins_started_ms) / 1000 : -1;
     v->speed = s->speed, v->net_speed = s->net_speed;
     v->speed_ok = s->sp_n >= 11; // >= 10 s measured
+    v->conns = s->conns, v->conns_busy = s->conns_busy;
+    const int samples = s->sp_n < SP_RING ? s->sp_n : SP_RING;
+    int ps5 = 0;
+    for (int i = 0; i < samples; i++) ps5 += s->sp_ps5[i];
+    v->pace = !s->conns || !v->speed_ok ? "" : 2 * ps5 >= samples ? "ps5" : "download";
 }
 
 int stream_get(const char *token, stream_view *v) {
@@ -1692,10 +1704,10 @@ void stream_view_json(const stream_view *v, sbuf *out) {
     sb_printf(out, "{\"id\":\"%.8s\",\"kind\":\"%s\",\"size\":%lld,\"served\":%lld,\"requests\":%d,\"active\":%d,"
                    "\"idle_s\":%lld,\"install\":\"%s\",\"ins_done\":%lld,\"ins_total\":%lld,"
                    "\"ins_age_s\":%lld,\"report_age_s\":%lld,\"ins_time_s\":%lld,\"speed\":%.0f,"
-                   "\"net_speed\":%.0f,\"ahead\":%lld,\"speed_ok\":%s,\"name\":",
+                   "\"net_speed\":%.0f,\"ahead\":%lld,\"conns\":%d,\"conns_busy\":%d,\"pace\":\"%s\",\"speed_ok\":%s,\"name\":",
               v->token, v->kind, v->size, v->served, v->requests, v->active, v->idle_s, iq_state_name(v->ins), v->ins_done,
               v->ins_total, v->ins_age_s, v->report_age_s, v->ins_time_s, v->speed, v->net_speed, v->ahead,
-              v->speed_ok ? "true" : "false");
+              v->conns, v->conns_busy, v->pace, v->speed_ok ? "true" : "false");
     sb_json_str(out, v->name);
     sb_puts(out, ",\"status\":");
     sb_json_str(out, v->status);

@@ -9,7 +9,7 @@ eboot.bin and an sce_sys/param.json that names PPSA83626 and the release's versi
 output: folders and the files the console executes (eboot.bin, *.prx, *.sprx, *.elf, *.self) are stored 0755, every other
 file 0644. The zip is read back to check that.
 It also refuses what a release must never carry (test output, screenshots, klog, .env, shader caches), and a file that tells who
-built it: a path under a home folder, or a GitHub address of this project, whose only home is GitLab.
+built it: a path under a home folder, or a GitHub address of this project other than its own (a copy under another account).
 
 OUT.zip.sha256 holds "<sha256>  PPSA83626.zip", the form the release publishes and the service reads.
 The zip is read back and compared with the folder before it is kept.
@@ -36,7 +36,8 @@ NEVER = ("test-run.txt", "test-results.txt", "screenshots", "klog", ".env", "rad
 SKIPPED = (".DS_Store",)
 PRIVATE = ((re.compile(rb"/Users/[^/\x00-\x20]+/|" + re.escape(str(Path.home()).encode()) + rb"(?![^/\x00-\x20])"),
             "a path of the computer it was built on"),
-           (re.compile(rb"github\.com[/:][^/\s\x00]+/debrid-manager-ps5", re.I), "a GitHub address of this project"))
+           (re.compile(rb"github\.com[/:](?!johninnl-mirror/debrid-manager(?![\w-]))[^/\s\x00]+/debrid-manager(?:-ps5)?(?![\w-])", re.I),
+            "another GitHub address of this project"))
 EXECUTABLE = (".prx", ".sprx", ".elf", ".self")
 REQUIRED = ("eboot.bin", "sce_sys/param.json", "sce_sys/snd0.at9", "assets/debrid-manager.elf", "assets/pkg-installer.elf",
             "assets/dm/release-notes.txt")

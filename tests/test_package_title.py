@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests of tools/package_title.py (the release package) and tools/check_client_id.py (the build secret check).
+"""Tests of tools/package_title.py (the release package), tools/check_client_id.py (the build secret check) and
+tools/payload_catalog.py (the catalog that Payload Manager reads).
 
     python3 -I tests/test_package_title.py
 
@@ -22,6 +23,7 @@ sys.path.insert(0, HERE)
 import title_fixture  # noqa: E402
 
 CHECKER = os.path.join(HERE, "..", "tools", "check_client_id.py")
+CATALOG = os.path.join(HERE, "..", "tools", "payload_catalog.py")
 
 
 def put(path, data):
@@ -63,11 +65,13 @@ class PackageTest(unittest.TestCase):
             self.assertEqual(modes["PPSA83626/assets/"], 0o755)
 
     def test_what_tells_who_built_it_is_refused(self):
-        # a folder under a home folder has the builder's name in it, and the project has one home: GitLab
+        # a folder under a home folder has the builder's name in it, and so may the address of a copy of the project
         home = os.path.expanduser("~")
         for rel, text, why in (("eboot.bin", "\0/Users/someone/src/title/kit.cpp\0", "a path of the computer it was built on"),
                                ("licenses/GPL-3.0.txt", home + "/title", "a path of the computer it was built on"),
-                               ("assets/NOTICES.txt", "https://github.com/Someone/debrid-manager-ps5", "a GitHub address of this project")):
+                               ("assets/NOTICES.txt", "https://github.com/Someone/debrid-manager-ps5", "another GitHub address of this project"),
+                               ("assets/NOTICES.txt", "git@github.com:Someone/debrid-manager.git", "another GitHub address of this project"),
+                               ("assets/NOTICES.txt", "github.com/johninnl-mirror/debrid-manager-ps5", "another GitHub address of this project")):
             path = os.path.join(self.root, rel)
             before = read(path)
             put(path, before + text.encode())
@@ -78,7 +82,8 @@ class PackageTest(unittest.TestCase):
             self.assertFalse(os.path.exists(self.out))
             put(path, before)
         put(os.path.join(self.root, "assets/NOTICES.txt"),
-            b"https://github.com/drakmor/shadowMountPlus https://gitlab.com/johninnld/debrid-manager-ps5")
+            b"https://github.com/drakmor/shadowMountPlus https://github.com/johninnl-mirror/debrid-manager "
+            b"https://github.com/johninnl-mirror/debrid-manager/releases")
         r = self.pack()
         self.assertEqual(r.returncode, 0, r.stderr)
 
@@ -275,6 +280,20 @@ class CheckClientIdTest(unittest.TestCase):
     def test_an_empty_value_is_an_error_not_a_pass(self):
         f = self.write("c.bin", b"anything")
         self.assertEqual(self.run_check("absent", f, value="").returncode, 2)
+
+
+class CatalogTest(unittest.TestCase):
+    def test_the_catalog_points_at_the_release_on_github(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            elf = os.path.join(tmp, "debrid-manager.elf")
+            put(elf, b"the service")
+            r = subprocess.run([sys.executable, "-I", CATALOG, "v9.8.7", elf], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        entry = json.loads(r.stdout)["payloads"][0]
+        self.assertEqual(entry["url"], "https://github.com/johninnl-mirror/debrid-manager/releases/download/v9.8.7/debrid-manager.elf")
+        self.assertEqual(entry["source"], "https://github.com/johninnl-mirror/debrid-manager")
+        self.assertEqual(entry["version"], "9.8.7")
+        self.assertEqual(entry["checksum"], hashlib.sha256(b"the service").hexdigest())
 
 
 if __name__ == "__main__":

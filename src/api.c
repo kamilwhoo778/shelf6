@@ -298,7 +298,7 @@ static void route_pm(http_req *r, const char *what) {
     sb_free(&b);
 }
 
-// Is a newer release out? ?fresh=1 asks GitLab again instead of using the 6-hour cache.
+// Is a newer release out? ?fresh=1 asks GitHub again instead of using the 6-hour cache.
 static void route_update(http_req *r) {
     char fresh[8];
     form_get(r->query, "fresh", fresh, sizeof fresh);
@@ -323,7 +323,7 @@ static void route_title_update(http_req *r, int start) {
     }
     char fresh[8], cached[8];
     form_get(r->query, "fresh", fresh, sizeof fresh);
-    form_get(r->query, "cached", cached, sizeof cached); // progress polls: never ask GitLab
+    form_get(r->query, "cached", cached, sizeof cached); // progress polls: never ask GitHub
     titleupdate_json(&b, start || cached[0] == '1' ? -1 : fresh[0] == '1');
     http_send_json(r->fd, 200, &b);
     sb_free(&b);

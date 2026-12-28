@@ -663,7 +663,7 @@ void App::update(const InputFrame &input, float dt, hui::ui::Feedback &feedback)
 	}
 	images_.update(dt);
 
-	// debrid-manager: Task 9. The title's own update runs whatever section is open: it asks GitLab once when the service answers (a newer
+	// debrid-manager: Task 9. The title's own update runs whatever section is open: it asks GitHub once when the service answers (a newer
 	// version brings up the question, see update_prompt()), polls the job while one runs, and says in a toast when the update is ready
 	// for the title to close, or failed
 	if (snapshot_->connected() && !title_update_asked_) {

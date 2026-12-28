@@ -204,7 +204,7 @@ Item install_item(const json::Value &j) {
 	static const State kStates[] = {
 	    {"waiting", "Waiting", Phase::Queued, Look::Waiting, Tone::Busy, false, "It installs when the ones before it are done."},
 	    {"starting", "Starting", Phase::Starting, Look::Waiting, Tone::Busy, false, "The PS5 asks for the package in a moment."},
-	    {"installing", "Installing", Phase::Running, Look::Active, Tone::Busy, false, "The PS5 installer sets the pace."},
+	    {"installing", "Installing", Phase::Running, Look::Active, Tone::Busy, false, "The PS5 installs it while it downloads."},
 	    {"finishing", "Finishing", Phase::Running, Look::Waiting, Tone::Busy, false, "The PS5 has the whole package and finishes the installation."},
 	    {"needs_answer", "Needs your answer", Phase::Paused, Look::Failed, Tone::Bad, true, "Answer to install it, or take it off the list."},
 	    {"held", "On hold", Phase::Paused, Look::Paused, Tone::Bad, true, "The base game was not installed."},
@@ -227,6 +227,19 @@ Item install_item(const json::Value &j) {
 			if (it.note.empty())
 				it.note = state.note;
 		}
+	if (it.running) {
+		// A low number of connections looks like a fault unless it says why: the PS5 has enough waiting for it
+		const int64_t conns = j.integer("conns"), ahead = static_cast<int64_t>(j.number("ahead"));
+		if (conns > 0)
+			it.connections = joined({std::to_string(j.integer("conns_busy")) + " of " + std::to_string(conns) + (conns == 1 ? " connection" : " connections"),
+			                         ahead > 0 ? format_bytes(ahead) + " ready" : std::string()});
+		const bool ps5 = j.str("pace") == "ps5";
+		if (ps5 || j.str("pace") == "download") {
+			it.waits = ps5 ? "waiting for the PS5" : "waiting for the download";
+			if (error.empty() && it.questions.empty())
+				it.note = ps5 ? "The PS5 installer sets the pace." : "The download sets the pace.";
+		}
+	}
 	it.eta = eta_of(it.total, it.done, it.speed, it.running);
 	it.metrics = it.total > 0 ? format_bytes(it.done) + " / " + format_bytes(it.total) : it.done > 0 ? format_bytes(it.done) : std::string("Size unavailable");
 	if (it.running)
@@ -276,7 +289,7 @@ Explanation explain(const Item &it) {
 	if (it.install) {
 		e.heading = it.label;
 		if (it.raw == "installing")
-			e = {it.label, it.metrics, "", it.note};
+			e = {it.label, it.metrics, it.connections, it.note};
 		else if (it.raw == "waiting" || it.raw == "starting" || it.raw == "finishing")
 			e = {it.label, "", "", it.note};
 		else if (it.raw == "needs_answer")

@@ -15,8 +15,9 @@ and its tests, mainly:
   src/util.c, src/platform.c, src/json.c, src/net.c, src/app.h,
   src/update.c, src/main.c, tests/test_host.sh, tests/mock_torbox.py
 
-`git blame` shows exactly which lines. Everything else, including the whole
-native app under title/examples/debridmanager, is covered by LICENSE.
+Comparing these files with that project shows which lines. Everything else,
+including the whole native app under title/examples/debridmanager, is covered
+by LICENSE.
 
 2. Third-party code
 

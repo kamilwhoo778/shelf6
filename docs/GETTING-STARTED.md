@@ -15,7 +15,7 @@ You also need a network connection and at least one TorBox, Real-Debrid, Premium
 
 ## Install the app
 
-1. Download `PPSA83626.zip` from the [latest release](https://gitlab.com/johninnld/debrid-manager-ps5/-/releases/permalink/latest).
+1. Download `PPSA83626.zip` from the [latest release](https://github.com/johninnl-mirror/debrid-manager/releases/latest).
 2. Unpack it on your PC. The result is one folder named `PPSA83626`.
 3. Copy that folder to `/data/homebrew/PPSA83626` on the console (for example with an FTP client; the console's FTP server is usually on port 2120).
 4. **Check the file permissions.** FTP uploads often lose them, and the app will not start without them. If your FTP client does not keep permissions, set `eboot.bin` and every `.prx` and `.elf` file to 755 with `SITE CHMOD 755 <path>`:
@@ -49,7 +49,7 @@ When nothing answers on port 9021, the start screen says *Debrid Manager needs a
 
 The start screen looks again every couple of seconds. As soon as a loader answers, the app sends it the service and carries on by itself; if the service has started some other way, it carries on with that. **Try again** (□) does the same at once.
 
-You can also let Payload Manager do it: add Debrid Manager to Payload Manager and let it load the service at start. Payload Manager's source for it is `https://gitlab.com/johninnld/debrid-manager-ps5/-/raw/main/payloads.json`. The app then finds the service already running and needs no loader to start it. A loader is still what lets the app replace an older service with the one it carries: if an older service is running and no loader answers, the app keeps using it and says so. Start a payload loader, or update Debrid Manager in Payload Manager, then reopen Debrid Manager.
+You can also let Payload Manager do it: add Debrid Manager to Payload Manager and let it load the service at start. Payload Manager's source for it is `https://raw.githubusercontent.com/johninnl-mirror/debrid-manager/main/payloads.json`. The app then finds the service already running and needs no loader to start it. A loader is still what lets the app replace an older service with the one it carries: if an older service is running and no loader answers, the app keeps using it and says so. Start a payload loader, or update Debrid Manager in Payload Manager, then reopen Debrid Manager.
 
 ## Connect a service
 
@@ -68,15 +68,15 @@ After the first install, updates come from inside the app. Every time it starts,
 
 ## Upgrading from 2.0.2 or earlier
 
-Releases are published on GitLab only (`gitlab.com/johninnld/debrid-manager-ps5`). Versions 2.0.0, 2.0.1 and 2.0.2 looked for updates on GitHub, where the project no longer is, so they cannot find a newer version by themselves. Install 2.0.3 by hand once; from then on updates arrive in the app again.
+Releases are published on GitHub (`github.com/johninnl-mirror/debrid-manager`). Versions 2.0.0, 2.0.1 and 2.0.2 look for updates at an address the project no longer has, so they cannot find a newer version by themselves. Install the latest version by hand once; from then on updates arrive in the app again.
 
-- Download `PPSA83626.zip` from the [latest release](https://gitlab.com/johninnld/debrid-manager-ps5/-/releases/permalink/latest), unpack it and copy the `PPSA83626` folder to `/data/homebrew/PPSA83626` over the old one, then check the file permissions as described above.
+- Download `PPSA83626.zip` from the [latest release](https://github.com/johninnl-mirror/debrid-manager/releases/latest), unpack it and copy the `PPSA83626` folder to `/data/homebrew/PPSA83626` over the old one, then check the file permissions as described above.
 - Your accounts, queue and settings live in `/data/debrid-manager`, not in the app folder, so nothing needs to be moved.
-- If you added Debrid Manager to Payload Manager from the old GitHub address, add `https://gitlab.com/johninnld/debrid-manager-ps5/-/raw/main/payloads.json` instead.
+- If you added Debrid Manager to Payload Manager from an older address, add `https://raw.githubusercontent.com/johninnl-mirror/debrid-manager/main/payloads.json` instead.
 
 If you still have version 2.0.0, its tile is in `/data/homebrew/PPSA97630`. Version 2.0.1 gave Debrid Manager its own title ID, `PPSA83626`, because `PPSA97630` belongs to another app (TorBox Downloader), so the homebrew stores could not list both.
 
-- Install 2.0.3 as above. It arrives as a new **Debrid Manager** tile, next to the old one.
+- Install the latest version as above. It arrives as a new **Debrid Manager** tile, next to the old one.
 - Open the new tile and check that your accounts and downloads are there.
 - Then delete the old tile (the one in `/data/homebrew/PPSA97630`). Debrid Manager never removes it itself, because on some consoles that folder holds TorBox Downloader instead.
 

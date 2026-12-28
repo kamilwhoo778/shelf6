@@ -39,22 +39,23 @@ not show it). /control?rd_expire=1 invalidates every Real-Debrid access token (t
 /control?rd_deny_refresh=1 makes that refresh refused; /control?rd_unrestrict_down=N makes the next N
 unrestrict calls fail with a 503.
 /control/stats gives counts of calls per link, of refreshes and the app name TorBox was shown.
-GitLab (what the update check and the title update read), under /gitlab so that /api stays Premiumize's:
-  GET /gitlab/api/v4/projects/<id>/releases[?per_page=N]  a JSON array, newest first, like GitLab's: [] without a release,
-      else the release RELEASE["tag"] (/control?release=vX.Y.Z sets it, =none clears it), after an upcoming one
-      (/control?upcoming=vX.Y.Z, =none clears it) and with assets.links[] (name, url, direct_asset_url, link_type)
-  /control?gl_status=429 makes that answer an error with that status (0 = back to normal)
-  /control?gl_host=https://example.org says the release's files are there instead (none = here again)
-  /control?gl_redirect=http://other.example:1/gitlab makes the release asset addresses redirect to that base instead of
-      this mock's own (none = here again); gl_redirect_name=<asset name> limits that to the asset of that name (none = all)
-  /control?gl_hops=N makes each release asset address go through N more redirects first (the last one goes on to where
-      the first would have: the upload, or the gl_redirect address)
-  GET /gitlab/johninnld/debrid-manager-ps5/-/releases/<tag>/downloads/<name>   302 to the upload of that name, which is
-  GET /gitlab/-/project/<id>/uploads/<hash>/<name>   the file (Range and HEAD like GitLab's)
+GitHub (what the update check and the title update read), under /github so that /api stays Premiumize's:
+  GET /github/repositories/<id>/releases[?per_page=N]  a JSON array, newest first, like GitHub's: [] without a release,
+      else the release RELEASE["tag"] (/control?release=vX.Y.Z sets it, =none clears it), after a pre-release
+      (/control?prerelease=vX.Y.Z, =none clears it) and with assets[] (name, size, digest, url, browser_download_url)
+  /control?gh_status=403 makes that answer an error with that status (0 = back to normal)
+  /control?gh_host=https://example.org says the release's files are there instead (none = here again)
+  /control?gh_redirect=http://other.example:1/github makes the release asset addresses redirect to that base instead of
+      this mock's own (none = here again); gh_redirect_name=<asset name> limits that to the asset of that name (none = all)
+  /control?gh_hops=N makes each release asset address go through N more redirects first (the last one goes on to where
+      the first would have: the file, or the gh_redirect address)
+  /control?gh_signature=N makes the signature in the file's address N characters long (GitHub's whole address has 910 to 940)
+  GET /github/johninnl-mirror/debrid-manager/releases/download/<tag>/<name>   302 to the file of that name, which is
+  GET /github/release-asset/<id>/<hash>?sig=<signature>&filename=<name>   the file (with Range)
 Title package: /control?title_zip=<file in MOCK_DIR> adds the PPSA83626.zip asset to that release, and
 title_digest=sidecar (a PPSA83626.zip.sha256 asset, the default; SHA256SUMS is there too) | none (no checksum asset at all) |
 badsidecar (a .sha256 that is not the zip's, with a right SHA256SUMS next to it) | sums (SHA256SUMS only) | badsums
-(SHA256SUMS only, with a wrong line for the zip) | sumsother (SHA256SUMS only, with no line for the zip) says how its checksum is given. GitLab gives no digest and no size in its release data.
+(SHA256SUMS only, with a wrong line for the zip) | sumsother (SHA256SUMS only, with no line for the zip) says how its checksum is given.
 Files: /files/<size>[?norange=1][&drop=<bytes>][&rate=<bytes/s>] serve <size> bytes whose byte i is i % 251.
   norange: ignore Range headers;  drop: close each connection after that many bytes (tests resume);
   rate: throttle each connection;  maxconn: answer 429 beyond that many parallel connections.
@@ -296,9 +297,9 @@ AD_SAVED = [
 AD_REFUSALS = {"bad": ("AUTH_BAD_APIKEY", "The auth apikey is invalid"),
                "blocked": ("AUTH_BLOCKED", "This apikey is geo-blocked or ip-blocked"),
                "banned": ("AUTH_USER_BANNED", "This account is banned")}
-RELEASE = {"tag": "v9.9.9", "upcoming": "", "status": 0, "host": "", "redirect": "", "redirect_name": "", "hops": 0}
-GITLAB_PROJECT = "90242554"
-GITLAB_HITS = {"redirect": 0, "upload": 0, "head": 0}  # the redirects followed and the files served, for the tests
+RELEASE = {"tag": "v9.9.9", "prerelease": "", "status": 0, "host": "", "redirect": "", "redirect_name": "", "hops": 0, "signature": 800}
+GITHUB_PROJECT = "1515296719"
+GITHUB_HITS = {"redirect": 0, "file": 0}  # the redirects followed and the files served, for the tests
 # The release's title package: /control?title_zip=<file in MOCK_DIR>&title_digest=sidecar|none|badsidecar|sums|badsums|sumsother
 TITLE = {"zip": "", "digest": "sidecar"}
 
@@ -879,8 +880,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.rd_signin("GET", u.path[len("/oauth/v2/"):], q)
         if u.path.startswith("/ad/"):
             return self.ad_api("GET", u.path[len("/ad/"):], q, {})
-        if u.path.startswith("/gitlab/"):
-            return self.gitlab(u.path[len("/gitlab"):], q)
+        if u.path.startswith("/github/"):
+            return self.github(u.path[len("/github"):], q)
         if u.path.startswith("/api/"):
             return self.pm_api("GET", u.path, q, {})
         if u.path == "/btdig/search":
@@ -941,18 +942,20 @@ class Handler(BaseHTTPRequestHandler):
                 TITLE["digest"] = q["title_digest"]
             if "release" in q:
                 RELEASE["tag"] = q["release"] if q["release"] != "none" else ""
-            if "upcoming" in q:
-                RELEASE["upcoming"] = q["upcoming"] if q["upcoming"] != "none" else ""
-            if "gl_host" in q:
-                RELEASE["host"] = q["gl_host"] if q["gl_host"] != "none" else ""
-            if "gl_status" in q:
-                RELEASE["status"] = int(q["gl_status"])
-            if "gl_redirect" in q:
-                RELEASE["redirect"] = q["gl_redirect"] if q["gl_redirect"] != "none" else ""
-            if "gl_redirect_name" in q:
-                RELEASE["redirect_name"] = q["gl_redirect_name"] if q["gl_redirect_name"] != "none" else ""
-            if "gl_hops" in q:
-                RELEASE["hops"] = int(q["gl_hops"])
+            if "prerelease" in q:
+                RELEASE["prerelease"] = q["prerelease"] if q["prerelease"] != "none" else ""
+            if "gh_host" in q:
+                RELEASE["host"] = q["gh_host"] if q["gh_host"] != "none" else ""
+            if "gh_status" in q:
+                RELEASE["status"] = int(q["gh_status"])
+            if "gh_redirect" in q:
+                RELEASE["redirect"] = q["gh_redirect"] if q["gh_redirect"] != "none" else ""
+            if "gh_redirect_name" in q:
+                RELEASE["redirect_name"] = q["gh_redirect_name"] if q["gh_redirect_name"] != "none" else ""
+            if "gh_hops" in q:
+                RELEASE["hops"] = int(q["gh_hops"])
+            if "gh_signature" in q:
+                RELEASE["signature"] = int(q["gh_signature"])
             if "rd_ttl" in q:
                 RD["ttl"] = int(q["rd_ttl"])
             if "rd_429" in q:
@@ -1024,7 +1027,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"unrestrict": RD["unrestrict"], "tb_requestdl": TB_REQUESTDL,
                                         "pm_directdl": PM["directdl"], "rd_refresh": RD["refresh"],
                                          "rd_access": sorted(RD["access"]), "tb_app": SIGN_EXTRA["app"],
-                                        "gitlab": GITLAB_HITS, "pkg": RD["pkg"], "ad": AD["calls"],
+                                        "github": GITHUB_HITS, "pkg": RD["pkg"], "ad": AD["calls"],
                                         "ad_ids": AD["ids"], "ad_times": AD["times"], "ad_unlock": AD["unlock"],
                                         "ad_uploads": AD["uploads"]})
         m = re.match(r"^/rdpkg/(\d+)/(.+)$", u.path)
@@ -1101,86 +1104,77 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json(200, {"success": True, "error": None, "detail": "ok",
                                     "data": "%s/files/%d?x=1%s" % (host, size, extra)})
 
-    def gitlab_release(self, tag, upcoming=False):
-        """One release as GitLab's API gives it (the fields that matter and its nested objects, which the app must not
-        mistake for the release's own: a name inside author, a url inside every link and source)."""
-        base = "http://" + self.headers.get("Host", "127.0.0.1") + "/gitlab"
-        files = RELEASE["host"] or base  # where the release says its files are (/control?gl_host=<address> moves them)
+    def github_release(self, tag, prerelease=False):
+        """One release as GitHub's API gives it (the fields that matter and its nested objects, which the app must not
+        mistake for the release's own: a login inside author, a url and a state inside every asset)."""
         import hashlib
-        links = []
+        base = "http://" + self.headers.get("Host", "127.0.0.1") + "/github"
+        files = RELEASE["host"] or base  # where the release says its files are (/control?gh_host=<address> moves them)
+        author = {"login": "johninnl-mirror", "id": 1, "name": "Somebody Else", "type": "User", "html_url": base + "/somebody"}
+        assets = []
 
-        def link(name):
-            digest = hashlib.md5((tag + name).encode()).hexdigest()
-            links.append({"id": 1000 + len(links), "name": name,
-                          "url": "%s/-/project/%s/uploads/%s/%s" % (files, GITLAB_PROJECT, digest, name),
-                          "direct_asset_url": "%s/johninnld/debrid-manager-ps5/-/releases/%s/downloads/%s" % (files, tag, name),
-                          "link_type": "other"})
+        def asset(name, size=1234):
+            assets.append({"url": "%s/repositories/%s/releases/assets/%d" % (base, GITHUB_PROJECT, 1000 + len(assets)),
+                           "id": 1000 + len(assets), "name": name, "label": None, "uploader": author,
+                           "content_type": "application/octet-stream", "state": "uploaded", "size": size,
+                           "digest": "sha256:" + hashlib.sha256((tag + name).encode()).hexdigest(), "download_count": 7,
+                           "created_at": "2026-11-30T00:00:00Z", "updated_at": "2026-11-30T00:00:00Z",
+                           "browser_download_url": "%s/johninnl-mirror/debrid-manager/releases/download/%s/%s" % (files, tag, name)})
 
         for name in ("payloads.json", "debrid-manager.elf"):  # assets the update check ignores
-            link(name)
-        if TITLE["zip"] and not upcoming:
-            link("PPSA83626.zip")
+            asset(name)
+        if TITLE["zip"] and not prerelease:
+            asset("PPSA83626.zip", os.path.getsize(os.path.join(os.environ["MOCK_DIR"], os.path.basename(TITLE["zip"]))))
             if TITLE["digest"] in ("sidecar", "badsidecar"):
-                link("PPSA83626.zip.sha256")
+                asset("PPSA83626.zip.sha256")
             if TITLE["digest"] != "none":  # a release lists every asset's checksum in SHA256SUMS, with or without a .sha256
-                link("SHA256SUMS")
-        return {"name": "Debrid Manager " + tag[1:], "tag_name": tag, "description": "- Notes for " + tag + ".",
-                "created_at": "2026-12-01T00:00:00.000Z",
-                "released_at": "2099-01-01T00:00:00.000Z" if upcoming else "2026-12-01T00:00:00.000Z",
-                "upcoming_release": upcoming,
-                "author": {"id": 1, "username": "johninnld", "name": "Somebody Else", "state": "active"},
-                "commit": {"id": "c" * 40, "title": "a commit", "message": "a commit\n", "web_url": base + "/-/commit/c"},
-                "tag_path": "/johninnld/debrid-manager-ps5/-/tags/" + tag,
-                "assets": {"count": len(links) + 4, "sources": [{"format": "zip", "url": base + "/-/archive/" + tag + ".zip"}],
-                           "links": links},
-                "_links": {"self": base + "/johninnld/debrid-manager-ps5/-/releases/" + tag}}
+                asset("SHA256SUMS")
+        return {"url": base + "/repositories/%s/releases/1" % GITHUB_PROJECT, "id": 1, "author": author,
+                "html_url": base + "/johninnl-mirror/debrid-manager/releases/tag/" + tag,
+                "tag_name": tag, "target_commitish": "main", "name": "Debrid Manager " + tag[1:], "draft": False,
+                "immutable": False, "prerelease": prerelease, "created_at": "2026-11-30T00:00:00Z",
+                "updated_at": "2026-12-01T00:00:00Z", "published_at": "2026-12-01T00:00:00Z", "assets": assets,
+                "tarball_url": base + "/tarball/" + tag, "zipball_url": base + "/zipball/" + tag,
+                "body": "- Notes for " + tag + "."}
 
-    def gitlab(self, path, q):
-        """GitLab's release list, its release-asset addresses (which redirect) and its uploads (which serve)."""
-        if path.startswith("/api/v4/projects/"):
+    def github(self, path, q):
+        """GitHub's release list, its release-asset addresses (which redirect) and the files behind them."""
+        if path.startswith("/repositories/"):
             if RELEASE["status"]:
                 return self.send_json(RELEASE["status"], {"message": "refused"})
-            if not re.match(r"^/api/v4/projects/\d+/releases$", path):
-                return self.send_json(404, {"message": "404 Not found"})
+            if path != "/repositories/%s/releases" % GITHUB_PROJECT:
+                return self.send_json(404, {"message": "Not Found"})
             releases = []
-            if RELEASE["upcoming"]:
-                releases.append(self.gitlab_release(RELEASE["upcoming"], True))
+            if RELEASE["prerelease"]:
+                releases.append(self.github_release(RELEASE["prerelease"], True))
             if RELEASE["tag"]:
-                releases.append(self.gitlab_release(RELEASE["tag"]))
-            return self.send_json(200, releases[: int(q.get("per_page", 20))])
-        m = re.match(r"^/johninnld/debrid-manager-ps5/-/releases/([^/]+)/downloads/([^/]+)$", path)
-        if m:
-            GITLAB_HITS["redirect"] += 1
-            tag, name = m.group(1), m.group(2)
-            if RELEASE["hops"]:  # on through this many more redirects first
-                return self.redirect_to("/gitlab/-/hop/%d/%s/%s" % (RELEASE["hops"], tag, name))
-            return self.redirect_to(self.upload_address(tag, name))
-        m = re.match(r"^/-/hop/(\d+)/([^/]+)/([^/]+)$", path)
-        if m:
-            GITLAB_HITS["redirect"] += 1
-            left, tag, name = int(m.group(1)), m.group(2), m.group(3)
-            if left > 1:
-                return self.redirect_to("/gitlab/-/hop/%d/%s/%s" % (left - 1, tag, name))
-            return self.redirect_to(self.upload_address(tag, name))
-        m = re.match(r"^/-/project/\d+/uploads/[0-9a-f]+/([^/]+)$", path)
-        if m and m.group(1) == "PPSA83626.zip" and TITLE["zip"]:
-            GITLAB_HITS["head" if self.command == "HEAD" else "upload"] += 1
-            return self.serve_local(TITLE["zip"])
-        if m and m.group(1) == "PPSA83626.zip.sha256" and TITLE["zip"]:
-            GITLAB_HITS["upload"] += 1
-            return self.send_title_sha(TITLE["digest"])
-        if m and m.group(1) == "SHA256SUMS" and TITLE["zip"]:
-            GITLAB_HITS["upload"] += 1
-            return self.send_title_sums(TITLE["digest"])
-        return self.send_json(404, {"message": "404 Not found"})
+                releases.append(self.github_release(RELEASE["tag"]))
+            return self.send_json(200, releases[: int(q.get("per_page", 30))])
+        m = re.match(r"^/johninnl-mirror/debrid-manager/releases/download/([^/]+)/([^/]+)$", path)
+        hop = re.match(r"^/hop/(\d+)/([^/]+)/([^/]+)$", path)
+        if m or hop:
+            GITHUB_HITS["redirect"] += 1
+            left = RELEASE["hops"] if m else int(hop.group(1)) - 1
+            tag, name = m.groups() if m else hop.groups()[1:]
+            if left:  # on through this many more redirects first
+                return self.redirect_to("/github/hop/%d/%s/%s" % (left, tag, name))
+            return self.redirect_to(self.asset_address(tag, name))
+        name = q.get("filename", "") if path.startswith("/release-asset/") and TITLE["zip"] else ""
+        if name in ("PPSA83626.zip", "PPSA83626.zip.sha256", "SHA256SUMS"):
+            GITHUB_HITS["file"] += 1
+            if name == "PPSA83626.zip":
+                return self.serve_local(TITLE["zip"])
+            return self.send_title_sha(TITLE["digest"]) if name.endswith(".sha256") else self.send_title_sums(TITLE["digest"])
+        return self.send_json(404, {"message": "Not Found"})
 
-    def upload_address(self, tag, name):
-        """Where a release asset's address finally redirects to: the upload, here, or (gl_redirect) at another address."""
+    def asset_address(self, tag, name):
+        """Where a release asset's address finally redirects to, a long signed one: here, or (gh_redirect) elsewhere."""
         import hashlib
-        up = "/-/project/%s/uploads/%s/%s" % (GITLAB_PROJECT, hashlib.md5((tag + name).encode()).hexdigest(), name)
+        to = "/release-asset/%s/%s?sp=r&sig=%s&filename=%s" % (GITHUB_PROJECT, hashlib.md5((tag + name).encode()).hexdigest(),
+                                                               "s" * RELEASE["signature"], name)
         if RELEASE["redirect"] and RELEASE["redirect_name"] in ("", name):
-            return RELEASE["redirect"] + up
-        return "/gitlab" + up
+            return RELEASE["redirect"] + to
+        return "/github" + to
 
     def redirect_to(self, where):
         self.send_response(302)
@@ -1189,16 +1183,7 @@ class Handler(BaseHTTPRequestHandler):
         body = b"<html><body>You are being redirected.</body></html>"  # a page of its own, which the app must not keep
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
-
-    def do_HEAD(self):
-        u = urlparse(self.path)
-        if u.path.startswith("/gitlab/"):
-            return self.gitlab(u.path[len("/gitlab"):], {k: v[0] for k, v in parse_qs(u.query).items()})
-        self.send_response(501)
-        self.send_header("Content-Length", "0")
-        self.end_headers()
+        self.wfile.write(body)
 
     def send_title_sums(self, mode):
         """The SHA256SUMS asset: a line for each of the release's files; the zip's is a wrong one in the badsums mode."""
@@ -1213,8 +1198,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
+        self.wfile.write(body)
 
     def send_title_sha(self, mode):
         """The .sha256 asset: the zip's digest and its name, or (badsidecar) a digest that is not the zip's."""
@@ -1228,8 +1212,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
+        self.wfile.write(body)
 
     def serve_local(self, name, rate=0, drop=0):
         """A real file from $MOCK_DIR (archives, packages), with Range support. rate: bytes a second; drop: the connection ends
@@ -1283,8 +1266,6 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
         self.send_header("Content-Length", str(end - start + 1))
         self.end_headers()
-        if self.command == "HEAD":
-            return
         with LOCAL_LOCK:
             if LOCAL["crawl"] and end - start >= 8 << 20:
                 rate, LOCAL["crawl"] = LOCAL["crawl"], 0

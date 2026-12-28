@@ -14,7 +14,7 @@ program and not run it. When an install finishes, the console's own records are 
 
 A package's name picks what happens: refuse (the call fails with 80B2116F), hang (the call never returns), drop (the helper
 dies part-way), partial (the console stops pulling for good), pause (it stops for 9 s), cancel (it hangs up part-way),
-comeback (it hangs up part-way and goes on 5 s later), error (it reports 80990015), early (says
+comeback (it hangs up part-way and goes on 5 s later), slowpull (the console takes 25 MB/s at most), error (it reports 80990015), early (says
 playable long before the end), stale (first says what the installed copy says), gone (the task is gone once it is done),
 norecord (finishes without a record), badsums (the call fails with 80B211CD). Anything else installs. The words and their order (transferring, promoting, playable)
 are what a PS5 on 13.60 said during a real install.
@@ -108,6 +108,8 @@ class Task:
                         if not part:
                             raise ConnectionError("short read")
                         got += part
+                        if "slowpull" in self.name:
+                            time.sleep(0.02)
                         if self.cancelled:
                             raise InterruptedError
                 if self.wrong(got, a):

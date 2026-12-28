@@ -137,7 +137,7 @@ static Request in_own_lane(Request r) {
 	r.own_lane = true;
 	return r;
 }
-// Made at every start: a GitLab that is slow to answer must not hold up the libraries
+// Made at every start: a GitHub that is slow to answer must not hold up the libraries
 Request title_update_check() { return in_own_lane(get_request("title/update?fresh=1", kLongTotalMs)); }
 Request web_status(const std::string &id) { return in_own_lane(post_request("browse/web-status", {{"id", id}}, kLongTotalMs)); }
 Request browse_hoster(const std::string &provider, const std::string &url, bool cache) {

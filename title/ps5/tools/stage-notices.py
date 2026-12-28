@@ -35,7 +35,7 @@ ROOT = PS5.parent
 REPO = ROOT.parent
 STACK = Path(os.environ.get("PS5_STACK_DIR", REPO.parent)).resolve()
 
-HOME = "https://gitlab.com/johninnld/debrid-manager-ps5"  # debrid-manager: the project's address, whatever the checkout's remotes are
+HOME = "https://github.com/johninnl-mirror/debrid-manager"  # debrid-manager: the project's address, whatever the checkout's remotes are
 
 
 def in_stack(repo):

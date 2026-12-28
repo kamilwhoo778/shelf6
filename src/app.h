@@ -4,14 +4,16 @@
 #include <stdint.h>
 
 #define APP_NAME "Debrid Manager" // shown in the title, the page and the notifications
-#define APP_VERSION "2.4.1"
+#define APP_VERSION "2.5.0"
 #define DM_PROTOCOL 1 // the version of the loopback API the title and this service agree on
 #define APP_TITLE_ID "PPSA83626"
-#define APP_REPO "johninnld/debrid-manager-ps5" // the project on gitlab.com whose releases the update check reads
-#define APP_PROJECT_ID "90242554"              // the same project by its number, which the API addresses it with
-#define APP_GITLAB "https://gitlab.com"
-// The newest releases first. A few, not one, so that an upcoming release (dated in the future) can be skipped.
-#define APP_RELEASES_API APP_GITLAB "/api/v4/projects/" APP_PROJECT_ID "/releases?per_page=5"
+#define APP_REPO "johninnl-mirror/debrid-manager" // the project on github.com whose releases the update check reads
+// The same project by its number, which the API addresses it with: the number stays with the project when it is renamed,
+// and nobody else can take it, as they could a name that was given up.
+#define APP_PROJECT_ID "1515296719"
+#define APP_GITHUB "https://github.com"
+// The newest releases first. A few, not one, so that a pre-release can be skipped.
+#define APP_RELEASES_API "https://api.github.com/repositories/" APP_PROJECT_ID "/releases?per_page=5"
 #define APP_PORT 8089
 #define APP_PORT_TRIES 10 // a busy port: the next one is taken, up to this many (the title looks in the same range)
 #define APP_LEGACY_PORT 8080 // versions before 1.1.1 listened here: a new server stops such an old one first
@@ -266,17 +268,17 @@ typedef struct {
     int checked;        // a check has been made
     int has_zip;        // the release has PPSA83626.zip
     char zip_url[512];
-    long long zip_size; // bytes, 0 = not said (GitLab does not say; the download asks for it)
+    long long zip_size; // bytes, as the release says, 0 = not said
     char sha_url[512];  // the PPSA83626.zip.sha256 asset, "" if none: where the package's SHA-256 comes from
     char sums_url[512]; // the SHA256SUMS asset, "" if none: the package's SHA-256 when there is no .sha256 asset
 } title_release;
-// fresh 1 asks GitLab again, 0 uses the 6-hour cache, -1 never touches the network.
+// fresh 1 asks GitHub again, 0 uses the 6-hour cache, -1 never touches the network.
 void update_title_release(title_release *out, int fresh);
 
 // ---- title updates (titleupdate.c): the daemon installs a new PPSA83626 while the title is closed ----
 void titleupdate_init(void); // at start-up: removes leftovers, and puts the previous title back after an interrupted swap
 // out gets the installed and latest title versions, whether an update can be installed, and the running job's phase.
-// fresh 1 asks GitLab again, 0 uses the cache, -1 never touches the network.
+// fresh 1 asks GitHub again, 0 uses the cache, -1 never touches the network.
 void titleupdate_json(sbuf *out, int fresh);
 // Starts the update in the background: 0 started, -1 not possible (err says why, in plain words).
 int titleupdate_start(char *err, size_t errlen);
@@ -446,6 +448,8 @@ typedef struct {
     long long idle_s, ins_age_s, report_age_s, ins_time_s;
     int requests, active, ins, speed_ok;
     double speed, net_speed;
+    int conns, conns_busy; // connections it may use and those at work, 0 while nothing is read ahead
+    const char *pace;      // what it waited for in the last 20 s: "ps5" or "download" ("" = not measured)
     int outcome; // STREAM_*: what the console's reading of an installing package says
 } stream_view;
 int stream_get(const char *token, stream_view *v); // 0, or -1 when there is no such stream

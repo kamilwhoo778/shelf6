@@ -292,25 +292,28 @@ static int on_domain(const char *url, const char *scheme, const char *domain) {
     return n > d && host[n - d - 1] == '.' && !strcmp(host + n - d, domain);
 }
 
-// The release's files are fetched from gitlab.com only: https, and that host or a subdomain of it. The same goes for
-// every address a redirect sends the download on to (see perform_hops).
-static int gitlab_only(const char *url) { return on_domain(url, "https://", "gitlab.com"); }
+// The release's files are fetched from GitHub only, over https: github.com, and githubusercontent.com, whose subdomains
+// hold the files (github.com sends every download on to one of them, and has changed which one before). The same goes
+// for every address a redirect sends the download on to (see perform_hops).
+static int github_only(const char *url) {
+    return on_domain(url, "https://", "github.com") || on_domain(url, "https://", "githubusercontent.com");
+}
 
-// On the console only GitLab's own addresses are fetched from; the host tests use a local server, except with
-// DEBRID_TEST_GITLAB_ONLY set, which applies the console's rule so that the tests can see an address being refused.
-// Its value 1 means gitlab.com over https; any other value is a host name that stands in for gitlab.com over plain
+// On the console only GitHub's own addresses are fetched from; the host tests use a local server, except with
+// DEBRID_TEST_GITHUB_ONLY set, which applies the console's rule so that the tests can see an address being refused.
+// Its value 1 means GitHub's hosts over https; any other value is a host name that stands in for them over plain
 // http (the local mock cannot do TLS), so that a redirect on to another name can be seen being refused.
 static int url_allowed(const char *url) {
 #ifdef __PROSPERO__
-    return gitlab_only(url);
+    return github_only(url);
 #else
-    const char *only = getenv("DEBRID_TEST_GITLAB_ONLY");
-    if (only) return strcmp(only, "1") ? on_domain(url, "http://", only) : gitlab_only(url);
+    const char *only = getenv("DEBRID_TEST_GITHUB_ONLY");
+    if (only) return strcmp(only, "1") ? on_domain(url, "http://", only) : github_only(url);
     return url && *url;
 #endif
 }
 
-#define MAX_HOPS 5 // redirects followed from a release asset's address (GitLab's makes one, to the file's upload)
+#define MAX_HOPS 5 // redirects followed from a release asset's address (GitHub's makes one, to the file)
 
 // A handle for GETting an address. Redirects are not followed by libcurl, which would go on to any https address:
 // perform_hops() follows them, and looks at every address on the way.
@@ -328,7 +331,7 @@ static CURL *open_get(void) {
 // first and each one it is sent on to, has to pass url_allowed(), so that a release asset cannot lead the download to
 // another host. 0 when the final answer is a success; otherwise why says in plain words what went wrong.
 static int perform_hops(CURL *c, const char *url, char *why, size_t wlen) {
-    char next[1024];
+    char next[8192]; // GitHub signs the address of the file: 910 to 940 characters in December 2026
     if (!url_allowed(url)) return say(why, wlen, "the release points to an address that is not allowed");
     snprintf(next, sizeof next, "%s", url);
     for (int hops = 0;; hops++) {
@@ -369,21 +372,6 @@ static int fetch(const char *url, FILE *f, sbuf *sb, long long cap, int track, c
     curl_easy_cleanup(c);
     if (s.too_big) return say(err, elen, "the title package is larger than the allowed size");
     return rc ? say(err, elen, "%s", why) : 0;
-}
-
-// The size of the file at url as its server says it (a HEAD request that follows the redirects, each one checked): 0
-// when it does not. GitLab's release data has no sizes, and the download wants to know the size to check the free
-// space before it starts.
-static long long remote_size(const char *url) {
-    CURL *c = open_get();
-    if (!c) return 0;
-    curl_off_t len = -1;
-    char why[200];
-    curl_easy_setopt(c, CURLOPT_NOBODY, 1L);
-    curl_easy_setopt(c, CURLOPT_TIMEOUT, 30L);
-    if (!perform_hops(c, url, why, sizeof why)) curl_easy_getinfo(c, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &len);
-    curl_easy_cleanup(c);
-    return len > 0 ? (long long)len : 0;
 }
 
 // ---------- reading the package ----------
@@ -714,8 +702,6 @@ static int run_job(job *j, char *err, size_t elen) {
         if (rc) return -1;
     }
 
-    if (j->size <= 0) j->size = remote_size(j->zip_url); // the release does not say: ask the server, for the space check
-    set_phase("downloading", 0, j->size);
     long long need = j->size > 0 ? j->size : 0;
     long long free_bytes = plat_free_space(plat_app_dir());
     if (free_bytes >= 0 && need && free_bytes < need + (64ll << 20)) return say(err, elen, "There is not enough free space to download the title package.");
@@ -917,7 +903,7 @@ void titleupdate_json(sbuf *out, int fresh) {
     int running = g_running;
     pthread_mutex_unlock(&g_lock);
     title_release rel;
-    update_title_release(&rel, running ? -1 : fresh); // never asks GitLab in the middle of an update
+    update_title_release(&rel, running ? -1 : fresh); // never asks GitHub in the middle of an update
     char inst[40], raw[64], latest[64];
     installed_version(inst, sizeof inst, raw, sizeof raw);
     display_version(rel.tag[0] == 'v' || rel.tag[0] == 'V' ? rel.tag + 1 : rel.tag, latest, sizeof latest);

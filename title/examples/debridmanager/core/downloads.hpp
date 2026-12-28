@@ -55,6 +55,8 @@ struct Item {
 	int64_t need = 0;       // jobs stopped for space: what putting it on another drive takes (the service counts it)
 	int64_t largest = 0;    // ... and the biggest file it holds (an archive's biggest file may be more than it weighs: FAT32 stops at 4 GiB)
 	std::string details;    // connections and so on, for the side panel
+	std::string connections; // an install that is running: "3 of 16 connections · 920 MB ready"
+	std::string waits;       // ... and "waiting for the PS5" or "waiting for the download", once measured
 	bool needpass = false, nospace = false, waiting_parts = false, complete = false;
 	bool post = false;      // unpacking or moving
 	bool busy = false;      // queued, starting, downloading, unpacking or moving (web BUSY)
