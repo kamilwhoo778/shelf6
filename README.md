@@ -1,3 +1,20 @@
+# ➡️ Debrid Manager has moved to GitHub
+
+## **New address: https://github.com/johninnl-mirror/debrid-manager**
+
+- **Download:** [the latest release](https://github.com/johninnl-mirror/debrid-manager/releases/latest)
+- **Report a problem:** [issues on GitHub](https://github.com/johninnl-mirror/debrid-manager/issues)
+
+New versions and source code are published on GitHub only. Version 2.5.0 is the last one on GitLab.
+
+**Already have the app?** You don't need to install it again. Versions 2.0.1 to 2.4.1 update to 2.5.0 from this page, and 2.5.0 finds every newer version on GitHub by itself.
+
+**Using Payload Manager?** Replace the old address with `https://raw.githubusercontent.com/johninnl-mirror/debrid-manager/main/payloads.json`.
+
+This page stays online so that older versions can still update. Everything below describes 2.5.0 and is no longer kept up to date.
+
+---
+
 # Debrid Manager for PS5
 
 **Your TorBox, Real-Debrid, Premiumize and AllDebrid libraries on the PS5, downloaded and installed with the controller.**
