@@ -1,0 +1,75 @@
+name: Release build
+
+# Builds Shelf 6 from source: the payload ELFs (src/, installer/) with the ps5-payload-dev SDK, the new icon from
+# shelf/icon.svg, and (work in progress) the title with the PS5_Vulkan stack. package.py stays as the fallback.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: [feat/title-build] # temporary, until the workflow is on main and can be dispatched
+
+permissions:
+  contents: read
+
+jobs:
+  icon:
+    name: Icon (shelf/icon.svg to 512x512 PNG)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq librsvg2-bin
+          mkdir -p out
+          rsvg-convert -w 512 -h 512 shelf/icon.svg -o out/icon0.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shelf6-icon
+          path: out/icon0.png
+
+  payload:
+    name: Payload ELFs (ps5-payload-dev SDK)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      DEBRID_ENV_FILE: ""
+      SDK_VERSION: v0.50
+      PACBREW_VERSION: v0.40.2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-18 lld-18 llvm-18 make curl unzip python3 ca-certificates
+          for t in clang clang++ ld.lld llvm-ar llvm-config llvm-strip llvm-nm; do
+            sudo ln -sfn /usr/bin/$t-18 /usr/local/bin/$t
+          done
+      - name: Cache SDK and ports
+        uses: actions/cache@v4
+        with:
+          path: ~/ps5-deps
+          key: ps5-deps-${{ env.SDK_VERSION }}-${{ env.PACBREW_VERSION }}
+      - name: Download SDK and ports
+        run: |
+          mkdir -p ~/ps5-deps && cd ~/ps5-deps
+          if [ ! -d sdk ]; then
+            curl -fsSL --retry 3 -o sdk.zip https://github.com/ps5-payload-dev/sdk/releases/download/$SDK_VERSION/ps5-payload-sdk.zip
+            unzip -q sdk.zip -d sdk-unpacked
+            mv "$(dirname "$(find sdk-unpacked -path '*/bin/prospero-clang' | head -1)")/.." sdk
+            rm -rf sdk.zip sdk-unpacked
+          fi
+          if [ ! -d ports ]; then
+            curl -fsSL --retry 3 -o ports.tar.gz https://github.com/ps5-payload-dev/pacbrew-repo/releases/download/$PACBREW_VERSION/ps5-payload-dev.tar.gz
+            mkdir -p ports && tar -xzf ports.tar.gz -C ports && rm ports.tar.gz
+          fi
+          find sdk/bin -maxdepth 1 -type f -exec chmod +x {} +
+          echo "PS5_PAYLOAD_SDK=$HOME/ps5-deps/sdk" >> "$GITHUB_ENV"
+          echo "PS5_HOMEBREW=$(dirname "$(find ~/ps5-deps/ports -name libcurl.a | head -1)")/.." >> "$GITHUB_ENV"
+      - name: Build payloads
+        run: ./build.sh payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shelf6-payloads
+          path: |
+            build/debrid-manager.elf
+            build/pkg-installer.elf

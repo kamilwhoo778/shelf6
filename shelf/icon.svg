@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#1b2340"/>
+      <stop offset="0.55" stop-color="#0d1124"/>
+      <stop offset="1" stop-color="#05060d"/>
+    </linearGradient>
+    <radialGradient id="sun" cx="0.72" cy="0.70" r="0.55">
+      <stop offset="0" stop-color="#ff9f1a" stop-opacity="0.55"/>
+      <stop offset="0.45" stop-color="#ff7a00" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#ff7a00" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="case" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#d9e1f2"/>
+    </linearGradient>
+    <linearGradient id="caseDim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#c7d0e6"/>
+      <stop offset="1" stop-color="#8f9bb8"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffb648" stop-opacity="0"/>
+      <stop offset="0.18" stop-color="#ffb648"/>
+      <stop offset="0.82" stop-color="#ff8a1c"/>
+      <stop offset="1" stop-color="#ff8a1c" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="arrow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffc46b"/>
+      <stop offset="1" stop-color="#ff7d0f"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-200%" width="200%" height="500%">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#000" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <rect width="512" height="512" fill="url(#sun)"/>
+
+  <!-- arc of light, echoing the app backdrop -->
+  <path d="M-20 470 C 120 360, 300 330, 540 300" fill="none" stroke="#ff9a2e" stroke-opacity="0.35" stroke-width="3"/>
+  <path d="M-20 140 C 90 60, 260 40, 420 -20" fill="none" stroke="#ffb05a" stroke-opacity="0.18" stroke-width="2"/>
+
+  <g filter="url(#shadow)">
+    <!-- three game cases on the shelf -->
+    <rect x="104" y="150" width="62" height="222" rx="14" fill="url(#caseDim)"/>
+    <rect x="182" y="112" width="72" height="260" rx="15" fill="url(#case)"/>
+    <rect x="182" y="112" width="72" height="34" rx="15" fill="#2f6bff"/>
+    <rect x="182" y="132" width="72" height="14" fill="#2f6bff"/>
+    <!-- leaning case with download arrow -->
+    <g transform="rotate(-18 330 372)">
+      <rect x="292" y="138" width="80" height="234" rx="16" fill="url(#case)"/>
+      <path d="M332 196 v74 M304 246 l28 28 l28 -28" fill="none" stroke="url(#arrow)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="312" y="300" width="40" height="12" rx="6" fill="url(#arrow)"/>
+    </g>
+  </g>
+
+  <!-- glowing shelf -->
+  <rect x="66" y="384" width="380" height="16" rx="8" fill="#ff9a2e" filter="url(#glow)" opacity="0.9"/>
+  <rect x="66" y="384" width="380" height="16" rx="8" fill="url(#amber)"/>
+  <rect x="96" y="386" width="320" height="4" rx="2" fill="#fff3dc" opacity="0.8"/>
+</svg>
