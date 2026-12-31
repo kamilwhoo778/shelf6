@@ -229,7 +229,7 @@ static void save_settings_locked(void) {
     if (!f) return;
     fprintf(f, "parallel=%d\nconnections=%d\nunpack=%d\ndelete=%d\nauto_remove_completed=%d\ndate_order=%d\nfolder=%s\n", g_parallel,
             g_connections, g_unpack, g_delete, g_auto_remove, g_date_order, g_folder);
-    fprintf(f, "auto_install=%d\ndelete_after_install=%d\ninstall_destination=%s\n", g_auto_install,
+    fprintf(f, "cleanup_defaults_v2=1\nauto_install=%d\ndelete_after_install=%d\ninstall_destination=%s\n", g_auto_install,
             g_delete_after_install, g_install_dest);
     fclose(f);
 }
@@ -240,8 +240,10 @@ static void load_settings(void) {
     snprintf(path, sizeof path, "%s/settings.txt", plat_app_dir());
     FILE *f = fopen(path, "r");
     if (!f) return;
+    int cleanup_defaults_v2 = 0;
     while (fgets(line, sizeof line, f)) {
         int v;
+        if (sscanf(line, "cleanup_defaults_v2=%d", &v) == 1) cleanup_defaults_v2 = !!v;
         if (sscanf(line, "parallel=%d", &v) == 1 && v >= 1 && v <= 3) g_parallel = v;
         if (sscanf(line, "connections=%d", &v) == 1 && v >= 0 && v <= MAX_CONNS) g_connections = v;
         if (sscanf(line, "unpack=%d", &v) == 1) g_unpack = !!v;
@@ -260,6 +262,11 @@ static void load_settings(void) {
         }
     }
     fclose(f);
+    if (!cleanup_defaults_v2) {
+        g_delete = 1;
+        g_delete_after_install = 1;
+        save_settings_locked();
+    }
 }
 
 static void free_job(job *j) { free(j->url), free(j->direct), free(j->password), free(j->move_to), free(j); }
