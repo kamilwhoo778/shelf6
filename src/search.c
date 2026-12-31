@@ -1209,7 +1209,7 @@ int search_json(const char *q, const char *platform, const char *provider, int f
         char query[128];
         if (!strcmp(platform, "ps4")) snprintf(query, sizeof query, "PS4 PKG");
         else snprintf(query, sizeof query, "PS5");
-        kn_status = knaben_fetch(query, MAX_HITS-210, list);
+        kn_status = knaben_fetch(query, MAX_HITS, list);
         source_word(kn_status, list->knaben, sizeof list->knaben);
     } else {
         // Typed searches ask Knaben and BTDigg at the same time, so a slow index cannot hold up or hide

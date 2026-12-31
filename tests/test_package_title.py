@@ -41,7 +41,7 @@ class PackageTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = title_fixture.make_dist(self.tmp.name, "02.000.000")
-        self.out = os.path.join(self.tmp.name, "PPSA83626.zip")
+        self.out = os.path.join(self.tmp.name, "PPSA98476.zip")
 
     def pack(self, version="2.0.0"):
         return title_fixture.package(self.root, self.out, version, check=False)
@@ -51,18 +51,18 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         with zipfile.ZipFile(self.out) as z:
             names = z.namelist()
-            self.assertEqual(names[0], "PPSA83626/")
-            self.assertTrue(all(n.startswith("PPSA83626/") for n in names))
-            self.assertIn("PPSA83626/eboot.bin", names)
-            self.assertIn("PPSA83626/assets/debrid-manager.elf", names)
-            self.assertIn("PPSA83626/assets/dm/release-notes.txt", names)
-            self.assertIn("PPSA83626/assets/", names)  # folders are entries too
-            self.assertEqual(z.read("PPSA83626/assets/debrid-manager.elf"), title_fixture.ELF)
-            self.assertEqual(z.read("PPSA83626/assets/pkg-installer.elf"), title_fixture.HELPER)
+            self.assertEqual(names[0], "PPSA98476/")
+            self.assertTrue(all(n.startswith("PPSA98476/") for n in names))
+            self.assertIn("PPSA98476/eboot.bin", names)
+            self.assertIn("PPSA98476/assets/debrid-manager.elf", names)
+            self.assertIn("PPSA98476/assets/dm/release-notes.txt", names)
+            self.assertIn("PPSA98476/assets/", names)  # folders are entries too
+            self.assertEqual(z.read("PPSA98476/assets/debrid-manager.elf"), title_fixture.ELF)
+            self.assertEqual(z.read("PPSA98476/assets/pkg-installer.elf"), title_fixture.HELPER)
             modes = {i.filename: stat.S_IMODE(i.external_attr >> 16) for i in z.infolist()}
-            self.assertEqual(modes["PPSA83626/eboot.bin"], 0o755)
-            self.assertEqual(modes["PPSA83626/shaders/a.spv"], 0o644)
-            self.assertEqual(modes["PPSA83626/assets/"], 0o755)
+            self.assertEqual(modes["PPSA98476/eboot.bin"], 0o755)
+            self.assertEqual(modes["PPSA98476/shaders/a.spv"], 0o644)
+            self.assertEqual(modes["PPSA98476/assets/"], 0o755)
 
     def test_what_tells_who_built_it_is_refused(self):
         # a folder under a home folder has the builder's name in it, and so may the address of a copy of the project
@@ -108,15 +108,15 @@ class PackageTest(unittest.TestCase):
             modes = {i.filename: stat.S_IMODE(i.external_attr >> 16) for i in z.infolist()}
             for name in ("eboot.bin", "sce_module/libvk.prx", "sce_module/libc.PRX", "sce_module/libm.sprx",
                          "tools/helper.self", "assets/debrid-manager.elf", "assets/pkg-installer.elf"):
-                self.assertEqual(modes["PPSA83626/" + name], 0o755, name)
-            self.assertEqual(modes["PPSA83626/assets/script.sh"], 0o644)
-            self.assertEqual(modes["PPSA83626/sce_module/libfoo.prx.esbak"], 0o644)  # a backup of a module is not a module
-            self.assertEqual(modes["PPSA83626/shaders/a.spv"], 0o644)
+                self.assertEqual(modes["PPSA98476/" + name], 0o755, name)
+            self.assertEqual(modes["PPSA98476/assets/script.sh"], 0o644)
+            self.assertEqual(modes["PPSA98476/sce_module/libfoo.prx.esbak"], 0o644)  # a backup of a module is not a module
+            self.assertEqual(modes["PPSA98476/shaders/a.spv"], 0o644)
 
     def test_checksum_file_names_the_digest_of_the_zip(self):
         self.assertEqual(self.pack().returncode, 0)
         digest = hashlib.sha256(read(self.out)).hexdigest()
-        self.assertEqual(read(self.out + ".sha256").decode(), f"{digest}  PPSA83626.zip\n")
+        self.assertEqual(read(self.out + ".sha256").decode(), f"{digest}  PPSA98476.zip\n")
 
     def test_mac_junk_is_left_out(self):
         put(os.path.join(self.root, ".DS_Store"), b"junk")
@@ -189,8 +189,8 @@ class PackageTest(unittest.TestCase):
 
     def test_another_title_is_refused(self):
         p = os.path.join(self.root, "sce_sys", "param.json")
-        put(p, read(p).replace(b"PPSA83626", b"PPSA00000"))
-        self.refused("not PPSA83626")
+        put(p, read(p).replace(b"PPSA98476", b"PPSA00000"))
+        self.refused("not PPSA98476")
 
 
 class LicenceTextsTest(unittest.TestCase):
@@ -259,13 +259,13 @@ class CheckClientIdTest(unittest.TestCase):
         self.assertEqual(self.run_check("absent", folder, "--allow", "assets/debrid-manager.elf").returncode, 0)
         z = os.path.join(self.tmp.name, "t.zip")
         with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("PPSA83626/assets/debrid-manager.elf", self.VALUE * 10)
-            zf.writestr("PPSA83626/eboot.bin", "clean")
+            zf.writestr("PPSA98476/assets/debrid-manager.elf", self.VALUE * 10)
+            zf.writestr("PPSA98476/eboot.bin", "clean")
         self.assertEqual(self.run_check("absent", z).returncode, 1)  # a compressed member is still looked into
-        self.assertEqual(self.run_check("absent", z, "--allow", "PPSA83626/assets/debrid-manager.elf").returncode, 0)
+        self.assertEqual(self.run_check("absent", z, "--allow", "PPSA98476/assets/debrid-manager.elf").returncode, 0)
         with zipfile.ZipFile(z, "a") as zf:
-            zf.writestr("PPSA83626/assets/pkg-installer.elf", self.VALUE)  # the installer helper must not carry it
-        self.assertEqual(self.run_check("absent", z, "--allow", "PPSA83626/assets/debrid-manager.elf").returncode, 1)
+            zf.writestr("PPSA98476/assets/pkg-installer.elf", self.VALUE)  # the installer helper must not carry it
+        self.assertEqual(self.run_check("absent", z, "--allow", "PPSA98476/assets/debrid-manager.elf").returncode, 1)
 
     def test_a_member_that_cannot_be_read_is_an_error_unless_skipped(self):
         z = os.path.join(self.tmp.name, "damaged.zip")

@@ -1,6 +1,3 @@
-Debrid Manager 2.5.1
+Shelf 6 2.6.0
 
-- Browse shows the IGDB games again. The catalog had grown too large for the app, so a refresh failed and only games with GFS links were left. Browse now takes catalogs twice as large.
-- If a catalog is ever too large again, Browse says so and keeps showing the last one it saved.
-- Games with GFS links can now have their own description, genres, rating and cover, also when no torrent of the game is listed. Press Square in Browse to get the latest catalog.
-- A GFS link and a torrent of the same game now share one tile more often.
+- Shelf 6 now checks for updates on its own GitHub page (kamilwhoo778/shelf6) and can install them from the app.
