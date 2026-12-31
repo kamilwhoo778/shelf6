@@ -26,6 +26,9 @@
     "defaultLanguage": "en-US",
     "en-US": {
       "titleName": "Shelf 6"
+    },
+    "cs-CZ": {
+      "titleName": "Shelf 6"
     }
   },
   "masterVersion": "01.00",
