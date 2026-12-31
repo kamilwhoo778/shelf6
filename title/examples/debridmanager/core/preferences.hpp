@@ -37,6 +37,8 @@ struct Preferences {
 	bool browse_enabled = false;
 	bool search_cached_only = true;
 	std::string search_provider;
+	// The title's language: "en", "cs", or "" to follow the console's (core/i18n.hpp). Left out of the file while "".
+	std::string language;
 
 	bool operator==(const Preferences &o) const {
 		if (reduce_motion != o.reduce_motion || provider != o.provider || sort != o.sort || last_seen_version != o.last_seen_version ||
