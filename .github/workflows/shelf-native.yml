@@ -23,7 +23,7 @@ jobs:
       - name: Install current Meson
         run: |
           python3 -m venv "$RUNNER_TEMP/ci-venv"
-          "$RUNNER_TEMP/ci-venv/bin/pip" install meson==1.8.5 mako numpy pillow
+          "$RUNNER_TEMP/ci-venv/bin/pip" install meson==1.8.5 mako numpy pillow packaging setuptools
           echo "$RUNNER_TEMP/ci-venv/bin" >> "$GITHUB_PATH"
       - name: Fetch platform sources
         run: |
