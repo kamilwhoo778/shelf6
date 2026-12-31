@@ -7,10 +7,10 @@
   "attribute": 0,
   "attribute2": 0,
   "attribute3": 0,
-  "conceptId": "83626",
+  "conceptId": "98476",
   "contentBadgeType": 1,
-  "contentId": "UP9000-PPSA83626_00-DEBRIDMANAGER000",
-  "contentVersion": "02.005.000",
+  "contentId": "UP9000-PPSA98476_00-SHELFSTANDALONE1",
+  "contentVersion": "02.005.001",
   "downloadDataSize": 256,
   "gameIntent": {
     "permittedIntents": [
@@ -25,7 +25,7 @@
   "localizedParameters": {
     "defaultLanguage": "en-US",
     "en-US": {
-      "titleName": "Debrid Manager"
+      "titleName": "Shelf 6"
     }
   },
   "masterVersion": "01.00",
@@ -36,6 +36,6 @@
   },
   "requiredSystemSoftwareVersion": "0x0000000000000000",
   "sdkVersion": "0x0000000000000000",
-  "titleId": "PPSA83626",
+  "titleId": "PPSA98476",
   "versionFileUri": ""
 }

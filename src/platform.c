@@ -53,14 +53,13 @@ static void adopt_old_dir(const char *old) {
 
 void plat_init(void) {
 #ifdef __PROSPERO__
-    snprintf(g_app_dir, sizeof g_app_dir, "/data/debrid-manager");
-    snprintf(g_default_folder, sizeof g_default_folder, "/data/debrid-downloads");
-    adopt_old_dir("/data/torbox-ps5");
+    snprintf(g_app_dir, sizeof g_app_dir, "/data/shelf6-manager");
+    snprintf(g_default_folder, sizeof g_default_folder, "/data/shelf6-downloads");
 #else
     const char *dir = getenv("TORBOX_APP_DIR");
     const char *dl = getenv("TORBOX_DOWNLOADS");
-    snprintf(g_app_dir, sizeof g_app_dir, "%s", dir ? dir : "./debrid-data");
-    snprintf(g_default_folder, sizeof g_default_folder, "%s", dl ? dl : "./debrid-data/downloads");
+    snprintf(g_app_dir, sizeof g_app_dir, "%s", dir ? dir : "./shelf6-data");
+    snprintf(g_default_folder, sizeof g_default_folder, "%s", dl ? dl : "./shelf6-data/downloads");
     const char *old = getenv("DEBRID_OLD_APP_DIR"); // tests the move of the old data folder
     if (old) adopt_old_dir(old);
 #endif

@@ -1,7 +1,7 @@
 // The title's own preferences, kept in its own save data (never in /data/debrid-manager, which belongs to the service):
 // Reduce motion, the services signed in to, and the library's last provider, sort order and quick filters.
 //
-// The file is JSON at /data/debrid-manager-title/preferences.json on the console (kPreferencesPath: the title's own folder,
+// The file is JSON at /data/shelf6-manager-title/preferences.json on the console (kPreferencesPath: the title's own folder,
 // made on the first write, outside the install folder a title update replaces), written atomically: a temporary file in the
 // same folder, flushed, then renamed over the real one, so a power cut leaves the old file or the new one, never half
 // of one. Loading never fails: a missing, unreadable or corrupt file gives the defaults; one field that is wrong gives
@@ -71,8 +71,8 @@ const char *quick_id(lib::Quick q);   // "ps4" "ps5" "fpkg" "pkg" "ppsa"
 // Where the title keeps its own preferences on the console. This is the title's own folder, made on the first write: never
 // the service's /data/debrid-manager (the service does not read it), and not the title's install folder, which a title update
 // replaces by renaming whole directories (staged -> live, live -> previous).
-inline constexpr const char *kTitleDataFolder = "/data/debrid-manager-title";
-inline constexpr const char *kPreferencesPath = "/data/debrid-manager-title/preferences.json";
+inline constexpr const char *kTitleDataFolder = "/data/shelf6-manager-title";
+inline constexpr const char *kPreferencesPath = "/data/shelf6-manager-title/preferences.json";
 
 // The file. An empty path keeps nothing (the Mac preview): load gives the defaults and save does nothing.
 class PreferencesFile {

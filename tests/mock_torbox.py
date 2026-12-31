@@ -39,6 +39,8 @@ not show it). /control?rd_expire=1 invalidates every Real-Debrid access token (t
 /control?rd_deny_refresh=1 makes that refresh refused; /control?rd_unrestrict_down=N makes the next N
 unrestrict calls fail with a 503.
 /control/stats gives counts of calls per link, of refreshes and the app name TorBox was shown.
+Browse's catalogs, /browse/igdb/export.csv and /browse/gfs/export.csv, are filler that starts with "igdb" or "gfs":
+  /control?browse_bytes=N sets their size, /control?browse_status=N makes them an error with that status (0 = back to normal)
 GitHub (what the update check and the title update read), under /github so that /api stays Premiumize's:
   GET /github/repositories/<id>/releases[?per_page=N]  a JSON array, newest first, like GitHub's: [] without a release,
       else the release RELEASE["tag"] (/control?release=vX.Y.Z sets it, =none clears it), after a pre-release
@@ -114,6 +116,7 @@ SEARCH = {
     "pm_invalid": 0, "tb_reject_create": 0,
     "late": 0,       # what is added from a search is listed as ready only from this many askings on
     "list_down": 0,  # the next N lists of what is in the cloud fail
+    "browse_bytes": 1000, "browse_status": 0,  # the size of Browse's catalogs, and an error in place of them
     "tb_cached": {SH_CACHED: {"size": 61 * MIB, "files": ["PPSA00001-app.ffpfsc"]},
                   SH_DUP: {"size": 81 * MIB, "files": ["game.pkg"]},
                   "f0" * 20: {"size": 3 * MIB, "files": ["Tree Game/PPSA1-app/eboot.bin", "Tree Game/PPSA1-app/sce_sys/param.json",
@@ -884,6 +887,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.github(u.path[len("/github"):], q)
         if u.path.startswith("/api/"):
             return self.pm_api("GET", u.path, q, {})
+        if u.path in ("/browse/igdb/export.csv", "/browse/gfs/export.csv"):
+            if SEARCH["browse_status"]:
+                return self.send_response_only_status(SEARCH["browse_status"], "<html>down</html>")
+            return self.send_response_only_status(200, u.path.split("/")[2].ljust(SEARCH["browse_bytes"], "."))
         if u.path == "/btdig/search":
             SEARCH["calls"].append({"src": "btdig", "q": q.get("q", ""), "p": int(q.get("p", 0))})
             if SEARCH["btdig_status"]:
@@ -1005,7 +1012,7 @@ class Handler(BaseHTTPRequestHandler):
                       "pm_create_status"):
                 if k in q:
                     SEARCH[k] = int(q[k])
-            for k in ("pm_invalid", "tb_reject_create", "many_hits", "late", "list_down"):
+            for k in ("pm_invalid", "tb_reject_create", "many_hits", "late", "list_down", "browse_bytes", "browse_status"):
                 if k in q:
                     SEARCH[k] = int(q[k])
             return self.send_json(200, {"ok": True})

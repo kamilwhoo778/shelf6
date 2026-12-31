@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  host:
+    name: Service build and tests (Linux host)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DEBRID_ENV_FILE: ""
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential libcurl4-openssl-dev libarchive-dev libssl-dev python3 curl unzip
+      - name: Build service (host)
+        run: ./build.sh host
+      - name: Run service tests
+        run: bash tests/test_host.sh
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-logs
+          path: /tmp/torbox-test.*
+          if-no-files-found: ignore

@@ -108,7 +108,8 @@ struct Loaded {
 inline Catalog load_feed(const std::string &dir, int port, bool refresh, bool gfs, std::string &error) {
 	const auto path = dir + (gfs ? "/gfs.csv" : "/igdb.csv");
 	if (refresh) {
-		auto response = post_form(port, gfs ? "/api/browse/gfs" : "/api/browse/catalog", {}, 50000);
+		auto response = http_request(port, "POST", gfs ? "/api/browse/gfs" : "/api/browse/catalog", {},
+		                             HttpOptions{kConnectTimeoutMs, 50000, kMaxCatalogBytes});
 		if (response.ok()) {
 			auto rows = parse_csv(response.body, gfs);
 			if (!rows.empty()) {
@@ -118,10 +119,11 @@ inline Catalog load_feed(const std::string &dir, int port, bool refresh, bool gf
 			}
 		}
 		error = response.status == 404 ? "Update the background service for Browse." :
+		        response.status == 413 || response.too_large ? gfs ? "The GFS catalog is too large." : "The IGDB catalog is too large." :
 		        gfs ? "GFS refresh failed." : "IGDB refresh failed.";
 	}
 	std::string csv;
-	if (!read_whole_file(path, csv, kMaxBodyBytes)) return {};
+	if (!read_whole_file(path, csv, kMaxCatalogBytes)) return {};
 	return parse_csv(csv, gfs);
 }
 

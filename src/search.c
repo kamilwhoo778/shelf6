@@ -1162,7 +1162,7 @@ static void source_word(int status, char *out, size_t len) {
     else snprintf(out, len, "error");
 }
 
-// ---------- GET /api/search ----------
+#include "shelf_ru.h"
 
 int search_json(const char *q, const char *platform, const char *provider, int fresh, sbuf *out) {
     const int64_t started_ms = plat_now_ms();
@@ -1173,7 +1173,7 @@ int search_json(const char *q, const char *platform, const char *provider, int f
     int known_provider = prov_find(provider);
     if (known_provider < 0) provider = "";
     char listfile[800];
-    list_path(q, platform, listfile, sizeof listfile);
+    char scoped[1100];snprintf(scoped,sizeof scoped,"shelf6:%s",q);list_path(scoped, platform, listfile, sizeof listfile);
     search_dirs();
     char lastpath[700], ldir[600];
     search_dir(ldir, sizeof ldir);
@@ -1201,12 +1201,15 @@ int search_json(const char *q, const char *platform, const char *provider, int f
     list->generated_at = now_s();
     snprintf(list->knaben, sizeof list->knaben, "skipped");
     snprintf(list->btdig, sizeof list->btdig, "skipped");
+    shelf_job ru={q[0]?q:(!strcmp(platform,"ps4")?"PS4":"PS5"),calloc(1,sizeof(search_list)),0};
+    pthread_t ru_thread;
+    int ru_started=ru.list && pthread_create(&ru_thread,NULL,shelf_fetch,&ru)==0;
     int kn_status = 202, bt_status = 202;
     if (!q[0]) {
         char query[128];
         if (!strcmp(platform, "ps4")) snprintf(query, sizeof query, "PS4 PKG");
         else snprintf(query, sizeof query, "PS5");
-        kn_status = knaben_fetch(query, MAX_HITS, list);
+        kn_status = knaben_fetch(query, MAX_HITS-210, list);
         source_word(kn_status, list->knaben, sizeof list->knaben);
     } else {
         // Typed searches ask Knaben and BTDigg at the same time, so a slow index cannot hold up or hide
@@ -1226,9 +1229,13 @@ int search_json(const char *q, const char *platform, const char *provider, int f
         source_word(kn_status, list->knaben, sizeof list->knaben);
         source_word(bt_status, list->btdig, sizeof list->btdig);
     }
+    if(ru_started)pthread_join(ru_thread,NULL);
+    if(ru.list)for(int i=0;i<ru.list->n;i++)add_hit(list,&ru.list->hits[i]);
+    free(ru.list);
+    shelf_filter(list,q,platform);
     int kn_ok = kn_status == 200, bt_ok = bt_status == 200;
     if (!q[0]) bt_ok = 1; // not attempted
-    if (!kn_ok && !bt_ok) {
+    if (!kn_ok && !bt_ok && ru.status!=200) {
         char okn[24] = "", obt[24] = "";
         snprintf(okn, sizeof okn, "%s", list->knaben);
         snprintf(obt, sizeof obt, "%s", list->btdig);

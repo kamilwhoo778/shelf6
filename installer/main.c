@@ -77,7 +77,7 @@ static int read_key(char key[65]) {
 #ifdef DM_INSTALLER_FAKE
     const char *paths[] = {getenv("DM_INSTALLER_KEY")};
 #else
-    const char *paths[] = {"/data/debrid-manager/installer.key", "/data/torbox-ps5/installer.key"};
+    const char *paths[] = {"/data/shelf6-manager/installer.key"};
 #endif
     for (size_t i = 0; i < sizeof paths / sizeof *paths; i++) {
         int fd = paths[i] ? open(paths[i], O_RDONLY) : -1;

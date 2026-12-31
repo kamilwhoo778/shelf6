@@ -153,7 +153,6 @@ int debrid_main(void) {
         plat_notify(APP_NAME ": ports %d to %d are all busy", port, port + APP_PORT_TRIES - 1);
         return 1;
     }
-    stop_legacy_server(port); // before the queue is loaded; connections wait in the listen backlog meanwhile
     if (httpd_stopped()) { // asked to stop while it waited: a newer copy is taking over, and nothing was loaded yet
         close(lfd);
         close(lock);
@@ -164,7 +163,7 @@ int debrid_main(void) {
     dl_init(3);
     smp_init();
     iq_init();
-    plat_notify(APP_NAME ": running");
+    plat_notify("Shelf 6 | Running | RuTor + 7z");
     httpd_run(lfd);
     dl_shutdown();
     plat_notify(APP_NAME ": server stopped");

@@ -1,6 +1,12 @@
 #include "browse_store.hpp"
 #include "check.hpp"
+#include <arpa/inet.h>
+#include <array>
 #include <atomic>
+#include <csignal>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
 
@@ -129,6 +135,68 @@ TEST(gfs_links_follow_connected_accounts_without_polluting_torrent_cache) {
 		CHECK_EQ(rd[0].supported, real_debrid);
 	}
 	CHECK_EQ(filter(rows, Platform::PS5, torrents_only, "", "", Sort::Name, 15).size(), size_t(2));
+}
+
+// A GFS row for PS5 with the optional details: the IGDB export's own column names.
+static std::string gfs_with_details(const std::vector<std::array<std::string, 3>> &rows) { // title, IGDB ID, the other details
+	std::string s = "platform,title,title_id,package_key,link_id,download_url,raw_hostname,supports_torbox,supports_premiumize,supports_real_debrid,supports_all_debrid,poster_url,"
+	                "igdb_id,igdb_title,igdb_description,igdb_genres,igdb_developers,igdb_publishers,igdb_game_modes,igdb_release_date,igdb_release_year,igdb_rating,igdb_poster_url\n";
+	int n = 0;
+	for (const auto &[title, id, details] : rows) {
+		const auto i = std::to_string(++n);
+		s += "PS5," + title + ",PPSA0000" + i + ",p" + i + "," + i + ",https://gofile.io/d/" + i +
+		     ",gofile.io,1,1,1,1,https://image.api.playstation.com/" + i + ".png," + id + "," + details + "\n";
+	}
+	return s;
+}
+
+TEST(a_gfs_game_shows_its_own_igdb_details) {
+	Catalog rows; // the IGDB export does not list it: it has no torrent
+	append_gfs(rows, parse_gfs(gfs_with_details({
+	    {"FarCry 6", "55", "Far Cry 6,\"Dani, a guerrilla\",Shooter; Adventure,Ubisoft Toronto,Ubisoft,Co-operative,2021-10-07,2021,74.6,https://images.igdb.com/igdb/image/upload/t_cover_big_2x/co2npp.jpg"},
+	    {"Unknown", "", ",,,,,,,,,"}})));
+	CHECK_EQ(rows.size(), size_t(2));
+	if (rows.size() != 2) return;
+	const auto &r = rows[0];
+	CHECK_EQ(r.title, "FarCry 6");
+	CHECK_EQ(r.id, "55");
+	CHECK_EQ(r.description, "Dani, a guerrilla");
+	CHECK_EQ(r.studio, "Ubisoft Toronto");
+	CHECK_EQ(r.publisher, "Ubisoft");
+	CHECK_EQ(r.modes, "Co-operative");
+	CHECK_EQ(r.date, "2021-10-07");
+	CHECK_EQ(r.year, "2021");
+	CHECK_EQ(r.rating, 75);
+	CHECK_EQ(r.cover, "co2npp");
+	CHECK_EQ(rows[1].cover, "https://image.api.playstation.com/2.png"); // without an IGDB cover the feed's poster stays
+	CHECK_EQ(filter(rows, Platform::PS5, 0, "", "Adventure", Sort::Name, 15).size(), size_t(1));
+	for (const auto *query : {"far cry", "farcry", "ubisoft toronto", "2021"})
+		CHECK_EQ(filter(rows, Platform::PS5, 0, query, "", Sort::Name, 15).size(), size_t(1));
+}
+
+TEST(a_gfs_igdb_id_joins_the_game_whatever_the_title_says) {
+	auto rows = browse::parse(source());
+	append_gfs(rows, parse_gfs(gfs_with_details({
+	    {"Aurora - Deluxe", "1", ",,,,,,,,,"},
+	    {"Beach", "1", ",Its own story,,,,,,,,"}}))); // the ID counts, not the title of game 2
+	CHECK_EQ(rows.size(), size_t(6));
+	if (rows.size() != 6) return;
+	CHECK_EQ(rows[4].description, rows[0].description);
+	CHECK_EQ(rows[4].genres, rows[0].genres);
+	CHECK_EQ(rows[4].year, rows[0].year);
+	CHECK_EQ(rows[5].description, "Its own story");
+	CHECK_EQ(rows[5].genres, rows[0].genres);
+	const auto games = filter(rows, Platform::PS5, 0, "", "", Sort::Name, 15);
+	CHECK_EQ(games.size(), size_t(2));
+	if (!games.empty()) CHECK(games[0].releases == (std::vector<size_t>{0, 1, 4, 5}));
+}
+
+TEST(a_gfs_id_that_is_not_an_igdb_id_never_joins_games) {
+	Catalog rows;
+	append_gfs(rows, parse_gfs(gfs_with_details({
+	    {"One", "0", ",First,,,,,,,,"}, {"Two", "0", ",Second,,,,,,,,"}, {"Three", "null", ",,,,,,,,,"}, {"Four", "null", ",,,,,,,,,"}})));
+	CHECK_EQ(filter(rows, Platform::PS5, 0, "", "", Sort::Name, 15).size(), size_t(4));
+	if (rows.size() == 4) CHECK_EQ(rows[1].description, "Second"); // details from another source than IGDB still show
 }
 
 TEST(multipart_gfs_release_preserves_the_alias_order_and_separate_mirror) {
@@ -328,6 +396,113 @@ TEST(browse_art_uses_a_bounded_playstation_rendition_and_legacy_igdb_ids) {
 	CHECK_EQ(cover_id(root + "ttefts3zgtz3obn9arzh.jpg"), "ttefts3zgtz3obn9arzh");
 	CHECK(cover_id(root + "not-an-id.jpg").empty());
 	CHECK(cover_id(root + "ttefts3zgtz3obn9ar?h.jpg").empty());
+}
+
+// A service on 127.0.0.1 that gives every request the same answer.
+class FixedAnswer {
+public:
+	FixedAnswer(const std::string &status, const std::string &body, size_t announced = 0)
+	    : answer_("HTTP/1.1 " + status + "\r\nContent-Length: " + std::to_string(announced ? announced : body.size()) +
+	              "\r\nConnection: close\r\n\r\n" + body) {
+		signal(SIGPIPE, SIG_IGN); // the title hangs up on an answer it does not want
+		fd_ = socket(AF_INET, SOCK_STREAM, 0);
+		sockaddr_in addr{};
+		addr.sin_family = AF_INET;
+		addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		bind(fd_, reinterpret_cast<sockaddr *>(&addr), sizeof addr);
+		socklen_t len = sizeof addr;
+		getsockname(fd_, reinterpret_cast<sockaddr *>(&addr), &len);
+		port_ = ntohs(addr.sin_port);
+		listen(fd_, 4);
+		thread_ = std::thread([this] { run(); });
+	}
+	~FixedAnswer() {
+		stop_ = true;
+		thread_.join();
+		close(fd_);
+	}
+	int port() const { return port_; }
+
+private:
+	void run() {
+		while (!stop_) {
+			pollfd p{fd_, POLLIN, 0};
+			if (poll(&p, 1, 20) <= 0) continue;
+			const int client = accept(fd_, nullptr, nullptr);
+			if (client < 0) continue;
+			std::string request;
+			char buf[4096];
+			while (request.find("\r\n\r\n") == request.npos) {
+				const auto n = recv(client, buf, sizeof buf, 0);
+				if (n <= 0) break;
+				request.append(buf, size_t(n));
+			}
+			for (size_t at = 0; at < answer_.size();) {
+				const auto n = send(client, answer_.data() + at, answer_.size() - at, 0);
+				if (n <= 0) break;
+				at += size_t(n);
+			}
+			close(client);
+		}
+	}
+	std::string answer_;
+	int fd_ = -1, port_ = 0;
+	std::atomic<bool> stop_{false};
+	std::thread thread_;
+};
+
+struct FeedDir {
+	std::string path = std::string(std::getenv("DM_TMP")) + "/feed-" + std::to_string(getpid());
+	~FeedDir() {
+		unlink((path + "/igdb.csv").c_str());
+		unlink((path + "/gfs.csv").c_str());
+		rmdir(path.c_str());
+	}
+};
+
+// The live catalog passed 16 MiB in December 2026: Browse then lost every IGDB game.
+TEST(a_catalog_over_16_mib_loads_and_its_saved_copy_loads_again) {
+	std::string csv = "platform,igdb_title,igdb_id,info_hash,magnet_uri,rutracker_title,igdb_description\r\n";
+	const std::string story(62000, 's');
+	for (int i = 0; i < 300; ++i) {
+		const auto id = std::to_string(1000 + i);
+		const auto hash = std::string(36, 'a') + id;
+		csv += "PS5,Game " + id + "," + id + "," + hash + ",magnet:?xt=urn:btih:" + hash + ",Edition," + story + "\r\n";
+	}
+	CHECK(csv.size() > (17u << 20));
+	FeedDir dir;
+	std::string error;
+	{
+		FixedAnswer service("200 OK", csv);
+		CHECK_EQ(load_feed(dir.path, service.port(), true, false, error).size(), size_t(300));
+		CHECK_EQ(error, std::string());
+	}
+	CHECK_EQ(load_feed(dir.path, 0, false, false, error).size(), size_t(300));
+}
+
+TEST(a_catalog_that_is_too_large_says_so_and_keeps_the_saved_copy) {
+	FeedDir dir;
+	CHECK(write_file_atomic(dir.path + "/igdb.csv", source(), false).empty());
+	{
+		FixedAnswer service("413 Payload Too Large", "{\"ok\":false,\"error\":\"Catalog too large\"}");
+		std::string igdb, gfs;
+		CHECK_EQ(load_feed(dir.path, service.port(), true, false, igdb).size(), size_t(4));
+		CHECK_EQ(igdb, std::string("The IGDB catalog is too large."));
+		load_feed(dir.path, service.port(), true, true, gfs);
+		CHECK_EQ(gfs, std::string("The GFS catalog is too large."));
+	}
+	{
+		FixedAnswer service("200 OK", "", 64u << 20); // more than the title itself takes
+		std::string igdb;
+		CHECK_EQ(load_feed(dir.path, service.port(), true, false, igdb).size(), size_t(4));
+		CHECK_EQ(igdb, std::string("The IGDB catalog is too large."));
+	}
+	{
+		FixedAnswer service("502 Bad Gateway", "{\"ok\":false,\"error\":\"Catalog unavailable\"}");
+		std::string igdb;
+		CHECK_EQ(load_feed(dir.path, service.port(), true, false, igdb).size(), size_t(4));
+		CHECK_EQ(igdb, std::string("IGDB refresh failed."));
+	}
 }
 
 TEST(poster_scan_preserves_saved_art_and_ignores_duplicate_and_missing_ids) {

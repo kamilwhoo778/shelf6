@@ -55,6 +55,7 @@ for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:$mport/ && break; s
 app_env=(TORBOX_API_BASE=http://127.0.0.1:$mport/v1/api RD_API_BASE=http://127.0.0.1:$mport/rest/1.0 RD_OAUTH_BASE=http://127.0.0.1:$mport/oauth/v2
     PM_API_BASE=http://127.0.0.1:$mport PM_CLIENT_ID=pm-client-1 AD_API_BASE=http://127.0.0.1:$mport/ad AD_DELAYED_POLL_MS=300 DEBRID_SIGNIN_INTERVAL_MS=200 DEBRID_ACCOUNT_RETRY_MS=500
     KNABEN_API_BASE=http://127.0.0.1:$mport/knaben/v1 BTDIG_BASE=http://127.0.0.1:$mport/btdig
+    BROWSE_API_BASE=http://127.0.0.1:$mport/browse
     TORBOX_UPDATE_URL=http://127.0.0.1:$mport/github/repositories/1515296719/releases?per_page=5 TORBOX_APP_DIR=$work/app TORBOX_DOWNLOADS=$work/dl
     TORBOX_ROOTS=$work TORBOX_PORT=$port TORBOX_LOW_SPEED_TIME=2 TORBOX_STALL_MS=4000 TORBOX_RETRY_MAX_MS=500 TORBOX_LEGACY_PORT=0
     DEBRID_LOADER_PORT=$lport DEBRID_INSTALL_CONFIRM_MS=2500 TORBOX_INSTALL_QUIET_MS=1500 TORBOX_INSTALL_STALL_MS=6000 TORBOX_INSTALL_CANCEL_MS=2000 TORBOX_INSTALL_SAVE_MS=300
@@ -3768,6 +3769,20 @@ export -f scalls sreset
 sfield() { scalls | jq_ "[c for c in d['calls'] if c.get('src')=='$1']"; }
 count_src() { scalls | jq_ "len([c for c in d['calls'] if c.get('src')=='$1'])"; }
 ctl knaben_status=0 btdig_status=0 tb_post_status=0 pm_status=0 rd_status=0 pm_invalid=0 tb_reject_create=0 many_hits=0 pm_create_status=0
+
+# --- Browse's catalogs: passed on whole up to 32 MiB, and a larger one is told apart from a failed download
+catalog() { post "browse/$1" -X POST -o "$work/catalog" -w '%{http_code} %{size_download}'; } # catalog|gfs: the status and the size
+check "browse: both catalogs are passed on as they are" bash -c "[[ '$(catalog catalog) $(head -c 5 "$work/catalog")' == '200 1000 igdb.' && '$(catalog gfs) $(head -c 4 "$work/catalog")' == '200 1000 gfs.' ]]"
+ctl browse_bytes=$((32 << 20))
+r=$(catalog catalog)
+check "browse: a catalog of 32 MiB is passed on ($r)" test "$r" = "200 $((32 << 20))"
+ctl browse_bytes=$(((32 << 20) + 1))
+r="$(catalog catalog | cut -d' ' -f1) $(jq_ 'd["error"]' < "$work/catalog" 2>/dev/null || true)"
+check "browse: a larger one is refused as too large ($r)" test "$r" = "413 Catalog too large"
+ctl "browse_bytes=1000&browse_status=500"
+r="$(catalog catalog | cut -d' ' -f1) $(jq_ 'd["error"]' < "$work/catalog" 2>/dev/null || true)"
+check "browse: a failed download is not called too large ($r)" test "$r" = "502 Catalog unavailable"
+ctl browse_status=0
 
 # --- empty query browse (TorBox probe)
 sreset

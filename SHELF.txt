@@ -1,0 +1,17 @@
+Shelf 6 standalone / PPSA98476
+Independent homebrew build based on Debrid Manager 2.5.1 by JohninNL and contributors.
+Copy PPSA98476 into /data/homebrew. Do not copy anything into PPSA83626.
+If PPSA98476 already belongs to a different title, stop. The ID is a local choice.
+The bundled service uses the name Shelf6 Manager. No separate ELF installation needed.
+Sign in again. Account, queue, installer coordination and preferences are independent.
+Default folder /data/shelf6-downloads. Do not choose the other app's storage folder.
+The background service tries local ports 8094-8098. No legacy service migration or upstream update.
+Settings > Downloads > Unpack ZIP, RAR and 7z includes single-volume unencrypted 7z.
+Knaben, BTDigg, RuTor and Torrents CSV receive public queries. Use authorized content.
+Premiumize client ID not supplied. Music omitted.
+Desktop checks only. The title is adapted from the packaged UI using equal-length
+branding and preference strings, not a fresh Vulkan build. Console launch unverified.
+Build the two service executables with bash shelf-build.sh using PS5_PAYLOAD_SDK and
+PS5_HOMEBREW (SDK with 14.42 support, clang 19, v0.50 C++ headers and libraries,
+PacBrew v0.40.2). Run package.py with the original 2.5.1 title archive or Shelf 6.
+Original code and artwork retain their own attribution, see licenses and NOTICE.

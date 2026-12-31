@@ -527,7 +527,7 @@ void SettingsSection::build_rows(const Snapshot &snapshot) {
 		add_header("After downloading");
 		toggle(Id::DlAutoRemove, "Automatically remove completed entries",
 		       "30 seconds after downloading and unpacking succeed. Saved files stay on disk. Existing completions stay.", s.auto_remove);
-		toggle(Id::DlUnpack, "Unpack ZIP and RAR archives", "Incomplete sets and password requests remain in Downloads.", s.unpack);
+		toggle(Id::DlUnpack, "Unpack ZIP, RAR and 7z", "Incomplete sets and password requests remain in Downloads.", s.unpack);
 		toggle(Id::DlDeleteArchives, "Delete archives after successful unpacking", "Only removes archives after their contents have been extracted.", s.delete_archives);
 		add_header("Installing");
 		toggle(Id::DlAutoInstall, "Install automatically after download",

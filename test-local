@@ -1,0 +1,3 @@
+set -e
+gcc -D_GNU_SOURCE -O1 -ffunction-sections -fdata-sections -Wl,--gc-sections -Isrc -I../ports/user/homebrew/include test_shelf.c src/{util,json,extract}.c -l:libarchive.so.13 -lpthread -lm -o ../test-local
+../test-local

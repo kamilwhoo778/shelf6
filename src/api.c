@@ -892,6 +892,8 @@ static void route_sha256(http_req *r) {
 }
 
 enum browse_resource { IGDB_EXPORT, GFS_EXPORT, IGDB_COVER, GFS_COVER };
+#define COVER_MAX (4u << 20)
+#define CATALOG_MAX (32u << 20) // the title takes as much: kMaxCatalogBytes in title/examples/debridmanager/core/browse.hpp
 
 // No arbitrary fetches. The two exports and IGDB cover URL are built here.
 // GFS uses HTTPS image origins only, with no redirects or account headers.
@@ -928,14 +930,17 @@ static void route_browse(http_req *r, enum browse_resource resource) {
         }
         snprintf(url, sizeof url, "%s", r->body);
     } else {
-        snprintf(url, sizeof url, "https://rutracker.johninnl.dev/api/%s/export.csv",
+        const char *base = getenv("BROWSE_API_BASE"); // host tests point this at tests/mock_torbox.py
+        snprintf(url, sizeof url, "%s/%s/export.csv", base && *base ? base : "https://rutracker.johninnl.dev/api",
                  resource == GFS_EXPORT ? "gfs" : "igdb");
     }
     sbuf b;
     sb_init(&b);
     int status = net_get_within(url, cover ? 10000 : 45000, &b);
-    if (status == 200 && b.len && b.len <= (cover ? 4u << 20 : 16u << 20))
+    if (status == 200 && b.len && b.len <= (cover ? COVER_MAX : CATALOG_MAX))
         http_send(r->fd, 200, cover ? (b.data[0] == (char)0x89 ? "image/png" : "image/jpeg") : "text/csv", b.data, b.len, NULL);
+    else if (status == 200 && b.len && !cover)
+        json_err(r->fd, 413, "Catalog too large");
     else
         json_err(r->fd, 502, cover ? "Cover unavailable" : "Catalog unavailable");
     sb_free(&b);

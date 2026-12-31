@@ -2382,7 +2382,7 @@ static int reserved_image_dir(const char *path) {
     for (const char *p = path; *p;) {
         p += strspn(p, "/");
         size_t n = strcspn(p, "/");
-        if (n == strlen("debrid-manager") && !strncasecmp(p, "debrid-manager", n)) {
+        if (n == strlen("debrid-manager") && (!strncasecmp(p, "debrid-manager", n) || !strncasecmp(p, "shelf6-manager", n))) {
             const char *child = p + n + strspn(p + n, "/");
             if (strcspn(child, "/") == strlen("installations") &&
                 !strncasecmp(child, "installations", strlen("installations"))) return 1;

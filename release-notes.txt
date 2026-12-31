@@ -1,6 +1,6 @@
-Debrid Manager 2.5.0
+Debrid Manager 2.5.1
 
-- The Install screen now shows how many connections a Stream Install uses, how much data is ready, and whether it is waiting for the download or for the PS5.
-- Only a few busy connections are normal while it waits for the PS5. If an install is slow then, close the app: the install goes on and can run faster.
-- Updates now come from the project's new home on GitHub. The app finds them by itself.
-- If Payload Manager loads Debrid Manager for you, change its source to https://raw.githubusercontent.com/johninnl-mirror/debrid-manager/main/payloads.json
+- Browse shows the IGDB games again. The catalog had grown too large for the app, so a refresh failed and only games with GFS links were left. Browse now takes catalogs twice as large.
+- If a catalog is ever too large again, Browse says so and keeps showing the last one it saved.
+- Games with GFS links can now have their own description, genres, rating and cover, also when no torrent of the game is listed. Press Square in Browse to get the latest catalog.
+- A GFS link and a torrent of the same game now share one tile more often.

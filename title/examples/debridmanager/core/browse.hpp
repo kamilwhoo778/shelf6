@@ -232,8 +232,11 @@ inline void group_numbered(Catalog &rows) {
 	rows.erase(std::remove_if(rows.begin(), rows.end(), [](const auto &r) { return r.links.empty(); }), rows.end());
 }
 
+// A row takes about 1 KB, so this is room for some 34,000 releases. The service passes on as much (CATALOG_MAX in src/api.c).
+inline constexpr size_t kMaxCatalogBytes = 32u << 20;
+
 inline Catalog parse_csv(std::string_view csv, bool gfs) {
-	if (csv.size() > kMaxBodyBytes || csv.find('\0') != csv.npos) return {};
+	if (csv.size() > kMaxCatalogBytes || csv.find('\0') != csv.npos) return {};
 	if (csv.starts_with("\xef\xbb\xbf")) csv.remove_prefix(3);
 	std::vector<std::string> row;
 	if (!record(csv, row)) return {};
@@ -251,6 +254,19 @@ inline Catalog parse_csv(std::string_view csv, bool gfs) {
 	auto field = [&](const char *key) -> std::string {
 		auto it = columns.find(key);
 		return it == columns.end() ? "" : row[it->second];
+	};
+	// What IGDB says about a game, under the same column names in both feeds. GFS rows may leave out all of it.
+	auto details = [&](Release &r) {
+		r.year = field("igdb_release_year");
+		r.description = field("igdb_description");
+		r.publisher = field("igdb_publishers");
+		r.modes = field("igdb_game_modes");
+		r.date = field("igdb_release_date");
+		r.studio = field("igdb_developers");
+		r.genres = field("igdb_genres");
+		r.cover = cover_id(field("igdb_poster_url"));
+		const double score = std::strtod(field("igdb_rating").c_str(), nullptr);
+		if (score > 0 && score <= 100) r.rating = static_cast<int>(std::round(score));
 	};
 	Catalog catalog;
 	std::set<std::pair<Platform, std::string>> seen;
@@ -278,18 +294,23 @@ inline Catalog parse_csv(std::string_view csv, bool gfs) {
 			if (!r.supported || r.title.empty() || r.title_id.empty() || r.link_id.empty() || r.package_key.empty() ||
 			    !gfs_parts(r, field("download_url"), field("download_urls"), field("part_count"), field("is_multipart"),
 			               field("hoster_domains")) || !seen.emplace(r.platform, r.link_id).second) continue;
-			r.id = "gfs:" + r.title_id + ":" + lib::lower(r.title);
+			details(r);
+			// Rows with the same ID are one game, so a placeholder such as 0 must not count as an ID.
+			r.id = field("igdb_id");
+			if (r.id.empty() || r.id.front() == '0' || r.id.find_first_not_of("0123456789") != r.id.npos)
+				r.id = "gfs:" + r.title_id + ":" + lib::lower(r.title);
 			r.version = field("version");
 			r.format = field("catalog");
 			r.link_name = field("link_name");
 			r.name = r.link_name.empty() ? r.host : r.link_name;
 			r.updated = field("validated_at").substr(0, 10);
 			const auto poster = field("poster_url");
-			if (poster.size() <= 512 && (poster.starts_with("https://image.api.playstation.com/") ||
+			if (r.cover.empty() && poster.size() <= 512 && (poster.starts_with("https://image.api.playstation.com/") ||
 			    poster.starts_with("https://i128.fastpic.org/") || poster.starts_with("https://i129.fastpic.org/") ||
 			    poster.starts_with("https://m.media-amazon.com/") || poster.starts_with("https://upload.wikimedia.org/")))
 				r.cover = poster;
-			r.searchable = lib::lower(r.title + " " + r.name + " " + r.host + " " + r.title_id + " " + r.format + " " + r.version);
+			r.searchable = lib::lower(r.title + " " + r.name + " " + r.host + " " + r.title_id + " " + r.format + " " + r.version +
+			                          " " + field("igdb_title"));
 			catalog.push_back(std::move(r));
 			continue;
 		}
@@ -308,19 +329,10 @@ inline Catalog parse_csv(std::string_view csv, bool gfs) {
 		if (r.title.empty() || !seen.emplace(r.platform, r.hash).second) continue;
 		r.id = field("igdb_id");
 		if (r.id.empty()) r.id = r.hash;
-		r.year = field("igdb_release_year");
-		r.description = field("igdb_description");
+		details(r);
 		r.author = field("author");
 		r.updated = field("updated_at").substr(0, 10);
 		r.seeders = field("seeders");
-		r.publisher = field("igdb_publishers");
-		r.modes = field("igdb_game_modes");
-		r.date = field("igdb_release_date");
-		r.studio = field("igdb_developers");
-		r.genres = field("igdb_genres");
-		r.cover = cover_id(field("igdb_poster_url"));
-		const double score = std::strtod(field("igdb_rating").c_str(), nullptr);
-		if (score > 0 && score <= 100) r.rating = static_cast<int>(std::round(score));
 		r.searchable = lib::lower(r.title + " " + r.name + " " + r.studio + " " + r.genres + " " + r.year);
 		catalog.push_back(std::move(r));
 	}
@@ -332,36 +344,40 @@ inline Catalog parse(std::string_view csv) { return parse_csv(csv, false); }
 inline Catalog parse_gfs(std::string_view csv) { return parse_csv(csv, true); }
 
 // The torrent prefix stays in feed order for the positional cache API.
-// Only an unambiguous, exact title on the same platform can share IGDB data.
+// A GFS row shares the IGDB data of the game its own IGDB ID names. Without an ID, only an unambiguous,
+// exact title on the same platform can share it. Details that the row brings itself stay.
 inline void append_gfs(Catalog &rows, Catalog links) {
 	using Key = std::pair<Platform, std::string>;
-	std::map<Key, size_t> ids;
+	std::map<Key, size_t> titles;
+	std::map<std::string, size_t> ids;
 	const size_t end = rows.size();
 	for (size_t i = 0; i < end; i++) {
+		ids.emplace(rows[i].id, i);
 		for (size_t k = 0; k < platforms.size(); k++) {
 			auto p = static_cast<Platform>(k);
 			if (!rows[i].on(p)) continue;
-			auto [it, fresh] = ids.emplace(Key{p, lib::lower(rows[i].title)}, i);
+			auto [it, fresh] = titles.emplace(Key{p, lib::lower(rows[i].title)}, i);
 			if (!fresh && it->second < end && rows[it->second].id != rows[i].id) it->second = end;
 		}
 	}
 	rows.reserve(rows.size() + links.size());
 	for (auto &r : links) {
-		auto it = ids.find({r.platform, lib::lower(r.title)});
-		if (it != ids.end() && it->second < end) {
-			const auto &meta = rows[it->second];
-			r.id = meta.id;
-			r.description = meta.description;
-			r.studio = meta.studio;
-			r.genres = meta.genres;
-			r.rating = meta.rating;
-			r.year = meta.year;
-			r.date = meta.date;
-			r.publisher = meta.publisher;
-			r.modes = meta.modes;
-			if (!meta.cover.empty()) r.cover = meta.cover;
-			r.searchable += lib::lower(" " + r.studio + " " + r.genres + " " + r.year);
+		size_t match = end;
+		if (!r.id.starts_with("gfs:")) {
+			if (auto it = ids.find(r.id); it != ids.end()) match = it->second;
+		} else if (auto it = titles.find({r.platform, lib::lower(r.title)}); it != titles.end()) {
+			match = it->second;
 		}
+		if (match < end) {
+			const auto &meta = rows[match];
+			r.id = meta.id;
+			for (auto part : {&Release::description, &Release::studio, &Release::genres, &Release::year, &Release::date,
+			                  &Release::publisher, &Release::modes})
+				if ((r.*part).empty()) r.*part = meta.*part;
+			if (!r.rating) r.rating = meta.rating;
+			if (!meta.cover.empty()) r.cover = meta.cover;
+		}
+		r.searchable += lib::lower(" " + r.studio + " " + r.genres + " " + r.year);
 		rows.push_back(std::move(r));
 	}
 }

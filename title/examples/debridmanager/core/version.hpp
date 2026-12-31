@@ -4,8 +4,8 @@
 
 namespace dm {
 
-inline constexpr const char *kAppName = "Debrid Manager";
-inline constexpr const char *kAppVersion = "2.5.0";
+inline constexpr const char *kAppName = "Shelf6 Manager";
+inline constexpr const char *kAppVersion = "2.5.1";
 inline constexpr int kProtocol = 1; // DM_PROTOCOL in src/app.h
 
 } // namespace dm

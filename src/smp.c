@@ -514,7 +514,7 @@ int smp_image_name(const char *name) {
 }
 
 static void image_folder(const char *root, char *folder, size_t len) {
-    snprintf(folder, len, "%s%s/debrid-manager/installations", root, !strcmp(root, DATA_ROOT) ? "" : "/data");
+    snprintf(folder, len, "%s%s/shelf6-manager/installations", root, !strcmp(root, DATA_ROOT) ? "" : "/data");
 }
 
 // Derive the only supported paths from the mounted drives. Do not let mkdir recreate an unplugged

@@ -3,10 +3,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define APP_NAME "Debrid Manager" // shown in the title, the page and the notifications
-#define APP_VERSION "2.5.0"
+#define APP_NAME "Shelf6 Manager" // shown in the title, the page and the notifications
+#define APP_VERSION "2.5.1"
 #define DM_PROTOCOL 1 // the version of the loopback API the title and this service agree on
-#define APP_TITLE_ID "PPSA83626"
+#define APP_TITLE_ID "PPSA98476"
 #define APP_REPO "johninnl-mirror/debrid-manager" // the project on github.com whose releases the update check reads
 // The same project by its number, which the API addresses it with: the number stays with the project when it is renamed,
 // and nobody else can take it, as they could a name that was given up.
@@ -14,8 +14,8 @@
 #define APP_GITHUB "https://github.com"
 // The newest releases first. A few, not one, so that a pre-release can be skipped.
 #define APP_RELEASES_API "https://api.github.com/repositories/" APP_PROJECT_ID "/releases?per_page=5"
-#define APP_PORT 8089
-#define APP_PORT_TRIES 10 // a busy port: the next one is taken, up to this many (the title looks in the same range)
+#define APP_PORT 8094
+#define APP_PORT_TRIES 5 // a busy port: the next one is taken, up to this many (the title looks in the same range)
 #define APP_LEGACY_PORT 8080 // versions before 1.1.1 listened here: a new server stops such an old one first
 #define THREAD_STACK (1024 * 1024) // below 2 MiB: titles take bigger stacks from the small flexible pool
 
@@ -261,21 +261,21 @@ void update_json(sbuf *out, int fresh);
 int update_version_cmp(const char *a, const char *b); // "v1.2.3" style versions: <0, 0, >0
 int sha256_text(const char *text, char hex[65]);      // a .sha256 file's first word ("sha256:<hex>" or bare hex), to lower-case hex: 0 ok
 int sha256_for(const char *sums, const char *name, char hex[65]); // the line "<hex>  <name>" of a SHA256SUMS file: 0 ok, -1 none
-// What the latest release offers as the title package (PPSA83626.zip), from the same answer as the update check.
+// What the latest release offers as the title package (PPSA98476.zip), from the same answer as the update check.
 typedef struct {
     char tag[64];       // the release's tag ("" when nothing is known)
     char error[200];    // why the last check failed, "" if it worked
     int checked;        // a check has been made
-    int has_zip;        // the release has PPSA83626.zip
+    int has_zip;        // the release has PPSA98476.zip
     char zip_url[512];
     long long zip_size; // bytes, as the release says, 0 = not said
-    char sha_url[512];  // the PPSA83626.zip.sha256 asset, "" if none: where the package's SHA-256 comes from
+    char sha_url[512];  // the PPSA98476.zip.sha256 asset, "" if none: where the package's SHA-256 comes from
     char sums_url[512]; // the SHA256SUMS asset, "" if none: the package's SHA-256 when there is no .sha256 asset
 } title_release;
 // fresh 1 asks GitHub again, 0 uses the 6-hour cache, -1 never touches the network.
 void update_title_release(title_release *out, int fresh);
 
-// ---- title updates (titleupdate.c): the daemon installs a new PPSA83626 while the title is closed ----
+// ---- title updates (titleupdate.c): the daemon installs a new PPSA98476 while the title is closed ----
 void titleupdate_init(void); // at start-up: removes leftovers, and puts the previous title back after an interrupted swap
 // out gets the installed and latest title versions, whether an update can be installed, and the running job's phase.
 // fresh 1 asks GitHub again, 0 uses the cache, -1 never touches the network.

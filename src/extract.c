@@ -39,7 +39,8 @@ static int volume_order(const char *name, char *key, size_t len) {
     size_t base = (size_t)(dot - name);
     int order = -1;
     const char *type = "rar";
-    if (!strcasecmp(dot, ".zip")) type = "zip", order = 0;
+    if (!strcasecmp(dot, ".7z")) type = "7z", order = 0;
+    else if (!strcasecmp(dot, ".zip")) type = "zip", order = 0;
     else if (!strcasecmp(dot, ".rar")) {
         order = 0;
         // name.part3.rar: the new way of numbering volumes
@@ -423,6 +424,7 @@ static void read_zip(const volumes *set, const char *password, writer_to *w) {
         return;
     }
     archive_read_support_format_zip(a);
+    archive_read_support_format_7zip(a);
     if (password && *password) archive_read_add_passphrase(a, password);
     if (archive_read_open_filename(a, set->v[0].path, 256 * 1024) != ARCHIVE_OK)
         fail(w, ARC_FAILED, "not a readable archive", archive_error_string(a));
@@ -473,6 +475,7 @@ static long long zip_unpacked_size(const char *path, long long *largest) {
     struct archive *a = archive_read_new();
     if (!a) return -1;
     archive_read_support_format_zip(a);
+    archive_read_support_format_7zip(a);
     long long total = 0;
     int ok = archive_read_open_filename(a, path, 256 * 1024) == ARCHIVE_OK;
     for (int n = 0; ok && n < MAX_ENTRIES; n++) {
@@ -548,7 +551,7 @@ static int unpack_set(const volumes *set, int rar, const char *out, const char *
     writer_to w = {.out = out, .pg = pg, .fd = -1, .rc = ARC_OK, .rar_progress = rar, .err = err, .errlen = errlen};
     w.disk = disk_open();
     if (!w.disk) fail(&w, ARC_FAILED, "", "out of memory");
-    else if (rar || aeszip_is(set->v[0].path)) read_sequential(set, rar, password, &w);
+    else if (rar || (strcasecmp(strrchr(set->v[0].path, '.'), ".7z") && aeszip_is(set->v[0].path))) read_sequential(set, rar, password, &w);
     else read_zip(set, password, &w);
     if (w.disk) disk_close(w.disk);
     if (w.fd >= 0) close(w.fd);
@@ -631,7 +634,7 @@ static int unpack_nested(const char *tmp, const char *password, progress *pg, ch
             snprintf(stage, sizeof stage, "%s/.stage", tmp);
             remove_tree(stage);
             int rc = find_set(dir, found.v[i].key, &set, why, sizeof why) ? ARC_FAILED : ARC_OK;
-            int rar = strncmp(found.v[i].key, "zip:", 4) != 0;
+            int rar = strncmp(found.v[i].key, "zip:", 4) != 0 && strncmp(found.v[i].key, "7z:", 3) != 0;
             if (rc == ARC_OK)
                 rc = mkdir_p(stage) ? ARC_FAILED : unpack_set(&set, rar, stage, password, pg, why, sizeof why);
             // These stop the whole job, so it can be run again: with a password, or with room.
@@ -680,7 +683,7 @@ int arc_unpack(const char *dir, const char *key, const char *password, int delet
     snprintf(tmp, sizeof tmp, "%s/.unpack-%08x", dir, h);
     remove_tree(tmp); // what an interrupted run left
     progress pg = {cb, 0, 0};
-    int rc = ARC_FAILED, rar = strncmp(key, "zip:", 4) != 0;
+    int rc = ARC_FAILED, rar = strncmp(key, "zip:", 4) != 0 && strncmp(key, "7z:", 3) != 0;
     if (mkdir_p(tmp)) snprintf(err, errlen, "cannot create a folder in %s: %s", dir, strerror(errno));
     else rc = unpack_set(&set, rar, tmp, password, &pg, err, errlen);
     if (rc == ARC_OK) rc = unpack_nested(tmp, password, &pg, warn, sizeof warn, err, errlen);
