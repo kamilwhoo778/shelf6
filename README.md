@@ -1,94 +1,130 @@
-# ➡️ Debrid Manager has moved to GitHub
+<p align="center">
+  <img src="docs/brand/backdrop.png" alt="Shelf 6 backdrop" width="100%">
+</p>
 
-## **New address: https://github.com/johninnl-mirror/debrid-manager**
+<p align="center">
+  <img src="docs/brand/icon.png" alt="Shelf 6 icon" width="112">
+</p>
 
-- **Download:** [the latest release](https://github.com/johninnl-mirror/debrid-manager/releases/latest)
-- **Report a problem:** [issues on GitHub](https://github.com/johninnl-mirror/debrid-manager/issues)
+<h1 align="center">Shelf 6</h1>
 
-New versions and source code are published on GitHub only. Version 2.5.0 is the last one on GitLab.
+<p align="center">
+  <b>Your TorBox, Real-Debrid, Premiumize and AllDebrid libraries on the PS5.</b><br>
+  Browse, download and install with the controller. No PC, no phone page.
+</p>
 
-**Already have the app?** You don't need to install it again. Versions 2.0.1 to 2.4.1 update to 2.5.0 from this page, and 2.5.0 finds every newer version on GitHub by itself.
+<p align="center">
+  <img alt="Title ID" src="https://img.shields.io/badge/title-PPSA98476-0b4fc4?style=flat-square">
+  <img alt="Based on" src="https://img.shields.io/badge/based%20on-Debrid%20Manager%202.5.1-1d1d1f?style=flat-square">
+  <img alt="Firmware" src="https://img.shields.io/badge/firmware-up%20to%2014.42-ff9f0a?style=flat-square">
+  <img alt="License" src="https://img.shields.io/badge/license-MIT%20%2B%20GPL--3.0-34c759?style=flat-square">
+</p>
 
-**Using Payload Manager?** Replace the old address with `https://raw.githubusercontent.com/johninnl-mirror/debrid-manager/main/payloads.json`.
-
-This page stays online so that older versions can still update. Everything below describes 2.5.0 and is no longer kept up to date.
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#features">Features</a> ·
+  <a href="docs/USER-GUIDE.md">User guide</a> ·
+  <a href="docs/TECHNICAL.md">Technical</a> ·
+  <a href="#credits">Credits</a>
+</p>
 
 ---
 
-# Debrid Manager for PS5
-
-**Your TorBox, Real-Debrid, Premiumize and AllDebrid libraries on the PS5, downloaded and installed with the controller.**
-
-Debrid Manager is a full-screen app on the PS5 home screen. Sign in to your debrid accounts, browse what is in your cloud, download it to the console and install it, without a PC or a phone page in between. Downloads run in a background service, so they carry on when you close the app or start a game.
+Shelf 6 is a standalone build of [Debrid Manager](https://gitlab.com/johninnld/debrid-manager-ps5) by JohninNL.
+It runs as its own tile (`PPSA98476`) next to the original app, with its own account, queue, settings and download folder.
+Every Debrid Manager feature is here.
 
 | | |
 | --- | --- |
-| ![The TorBox library: two columns of cards with filter chips, search and sort](docs/ui/app-library.png) | ![The Downloads screen: three running transfers with progress bars, speed and time left, and the speed history of the focused one](docs/ui/app-downloads.png) |
-| ![The Install screen: packages, game folders and disk images with their icons, version, size and state](docs/ui/app-install.png) | ![Signing in: a QR code and a short code on the PS5 screen](docs/ui/app-signin.png) |
+| ![Library](docs/ui/app-library.png) | ![Downloads](docs/ui/app-downloads.png) |
+| ![Install](docs/ui/app-install.png) | ![Sign in](docs/ui/app-signin.png) |
 
-*Rendered by the app's preview tool on a Mac from sample data; on the PS5 it looks the same. The names and the sign-in code are made up.*
+## Features
 
-## What it does
+| | Feature | What it does |
+| --- | --- | --- |
+| 🎮 | **Controller first** | The buttons you can press are always shown at the bottom. L1 / R1 switch pages, L2 / R2 jump a screen. |
+| ☁️ | **Four services** | TorBox, Real-Debrid, Premiumize and AllDebrid. The menu shows only the ones you signed in to. |
+| 📚 | **Live library** | Loads page after page by itself and stays current. Search, sort by title, size or date. Filter PS4, PS5, FPKG, PKG, PPSA. |
+| 🔎 | **Search** | Look up a name on Knaben, BTDigg, RuTor and Torrents CSV, then add it to your service. |
+| 🗂️ | **Browse** | PS5, PS4, PS3, PS2, PSVR and PSVR2 catalogs with posters, genres, year and rating. Cached-only filter. |
+| 📱 | **QR sign-in** | Scan the code with your phone and approve. No typing. |
+| ⬇️ | **Background downloads** | A service keeps downloading after you close the app or start a game. |
+| 📦 | **Unpack archives** | ZIP, RAR (also multipart) and single-volume 7z. Asks for a password on screen. |
+| 🔗 | **GFS links** | Direct links from hosts your services support, for downloads and streamed installs. |
+| 🧩 | **Install screen** | `.pkg` through the console installer. Folders and images through ShadowMountPlus or Kraken Mount. Checks space and versions. |
+| ⚡ | **Stream install** | A `.pkg` installs straight from your service while it downloads. Nothing saved first. |
+| 💽 | **Disk images** | `.ffpkg`, `.exfat`, `.ffpfs`, `.ffpfsc` go straight to a connected drive. |
+| 🤖 | **Auto install & clean up** | Optional: install when done, delete files after the console confirms. |
 
-- **Made for the controller.** The whole app is driven with the controller, and the buttons you can press are always shown at the bottom of the screen. The left menu shows only the services you are signed in to; it moves with up and down, and L1 and R1 switch platforms in Browse and pages in Settings.
-- **Your whole library, loaded for you.** The cloud library of each connected service loads by itself, page after page, and keeps itself current while you look at it, so new downloads show up. There is no Load more button. Search it, sort it by title, size or date, and narrow it with PS4, PS5, FPKG, PKG and PPSA filters (these look at names, they do not check a package). L2 and R2 move a screen at a time. Go to top and Refresh library are in OPTIONS.
-- **Search for games.** Look up a name on Knaben and BTDigg and add what you find to your service. What TorBox or Premiumize already has can be downloaded or installed straight away. Search and Browse check new Real-Debrid and AllDebrid transfers after three seconds and open the files if ready.
-- **Browse PS5, PS4, PS3, PS2, PSVR and PSVR2 releases.** Enter the eight-digit code in Settings → Display to add Browse after Search. Browse starts on PS5. Press L1 or R1 to switch platforms. Press Square after upgrading to load the new platform tags and GFS links. The console saves the catalog on unlock and fetches it again only with Refresh (Square). Missing posters download in the background, starting with the games on screen. Refresh keeps saved artwork. Search locally, filter by genre, or sort by year and rating. Signed-in TorBox and Premiumize accounts check torrent hashes independently. Use Cached only to see confirmed matches, or OPTIONS → Check cache again to update availability without downloading the catalog. Pick a release and service. Add and view files opens a cached release with individual file actions, streamed installation for eligible packages, and Download all for folders. Other releases transfer to the selected library first. Hide Browse again in Display.
-- **Sign in without typing.** Scan the QR code on the screen with a phone and approve it there.
-- **Downloads that keep going.** Download one file or a whole item. Downloads continue with the app closed. On the author's wired PS5 a 17.4 GB package finished in 190 seconds, about 91 MB/s, with the app closed. Your speed depends on the provider, your network and the storage you save to.
-- **Archives unpacked for you.** ZIP and RAR files are unpacked after the download, including multipart RAR, and the app asks for the password on screen when an archive needs one.
-- **GFS links in Browse.** See the hosts supported by your signed-in services. Use **View files** to check direct links for downloads and streamed package installs. TorBox Web Downloads and Premiumize GoFile transfers go to your library first.
-- **An Install screen.** Finished downloads are listed with their icons. Packages (`.pkg`) go through the console's own installer. Game folders and disk images are added to your library through ShadowMountPlus or Kraken Mount, and a game folder is made runnable when it is installed. The app checks free space and warns about a game that is already installed, an older version, or a patch without its base game.
-- **Install and clean up by themselves, if you want.** Two settings, both off by default: install packages automatically when they finish, and delete the downloaded files after the console confirms the install.
-- **Install disk images directly.** Choose Install on a .ffpkg, .exfat, .ffpfs or .ffpfsc file and select a connected drive. The list updates as drives are connected or removed. Follow it in Downloads. Your mounter registers the finished image where it was saved. Keep the drive connected to play. Triangle on a file still downloads it normally.
-- **Updates from inside the app.** The app checks for a new version when it starts and asks whether to install it. What's new appears after an update.
+## How Shelf 6 differs from Debrid Manager
+
+| | Debrid Manager | Shelf 6 |
+| --- | --- | --- |
+| Title ID | `PPSA83626` | `PPSA98476` |
+| Data folder | `/data/debrid-manager` | own, separate |
+| Download folder | app default | `/data/shelf6-downloads` |
+| Service name | Debrid Manager | Shelf6 Manager |
+| Service ports | upstream | `8094`–`8098` |
+| Updates | in-app from upstream | none, update from this repo |
+| Premiumize | built in | needs your own client ID |
+| Home music | yes | left out |
+
+Both apps can live on one console. Do not copy Shelf 6 into `PPSA83626`.
 
 ## What you need
 
-- A jailbroken PS5 that runs homebrew, set up the usual way (kstuff or HEN). Firmware 14.00 to 14.42 needs version 2.2.2 or newer.
-- An ELF loader listening on port 9021, such as elfldr or etaHEN. The app uses it to start its background service, so it should be running before you open the app. If none answers, the app says so, offers a **Getting started** page and carries on by itself once one does. Payload Manager can load the service at start instead ([how](docs/GETTING-STARTED.md#no-payload-loader)).
-- **ShadowMountPlus or Kraken Mount** for the home screen, game folders, images and automatic package installs. Start one mounter at a time. Install shows its name and version. With Kraken Mount, close Debrid Manager when prompted so scanning can resume. Packages can also be installed manually through the console's installer without a mounter.
-- An account with TorBox, Real-Debrid, Premiumize or AllDebrid. The subscription is separate from this app.
+- A jailbroken PS5 that runs homebrew (kstuff or HEN). Firmware 14.00–14.42 is supported.
+- An ELF loader on port `9021` (elfldr or etaHEN). It starts the background service.
+- **ShadowMountPlus** or **Kraken Mount** for the home screen tile, folders and images.
+- An account with TorBox, Real-Debrid, Premiumize or AllDebrid.
 
 ## Install
 
-1. Download `PPSA83626.zip` from the [latest release](https://github.com/johninnl-mirror/debrid-manager/releases/latest) and unzip it. You get one folder, `PPSA83626`.
-2. Copy that folder to `/data/homebrew/PPSA83626` on the console over FTP (the console's FTP server is usually on port 2120).
-3. **Check the file permissions.** FTP uploads often lose them, and the app will not start without them. Unless your FTP client keeps permissions, set `eboot.bin` and every `.prx` and `.elf` file to 755:
+1. Download `Shelf-6-PPSA98476.zip` from [Releases](../../releases/latest) and unzip it.
+2. Copy the `PPSA98476` folder to `/data/homebrew/PPSA98476` over FTP (port `2120`).
+3. Set the file permissions to 755:
 
    ```
-   SITE CHMOD 755 /data/homebrew/PPSA83626/eboot.bin
-   SITE CHMOD 755 /data/homebrew/PPSA83626/sce_module/libc.prx
-   SITE CHMOD 755 /data/homebrew/PPSA83626/assets/debrid-manager.elf
-   SITE CHMOD 755 /data/homebrew/PPSA83626/assets/pkg-installer.elf
+   SITE CHMOD 755 /data/homebrew/PPSA98476/eboot.bin
+   SITE CHMOD 755 /data/homebrew/PPSA98476/sce_module/libc.prx
+   SITE CHMOD 755 /data/homebrew/PPSA98476/assets/debrid-manager.elf
+   SITE CHMOD 755 /data/homebrew/PPSA98476/assets/pkg-installer.elf
    ```
 
-4. Let ShadowMountPlus or Kraken Mount scan. **Debrid Manager** appears on the home screen. Open it, with the ELF loader running.
+4. Let your mounter scan. **Shelf 6** shows up on the home screen. Open it with the ELF loader running.
+5. Sign in again. Shelf 6 does not share accounts with Debrid Manager.
 
-[Getting started](docs/GETTING-STARTED.md) has the details, the first sign-in and what to do when coming from an earlier version. Coming from 2.0.0? The app has a new title ID, so 2.0.1 is installed by hand once as a new tile; delete the old one afterwards. [Using Debrid Manager](docs/USER-GUIDE.md) covers browsing, downloading, installing, storage and updates. After the first install, updates are made from inside the app.
+> If `PPSA98476` is already used by another title on your console, stop. Pick another ID.
 
-## Good to know
+## Privacy
 
-- The library shows what is already in your connected services. Add torrents, magnets and transfers on the provider's own website or app, and they show up here.
-- **Install** is the main button for a `.pkg`: the PS5 installs it straight from your service while it downloads, so nothing is saved first and only the installed game takes space. It goes on with the app closed. **Download** is still there when you want to keep the file.
-- Unpacking archives and deleting successfully unpacked originals are on by default and can be changed in Settings.
+- Sign-ins stay on the console and go only to the provider they belong to.
+- The background service listens on `127.0.0.1` only.
+- No telemetry.
 
-## Privacy and security
+## Repository
 
-- Your sign-ins stay on the console, in the service's data folder `/data/debrid-manager`. Each one is used only with the provider it belongs to.
-- The background service listens on the console itself (`127.0.0.1`), so only programs on the console can reach it. There is no web page for a phone or browser.
-- There is no telemetry. The app talks to your providers and the download servers they point to, and to GitHub to check for updates and download them.
+| Path | What |
+| --- | --- |
+| `src/` | Background service (C): downloads, queue, archives, installs |
+| `title/` | The full-screen PS5 app (C++ / Vulkan / Dear ImGui) |
+| `installer/` | Package installer payload |
+| `tests/`, `title/tests/` | Host and title tests |
+| `tools/` | Packaging scripts |
+| `shelf/` | Shelf 6 build notes and `param.json` |
+| `docs/` | User guide, technical notes, UI notes, upstream README |
 
-More in the [security notes](docs/TECHNICAL.md#security-notes).
+Build steps are in [docs/TECHNICAL.md](docs/TECHNICAL.md#build). Shelf 6 notes are in [shelf/SHELF.txt](shelf/SHELF.txt).
 
-## Building
+## Legal
 
-`./build.sh host`, `payload` and `package` build the service for a PC or for the console. On an Apple Silicon Mac, `./build.sh title` builds the release: the service, the title that carries it, and `build/PPSA83626.zip` with its `.sha256`. A release needs this app's Premiumize client ID as a build setting. See the [technical reference](docs/TECHNICAL.md#build) for the steps and requirements, the [interface notes](docs/UI.md) for the design, and the [architecture notes](docs/NATIVE-TITLE-ARCHITECTURE.md) for how the app and the service fit together. The title's own folder is described in [title/README.md](title/README.md).
+Shelf 6 contains no games, BIOS, firmware or keys. Use only content you own or are allowed to use.
+Not affiliated with Sony, TorBox, Real-Debrid, Premiumize or AllDebrid. "PlayStation" and "PS5" are trademarks of Sony Interactive Entertainment Inc.
 
-## Origin, credits and licences
+## Credits
 
-Debrid Manager is a fork of [TorBox for PS5](https://github.com/roieeedouek/torbox-ps5). It builds on that project's resumable background download engine and Stream Install work. The upstream project and [temp-latif07](https://github.com/temp-latif07) are credited for that foundation. The full-screen app, the unified libraries, QR sign-in, archive preparation, installing through ShadowMountPlus and in-app updates are additions in this fork.
-
-Debrid Manager is MIT licensed ([LICENSE](LICENSE)). The lines that still come from TorBox for PS5, which was published without a licence, stay with their authors; [NOTICE](NOTICE) lists where they are, together with the UnRAR notice. The credits and the licences of the libraries and the interface kit it uses are in the [technical reference](docs/TECHNICAL.md#credits-and-license). The app lists them under Settings, About.
-
-Debrid Manager is not affiliated with or endorsed by Sony, TorBox, Real-Debrid, Premiumize or AllDebrid.
+- **Debrid Manager** by [JohninNL](https://gitlab.com/johninnld/debrid-manager-ps5) and contributors. This repo keeps its full history.
+- **TorBox for PS5** by [roieeedouek](https://github.com/roieeedouek/torbox-ps5) and [temp-latif07](https://github.com/temp-latif07): download engine and Stream Install.
+- UI kit, PS5 layer, Vulkan and RADV port by BlackBearReloaded and Mihawk. Vulkan examples by Sascha Willems.
+- Full list: [shelf/LICENSES-IN-PACKAGE.txt](shelf/LICENSES-IN-PACKAGE.txt), [NOTICE](NOTICE), [LICENSE](LICENSE).
