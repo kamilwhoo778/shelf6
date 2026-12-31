@@ -91,7 +91,8 @@ std::string serialise_preferences(const Preferences &p) {
 		first = false;
 	}
 	out += "]},\"searchCachedOnly\":" + std::string(p.search_cached_only ? "true" : "false") +
-	       ",\"searchProvider\":" + json::quote(p.search_provider) + ",\"browseEnabled\":" + (p.browse_enabled ? "true" : "false") + "}\n";
+	       ",\"searchProvider\":" + json::quote(p.search_provider) + ",\"browseEnabled\":" + (p.browse_enabled ? "true" : "false") +
+	       (p.language.empty() ? std::string() : ",\"language\":" + json::quote(p.language)) + "}\n";
 	return out;
 }
 
@@ -163,6 +164,13 @@ PreferencesParse parse_preferences(const std::string &text) {
 			r.value.search_provider = search_provider;
 		else
 			r.note += "searchProvider ignored; ";
+	}
+	if (v.has("language")) {
+		const std::string language = v.str("language");
+		if (language == "en" || language == "cs")
+			r.value.language = language;
+		else
+			r.note += "language ignored; ";
 	}
 	for (const json::Value &q : lib_node["quick"].items()) {
 		bool known = false;
