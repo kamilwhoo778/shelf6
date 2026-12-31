@@ -115,6 +115,7 @@ Counts counts_of(const std::vector<Item> &items);
 enum class ActionKind {
 	Password,  // Enter password
 	Move,      // Choose another folder (needs the folder picker, Task 8); a job stopped for space: Choose another drive
+	QueueTop, QueueUp, QueueDown,
 	Pause,
 	Resume,    // Resume, or Retry when the job failed
 	Cancel,    // asks first

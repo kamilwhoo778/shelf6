@@ -32,7 +32,7 @@
 
 Shelf 6 is a standalone build of [Debrid Manager](https://gitlab.com/johninnld/debrid-manager-ps5) by JohninNL.
 It runs as its own tile (`PPSA98476`) next to the original app, with its own account, queue, settings and download folder.
-Every Debrid Manager feature is here.
+See the differences below for account and release requirements.
 
 | | |
 | --- | --- |
@@ -40,6 +40,14 @@ Every Debrid Manager feature is here.
 | ![Install](docs/ui/app-install.png) | ![Sign in](docs/ui/app-signin.png) |
 
 ## Features
+
+### 2.6.0 source changes
+
+- Downloads → Square on a queued job → Move to top, Move up or Move down. Running jobs stay in place.
+- Browse → Details → Square saves a game for the current platform. Choose Watch list in the sort menu to see it again.
+- Settings → Display → Language cycles through System, English and Czech. Some messages still fall back to English.
+- The service checks this repository for updates. Release builds use PPSA98476.zip and a matching checksum.
+
 
 | | Feature | What it does |
 | --- | --- | --- |
@@ -66,7 +74,7 @@ Every Debrid Manager feature is here.
 | Download folder | app default | `/data/shelf6-downloads` |
 | Service name | Debrid Manager | Shelf6 Manager |
 | Service ports | upstream | `8094`–`8098` |
-| Updates | in-app from upstream | none, update from this repo |
+| Updates | in-app from upstream | in-app from this repo |
 | Premiumize | built in | needs your own client ID |
 | Home music | yes | left out |
 
@@ -81,7 +89,7 @@ Both apps can live on one console. Do not copy Shelf 6 into `PPSA83626`.
 
 ## Install
 
-1. Download `Shelf-6-PPSA98476.zip` from [Releases](../../releases/latest) and unzip it.
+1. Download `PPSA98476.zip` from [Releases](../../releases/latest) and unzip it.
 2. Copy the `PPSA98476` folder to `/data/homebrew/PPSA98476` over FTP (port `2120`).
 3. Set the file permissions to 755:
 

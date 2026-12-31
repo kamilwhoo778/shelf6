@@ -1,6 +1,6 @@
 """A built title folder and its package, for the host tests (make_title_zip.py, test_package_title.py).
 
-make_dist writes what title/tools/build-mac.sh leaves in title/dist/PPSA83626, in small files with the same layout and
+make_dist writes what title/tools/build-mac.sh leaves in title/dist/PPSA98476, in small files with the same layout and
 the modes the build leaves (eboot.bin and the modules without an execute bit); package packs it with tools/package_title.py, the tool ./build.sh title uses.
 """
 import json
@@ -26,10 +26,10 @@ def music():
 
 
 def make_dist(folder, content_version="09.009.009"):
-    """The title folder at folder/PPSA83626; returns its path."""
-    root = os.path.join(folder, "PPSA83626")
-    param = {"titleId": "PPSA83626", "contentVersion": content_version,
-             "localizedParameters": {"en-US": {"titleName": "Debrid Manager"}}}
+    """The title folder at folder/PPSA98476; returns its path."""
+    root = os.path.join(folder, "PPSA98476")
+    param = {"titleId": "PPSA98476", "contentVersion": content_version,
+             "localizedParameters": {"en-US": {"titleName": "Shelf 6"}}}
     files = {
         "eboot.bin": (b"\x7fELF" + b"title " * 300, 0o644),
         "LEGAL.txt": (b"licences\n", 0o644),
@@ -45,7 +45,7 @@ def make_dist(folder, content_version="09.009.009"):
         "shaders/a.spv": (bytes(range(256)) * 40, 0o644),
         "assets/debrid-manager.elf": (ELF, 0o644),
         "assets/pkg-installer.elf": (HELPER, 0o644),
-        "assets/dm/release-notes.txt": (b"Debrid Manager 9.9.9\n\n- notes\n", 0o644),
+        "assets/dm/release-notes.txt": (b"Shelf 6 9.9.9\n\n- notes\n", 0o644),
         "assets/hui/fonts/x.huifont": (b"font" * 100, 0o644),
         "assets/NOTICES.txt": (b"notices\n", 0o644),
         "licenses/GPL-3.0.txt": (b"GPL\n", 0o644),

@@ -67,6 +67,8 @@ core_sources+=("$core"/installs.cpp "$core"/image_cache.cpp)
 core_sources+=("$core"/space_offer.cpp)
 # debrid-manager: live search: hits, reply parsing, quick filters, order
 core_sources+=("$core"/search.cpp)
+# shelf6: the title's languages (English, Czech)
+core_sources+=("$core"/i18n.cpp)
 mkdir -p "$out/tmp"
 export DM_FIXTURES="$here/fixtures" DM_ART="$title/art" DM_TMP="$out/tmp" DM_REPO="$repo"
 status=0

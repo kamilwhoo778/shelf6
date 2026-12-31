@@ -6,6 +6,8 @@
 //   tabs    60 px: Accounts, Downloads, Display, Service and updates, About
 //   rows    the rest, in a Scroller that dissolves at its edges: headers, info lines and 84-130 px cards
 // Dialogs on the overlay: the sign-in card, the folder picker, the text viewer and a confirmation.
+#include "../../../ps5/src/platform.h"
+#include "../core/i18n.hpp"
 #include "settings_section.hpp"
 
 #include "../core/accounts.hpp"
@@ -80,6 +82,7 @@ enum class Id {
 	DlConnections,
 	DlParallel,
 	DlDateOrder,
+	DisLanguage,
 	DisReduce,
 	DisCode,
 	TitleUpdate,
@@ -405,7 +408,7 @@ private:
 
 // ---------- rows ----------
 
-float SettingsSection::tab_w(int i) const { return context_.fonts.semibold.measure(kPageNames[i], 26.0f) + 56.0f; }
+float SettingsSection::tab_w(int i) const { return context_.fonts.semibold.measure(tr(kPageNames[i]), 26.0f) + 56.0f; }
 float SettingsSection::tab_x(int i) const {
 	float x = 0.0f;
 	for (int j = 0; j < i; j++)
@@ -414,6 +417,9 @@ float SettingsSection::tab_x(int i) const {
 }
 
 Row &SettingsSection::add(Row row) {
+	row.label = tr(row.label);
+	if (row.kind != Row::Kind::Folder) row.detail = tr(row.detail);
+	if (row.kind == Row::Kind::Action) row.value = tr(row.value);
 	// the height follows what the row says
 	const hui::ui::FontRef &regular = context_.fonts.regular;
 	switch (row.kind) {
@@ -552,6 +558,8 @@ void SettingsSection::build_rows(const Snapshot &snapshot) {
 	}
 	case Page::Display:
 		add_header("Display");
+		action(Id::DisLanguage, "Language / Jazyk", "System, English or Czech", context_.prefs.language.empty() ?
+		       tr("System language") : i18n::name(i18n::from_preference(context_.prefs.language, -1)), true);
 		toggle(Id::DisReduce, "Reduce motion", "Still screens: no fog drift, no shimmer, no scan line and no springs that overshoot.", context_.reduced_motion);
 		if (context_.prefs.browse_enabled)
 			action(Id::DisCode, "Browse", "Hide this section. Its saved catalog stays on the console.", "Hide", true);
@@ -794,6 +802,13 @@ void SettingsSection::activate(const Row &row, hui::ui::Feedback &fb) {
 			fb.play(Cue::modal_open);
 		}
 		break;
+	case Id::DisLanguage: {
+		auto &choice = context_.prefs.language;
+		choice = choice.empty() ? "en" : choice == "en" ? "cs" : "";
+		i18n::apply_preference(choice, shelf_system_language());
+		fb.play(Cue::select);
+		break;
+	}
 	case Id::DisReduce:
 		context_.navigation.reduce_motion = !context_.reduced_motion;
 		toggle_cue(fb, !context_.reduced_motion);
@@ -1191,7 +1206,7 @@ void SettingsSection::draw_tabs(const SectionDraw &d) const {
 		const Rect r = tab_rect(i);
 		const float under = smooth01(1.0f - std::fabs(p.cx() - r.cx()) / 90.0f);
 		const Color ink = mix(k.muted, strip_focus ? k.accent_text : k.accent, under);
-		hui::ui::text(list, context_.fonts.semibold, kPageNames[i], r.cx(), baseline(r.cy(), 26.0f), 26.0f, ink, Align::center);
+		hui::ui::text(list, context_.fonts.semibold, tr(kPageNames[i]), r.cx(), baseline(r.cy(), 26.0f), 26.0f, ink, Align::center);
 	}
 	paint.focus_ring(p, p.h / 2.0f, strip_focus ? 1.0f : 0.0f);
 }

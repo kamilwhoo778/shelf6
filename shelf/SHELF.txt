@@ -5,7 +5,7 @@ If PPSA98476 already belongs to a different title, stop. The ID is a local choic
 The bundled service uses the name Shelf6 Manager. No separate ELF installation needed.
 Sign in again. Account, queue, installer coordination and preferences are independent.
 Default folder /data/shelf6-downloads. Do not choose the other app's storage folder.
-The background service tries local ports 8094-8098. No legacy service migration or upstream update.
+The background service tries local ports 8094-8098. Updates use the Shelf 6 repository only.
 Settings > Downloads > Unpack ZIP, RAR and 7z includes single-volume unencrypted 7z.
 Knaben, BTDigg, RuTor and Torrents CSV receive public queries. Use authorized content.
 Premiumize client ID not supplied. Music omitted.

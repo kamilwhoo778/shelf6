@@ -8,6 +8,7 @@
 //   menu        a small glass menu under the header with the card's actions
 //   confirm     a centred glass dialog with the web page's words for Cancel and Stop
 //   password    a glass panel along the bottom with the kit's on-screen keyboard
+#include "../core/i18n.hpp"
 #include "downloads_section.hpp"
 
 #include "depth.hpp"
@@ -1272,9 +1273,9 @@ void DownloadsSection::draw_card(const SectionDraw &d, size_t index, const Rect 
 	const Rect box{c.x + 20.0f, c.y + 12.0f, 48.0f, 48.0f};
 	d.list.rounded_rect(box, 14.0f, scope.tint(mix(k.raised, k.accent, 0.10f * focus)));
 	draw_kind_glyph(d.list, it, box.cx(), box.cy(), scope.tint(mix(k.muted, k.accent, 0.35f + 0.65f * focus)));
-	const float chip_w = semibold.measure(it.label, 24.0f) + 30.0f;
+	const float chip_w = semibold.measure(tr(it.label), 24.0f) + 30.0f;
 	const float chip_x = c.x + c.w - 22.0f - chip_w;
-	draw_chip(d.list, chip_x, c.y + 34.0f, it.label, scope.tint(state));
+	draw_chip(d.list, chip_x, c.y + 34.0f, tr(it.label), scope.tint(state));
 	const float tx = c.x + 84.0f, tw = chip_x - 16.0f - tx;
 	const float ty = c.y + 44.0f;
 	const float full = semibold.measure(it.name, 28.0f);
@@ -1504,7 +1505,7 @@ void DownloadsSection::draw_menu(const SectionDraw &d) const {
 		const float under = smooth01(1.0f - std::fabs(p.cy() - row.cy()) / 60.0f);
 		const Color base = menu_actions_[i].danger ? k.danger : k.text;
 		const Color ink = mix(base, k.accent_text, under);
-		hui::ui::text(list, context_.fonts.semibold, menu_actions_[i].label, row.x + 24.0f, baseline(row.cy(), 28.0f), 28.0f, ink);
+		hui::ui::text(list, context_.fonts.semibold, tr(menu_actions_[i].label), row.x + 24.0f, baseline(row.cy(), 28.0f), 28.0f, ink);
 	}
 	list.pop_transform();
 	list.pop_opacity();

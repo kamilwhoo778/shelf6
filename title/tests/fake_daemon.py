@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A stand-in for the Debrid Manager service, for the host tests of the title's core.
+"""A stand-in for the Shelf6 Manager service, for the host tests of the title's core.
 
 Binds 127.0.0.1 on a free port and prints "PORT <n>" as its first line. It answers /api/health like the
 service does (--app and --version set what it claims to be), the endpoints the worker polls, and a set of
@@ -76,10 +76,10 @@ class Handler(socketserver.BaseRequestHandler):
             if server.opts.app == "silent":
                 time.sleep(3)
                 return
-            if server.opts.app != "Debrid Manager":
+            if server.opts.app != "Shelf6 Manager":
                 return self.reply(200, "<html>hello</html>", "text/html")
             return self.reply(200, {
-                "ok": True, "app": "Debrid Manager", "version": server.opts.version, "protocol": 1,
+                "ok": True, "app": "Shelf6 Manager", "version": server.opts.version, "protocol": 1,
                 "pid": 1234, "port": server.server_address[1], "mode": "payload", "uptime_s": 5,
                 "title_seen_ms_ago": 100 if "x-debrid-manager-title" in headers else -1,
                 "boot_id": server.boot_id})
@@ -93,7 +93,7 @@ class Handler(socketserver.BaseRequestHandler):
             return self.reply(200, {"ok": True, "method": method, "target": target,
                                     "headers": headers, "body": body.decode()})
         if path == "/api/status":
-            return self.reply(200, {"ok": True, "app": "Debrid Manager", "version": server.opts.version,
+            return self.reply(200, {"ok": True, "app": "Shelf6 Manager", "version": server.opts.version,
                                     "default_folder": "/data/downloads",
                                     "providers": {"torbox": {"logged_in": False}}})
         if path == "/api/jobs":
@@ -185,7 +185,7 @@ class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--app", default="Debrid Manager")
+    parser.add_argument("--app", default="Shelf6 Manager")
     parser.add_argument("--version", default="2.0.0")
     parser.add_argument("--boot-id", default="boot-1")
     opts = parser.parse_args()

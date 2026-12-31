@@ -34,7 +34,7 @@ FixedSource::Answer no_answer() {
 
 std::string info_json(const std::string &phase, bool running, bool newer, bool available, int64_t done = 0, int64_t total = 0, const std::string &error = "",
                       const std::string &check_error = "", bool asset = true, const std::string &installed = "2.0.0", const std::string &latest = "2.1.0") {
-	return "{\"ok\":true,\"title_id\":\"PPSA83626\",\"installed\":\"" + installed + "\",\"latest\":\"" + latest + "\",\"tag\":\"v" + latest + "\",\"newer\":" +
+	return "{\"ok\":true,\"title_id\":\"PPSA98476\",\"installed\":\"" + installed + "\",\"latest\":\"" + latest + "\",\"tag\":\"v" + latest + "\",\"newer\":" +
 	       (newer ? "true" : "false") + ",\"asset\":" + (asset ? "true" : "false") + ",\"checksum\":" + (asset ? "true" : "false") + ",\"available\":" +
 	       (available ? "true" : "false") + ",\"size\":30000000,\"check_error\":\"" + check_error + "\",\"running\":" + (running ? "true" : "false") +
 	       ",\"phase\":\"" + phase + "\",\"done\":" + std::to_string(done) + ",\"total\":" + std::to_string(total) + ",\"error\":\"" + error + "\",\"warning\":\"\",\"version\":\"\"}";

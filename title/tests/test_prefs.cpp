@@ -318,7 +318,7 @@ TEST(the_keeper_flushes_on_leaving_and_the_preview_keeps_nothing) {
 TEST(the_console_path_is_the_titles_own_folder_and_a_failed_write_is_logged_once) {
 	const std::string path = kPreferencesPath, folder = kTitleDataFolder;
 	CHECK_EQ(path, folder + "/preferences.json");
-	CHECK(path.rfind("/data/debrid-manager-title/", 0) == 0);
+	CHECK(path.rfind("/data/shelf6-manager-title/", 0) == 0);
 	CHECK(path.rfind("/data/debrid-manager/", 0) != 0);   // never the service's folder
 	CHECK(path.rfind("/app0", 0) != 0);                    // never the install folder
 	// a folder that cannot be made: the keeper carries on, keeps the values and tells the log once

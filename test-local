@@ -1,3 +1,12 @@
-set -e
-gcc -D_GNU_SOURCE -O1 -ffunction-sections -fdata-sections -Wl,--gc-sections -Isrc -I../ports/user/homebrew/include test_shelf.c src/{util,json,extract}.c -l:libarchive.so.13 -lpthread -lm -o ../test-local
-../test-local
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+flags=()
+if [[ -n ${HOST_ARCHIVE:-} ]]; then
+    flags+=("-I$HOST_ARCHIVE/include" "-L$HOST_ARCHIVE/lib")
+fi
+"${CC:-cc}" -D_GNU_SOURCE -O1 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -Isrc "${flags[@]}" test_shelf.c src/{util,json,extract}.c -larchive -lpthread -lm -o "$tmp/test"
+"$tmp/test"

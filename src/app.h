@@ -4,13 +4,13 @@
 #include <stdint.h>
 
 #define APP_NAME "Shelf6 Manager" // shown in the title, the page and the notifications
-#define APP_VERSION "2.5.1"
+#define APP_VERSION "2.6.0"
 #define DM_PROTOCOL 1 // the version of the loopback API the title and this service agree on
 #define APP_TITLE_ID "PPSA98476"
-#define APP_REPO "johninnl-mirror/debrid-manager" // the project on github.com whose releases the update check reads
+#define APP_REPO "kamilwhoo778/shelf6" // the project on github.com whose releases the update check reads
 // The same project by its number, which the API addresses it with: the number stays with the project when it is renamed,
 // and nobody else can take it, as they could a name that was given up.
-#define APP_PROJECT_ID "1515296719"
+#define APP_PROJECT_ID "1519388643"
 #define APP_GITHUB "https://github.com"
 // The newest releases first. A few, not one, so that a pre-release can be skipped.
 #define APP_RELEASES_API "https://api.github.com/repositories/" APP_PROJECT_ID "/releases?per_page=5"
@@ -377,6 +377,7 @@ dl_output *dl_outputs(int *count); // free() it
 unsigned dl_outputs_signature(void); // changes when dl_outputs() would answer something else
 int dl_retry(int id);
 int dl_remove(int id);
+int dl_order(int id, const char *to); // a queued job's turn: "up", "down" or "top" among the queued jobs
 void dl_clear_finished(void);
 void dl_shutdown(void);
 int dl_active_count(void);

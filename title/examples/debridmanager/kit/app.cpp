@@ -1,3 +1,5 @@
+#include "../../../ps5/src/platform.h"
+#include "../core/i18n.hpp"
 #include "app.hpp"
 
 #include "../core/daemon.hpp"
@@ -136,6 +138,7 @@ App::App(hui::app::Context &context, Resources resources, std::shared_ptr<DataSo
 		rail_.touched();   // a preview scene's section: nothing else is chosen
 	// debrid-manager: Task 8. What the last run left: Reduce motion. Without a file (the first run, the Mac preview) the settings the
 	// program started with stay.
+	i18n::apply_preference(prefs_.language, shelf_system_language());
 	if (prefs_file_.persistent() && loaded_.ok) {
 		context_.settings.reduced_motion = prefs_.reduce_motion;
 		context_.settings_changed = true;
@@ -171,7 +174,7 @@ hui::gfx::Color App::light_color() const {
 const hui::app::ConceptInfo &App::info() const {
 	static const hui::app::ConceptInfo kInfo{
 	    "debridmanager",
-	    "Debrid Manager",
+	    "Shelf 6",
 	    "Downloads from your debrid services, on the console",
 	    "title/examples/debridmanager/kit/app.cpp",
 	    hui::audio::SoundSet::glass,
@@ -881,7 +884,7 @@ void App::draw_startup(DrawList &list, float alpha, float under) const {
 
 	// the name, what is happening, and why when it failed
 	const float name_y = tween::lerp(748.0f, 640.0f, fail);
-	hui::ui::text(list, fonts.display, "Debrid Manager", 960.0f, name_y, 54.0f, k.text, Align::center);
+	hui::ui::text(list, fonts.display, "Shelf 6", 960.0f, name_y, 54.0f, k.text, Align::center);
 	const Color headline = text.failed ? k.danger : k.accent;
 	if (!text.headline.empty())   // none for the missing payload loader (StartupText::calm)
 		hui::ui::text(list, fonts.semibold, text.headline, 960.0f, name_y + 58.0f, 30.0f, headline, Align::center);
@@ -1018,7 +1021,7 @@ void App::draw_rail(DrawList &list, float) const {
 
 	// header: the mark and the name
 	draw_mark_flat(list, rail.x + 46.0f, rail.y + 56.0f, 46.0f, k.accent);
-	hui::ui::text(list, fonts.display, "Debrid Manager", rail.x + 80.0f, base(rail.y + 56.0f, 25.0f), 25.0f, k.text);
+	hui::ui::text(list, fonts.display, "Shelf 6", rail.x + 80.0f, base(rail.y + 56.0f, 25.0f), 25.0f, k.text);
 	list.rounded_rect({rail.x + 20.0f, rail.y + 100.0f, rail.w - 40.0f, 1.5f}, 0.0f, k.line);
 
 	// the amber pill glides to the current section, and stands out with the focused item (focus depth)
@@ -1063,7 +1066,7 @@ void App::draw_rail(DrawList &list, float) const {
 			const std::string count = progress.active > 9 ? "9+" : std::to_string(progress.active);
 			hui::ui::text(list, fonts.semibold, count, column_x, base(icon_y, 24.0f), 24.0f, mix(k.accent_text, k.accent, under * on_rail), Align::center);
 		}
-		hui::ui::text(list, fonts.semibold, section_label(id), r.x + 80.0f, base(r.cy(), 26.0f), 26.0f, scope.tint(mix(k.text, on_pill, under)));
+		hui::ui::text(list, fonts.semibold, tr(section_label(id)), r.x + 80.0f, base(r.cy(), 26.0f), 26.0f, scope.tint(mix(k.text, on_pill, under)));
 		if (provider_refused(*snapshot_, id)) {
 			// every service here is signed in: a dot says that its sign-in is no longer accepted
 			list.circle(column_x, r.cy(), 10.0f, mix(k.card, k.accent_text, under * on_rail).with_alpha(under > 0.5f ? 0.9f : 0.0f));
@@ -1088,7 +1091,7 @@ void App::draw_strip(DrawList &list, float) const {
 		light_surface(list, light_, strip, 22.0f);
 
 	// the section's title
-	hui::ui::text(list, fonts.display, section_label(current()), strip.x + 30.0f, base(strip.cy(), 36.0f), 36.0f, k.text);
+	hui::ui::text(list, fonts.display, tr(section_label(current())), strip.x + 30.0f, base(strip.cy(), 36.0f), 36.0f, k.text);
 
 	// the service, free space and the transfers, right to left
 	const StripText t = strip_text(*snapshot_, install_activity_);
@@ -1115,7 +1118,7 @@ void App::draw_strip(DrawList &list, float) const {
 			separator();
 		// debrid-manager: smart space. "179 GB free after downloads" (and a drive's name) is longer than "179 GB free": when it would
 		// crowd the section's title, "after queue" says the same shorter, and a name that still does not fit is cut short
-		const float title_end = strip.x + 30.0f + fonts.display.measure(section_label(current()), 36.0f) + 48.0f;
+		const float title_end = strip.x + 30.0f + fonts.display.measure(tr(section_label(current())), 36.0f) + 48.0f;
 		const float fixed = (t.service.empty() ? 0.0f : fonts.regular.measure(t.service, 26.0f) + 22.0f + 18.0f + 36.0f) +
 		                    (t.warning.empty() ? 0.0f : fonts.regular.measure("Not updated", 26.0f) + 18.0f + 30.0f + 36.0f);
 		const float room = std::max(x - fixed - title_end, fonts.regular.measure("9999 GB free", 26.0f));
