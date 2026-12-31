@@ -92,7 +92,7 @@ static char g_folder[1024]; // where downloads go unless another folder is chose
 static int g_unpack = 1, g_delete = 1; // unpack zip and rar after downloading; then remove them
 static int g_auto_remove; // successful future completions only; off for existing installations
 static int g_date_order; // 0 day/month/year, 1 month/day/year
-static int g_auto_install, g_delete_after_install; // installing finished downloads (smp.c); both off by default
+static int g_auto_install, g_delete_after_install = 1; // keep unconfirmed installs; clean up confirmed packages by default
 static char g_install_dest[1024] = "/data/homebrew"; // the drive's homebrew folder chosen for folders and images
 static int g_posting; // the unpack-and-move thread is working
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
