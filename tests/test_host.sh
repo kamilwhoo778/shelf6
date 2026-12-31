@@ -253,6 +253,27 @@ check "picker lists files" bash -c "curl -s '$base/api/dirs?path=$work/dl/c' | g
 check "limited.bin with a 2-connection server limit" verify "$work/dl/f/limited.bin" $((64 * 1048576))
 check "no .part left" bash -c "! find $work/dl -name '*.part*' | grep -q ."
 
+# Queue order: only queued jobs change places, the running one keeps its place.
+post settings -d parallel=1 > /dev/null
+qa() { post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/20000000?rate=200000" -d name="$1" --data-urlencode "folder=$work/dl/order" | jq_ "d['id']"; }
+oa=$(qa a.bin); wait_job "$oa" downloading 10 || true
+ob=$(qa b.bin); oc=$(qa c.bin); od=$(qa d.bin)
+order() { get jobs | jq_ "' '.join(str(j['id']) for j in d['jobs'] if j['id'] in ($oa,$ob,$oc,$od))"; }
+check "queue order: to top" bash -c "post() { curl -s -H 'X-Debrid-Manager: 1' -d id=$od -d to=top $base/api/jobs/order; }; post | grep -q '\"ok\":true'"
+check "queue order: the running job stays first" is "$(order)" "$oa $od $ob $oc"
+post jobs/order -d id="$od" -d to=down > /dev/null
+check "queue order: down" is "$(order)" "$oa $ob $od $oc"
+post jobs/order -d id="$oc" -d to=up > /dev/null
+check "queue order: up" is "$(order)" "$oa $ob $oc $od"
+r=$(post jobs/order -d id="$oa" -d to=top)
+check "queue order: a running job is refused" bash -c "grep -q '\"ok\":false' <<<'$r'"
+r=$(post jobs/order -d id="$ob" -d to=sideways)
+check "queue order: an unknown direction is refused" bash -c "grep -q '\"ok\":false' <<<'$r'"
+check "queue order: saved in queue.tsv" bash -c "grep -o '[abcd]\.bin' $work/app/queue.tsv | tr '\n' ' ' | grep -q 'a.bin b.bin c.bin d.bin'"
+for q in "$od" "$oc" "$ob" "$oa"; do post jobs/cancel -d "id=$q" > /dev/null; done
+for q in "$oa" "$ob" "$oc" "$od"; do wait_job "$q" cancelled 10 || true; post jobs/remove -d "id=$q" > /dev/null; done
+post settings -d parallel=2 > /dev/null
+
 # Pause / resume with a throttled multi-connection download.
 id=$(post download -d kind=url --data-urlencode "url=http://127.0.0.1:$mport/files/$((48 * 1048576))?rate=1000000" \
     --data-urlencode "folder=$work/dl/d" -d name=slow.bin | jq_ 'd["id"]')

@@ -377,6 +377,7 @@ dl_output *dl_outputs(int *count); // free() it
 unsigned dl_outputs_signature(void); // changes when dl_outputs() would answer something else
 int dl_retry(int id);
 int dl_remove(int id);
+int dl_order(int id, const char *to); // a queued job's turn: "up", "down" or "top" among the queued jobs
 void dl_clear_finished(void);
 void dl_shutdown(void);
 int dl_active_count(void);

@@ -3039,6 +3039,46 @@ int dl_remove(int id) {
     return rc;
 }
 
+// A queued job's turn: to = "up", "down" or "top" among the queued jobs. Only the queued jobs change places: running,
+// paused, failed and finished entries keep theirs. The queue is the list's order, so queue.tsv keeps it over a restart.
+// 0 when it moved or is already there, -1 when it is not a queued job or to is unknown.
+int dl_order(int id, const char *to) {
+    int dir = !strcmp(to, "up") ? -1 : !strcmp(to, "down") ? 1 : !strcmp(to, "top") ? -2 : 0;
+    if (!dir) return -1;
+    pthread_mutex_lock(&g_lock);
+    int at = -1, rc = -1;
+    for (int i = 0; i < g_njobs; i++)
+        if (g_jobs[i]->id == id) at = i;
+    if (at >= 0 && g_jobs[at]->state == J_QUEUED) {
+        rc = 0;
+        int other = -1;
+        if (dir == 1) {
+            for (int i = at + 1; i < g_njobs && other < 0; i++)
+                if (g_jobs[i]->state == J_QUEUED) other = i;
+        } else
+            for (int i = at - 1; i >= 0 && (other < 0 || dir == -2); i--)
+                if (g_jobs[i]->state == J_QUEUED) other = i;
+        if (other >= 0) {
+            job *moving = g_jobs[at];
+            if (dir == -2) { // each queued job from the first one on steps one queued place down
+                for (int i = at, prev = at; i >= other; i--) {
+                    if (g_jobs[i]->state != J_QUEUED || i == at) continue;
+                    g_jobs[prev] = g_jobs[i];
+                    prev = i;
+                }
+                g_jobs[other] = moving;
+            } else {
+                g_jobs[at] = g_jobs[other];
+                g_jobs[other] = moving;
+            }
+            save_queue_locked();
+            plat_log("job %d: moved %s in the queue", id, to);
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return rc;
+}
+
 void dl_clear_finished(void) {
     pthread_mutex_lock(&g_lock);
     for (int i = g_njobs - 1; i >= 0; i--)
