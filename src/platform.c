@@ -312,6 +312,7 @@ void plat_local_ipv4(char *out, size_t len) {
 #ifndef __PROSPERO__
     const char *f = getenv("TORBOX_TEST_NET_DOWN_FILE"); // host tests stand in for "the network is away"
     if (f && !access(f, F_OK)) return;
+    if (f && *f) { snprintf(out, len, "127.0.0.1"); return; } // mock traffic needs no non-loopback interface
 #endif
     struct ifaddrs *list = NULL;
     if (getifaddrs(&list) != 0) return;

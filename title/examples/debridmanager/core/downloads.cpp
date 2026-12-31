@@ -432,6 +432,11 @@ std::vector<Action> actions_for(const Item &item, bool folder_picker, bool insta
 			out.push_back(make(ActionKind::Remove, "Remove from list"));
 		}
 	} else {
+		if (item.raw == "queued") {
+			out.push_back(make(ActionKind::QueueTop, "Move to top"));
+			out.push_back(make(ActionKind::QueueUp, "Move up"));
+			out.push_back(make(ActionKind::QueueDown, "Move down"));
+		}
 		if (item.needpass)
 			out.push_back(make(ActionKind::Password, "Enter password"));
 		if (!item.image_install && folder_picker && (item.nospace || item.raw == "paused"))
@@ -490,6 +495,13 @@ const Action *primary_action(const std::vector<Action> &actions) {
 
 Request request_for(const Item &item, ActionKind kind, const std::string &text) {
 	switch (kind) {
+	case ActionKind::QueueTop:
+	case ActionKind::QueueUp:
+	case ActionKind::QueueDown: {
+		auto request = api::job_action("order", item.id);
+		request.form.emplace_back("to", kind == ActionKind::QueueTop ? "top" : kind == ActionKind::QueueUp ? "up" : "down");
+		return request;
+	}
 	case ActionKind::Pause: return api::job_action("pause", item.id);
 	case ActionKind::Resume: return api::job_action("resume", item.id);
 	case ActionKind::Cancel: return api::job_action("cancel", item.id);

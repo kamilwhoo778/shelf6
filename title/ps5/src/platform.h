@@ -16,6 +16,7 @@ extern "C" {
 
 /* Standard error into klog (each line prefixed with the title's name), and
  * the shell's splash dismissed. Call first. */
+int shelf_system_language(void);
 void platform_init(const char *title_name);
 
 /* One line to klog, flushed. */

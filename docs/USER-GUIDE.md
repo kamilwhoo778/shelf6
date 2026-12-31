@@ -115,6 +115,8 @@ ZIP and RAR unpacking is on by default, including supported passwords, multipart
 
 ## Display, updates and reconnection
 
+Shelf 6 looks for updates on its own GitHub page, github.com/kamilwhoo778/shelf6, and nowhere else.
+
 **Settings → Display → Reduce motion** stills the moving backdrop, the shimmer on progress bars and the other animations.
 
 When a newer version is out, the app says so when it starts and offers **Update now** or **Not now**. **Settings → Service and updates** has the same update at the top, a **Check now** button, and the version of the background service. **Update now** prepares a new version of the app, then asks you to close the app to finish; the service installs it while the app is closed and starts the app again. The service is part of the app and is updated with it. **Settings → About** has the version, **What's new** and the licences. What's new also opens by itself the first time you start a new version.

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Builds title packages (PPSA83626.zip) for the host tests.
+"""Builds title packages (PPSA98476.zip) for the host tests.
 
     make_title_zip.py OUT.zip KIND [VERSION]
 
-KIND: good (a title with a set-uid entry), traversal (an entry named PPSA83626/../evil), absolute, symlink,
-wrongid (param.json names another title), noeboot, noparam, outside (an entry not under PPSA83626/),
+KIND: good (a title with a set-uid entry), traversal (an entry named PPSA98476/../evil), absolute, symlink,
+wrongid (param.json names another title), noeboot, noparam, outside (an entry not under PPSA98476/),
 badversion (the package says 01.000.000, whatever the release is), huge (two entries that declare 3 GiB each),
 noexec (eboot.bin and the modules are stored without an execute bit, as an older build made them),
 packaged (a title folder laid out like the one title/tools/build-mac.sh builds, packed by tools/package_title.py:
@@ -28,7 +28,7 @@ if kind == "packaged":
     sys.exit(0)
 if kind == "badversion":
     version = "01.000.000"
-title_id = "PPSA83626" if kind != "wrongid" else "PPSA00000"
+title_id = "PPSA98476" if kind != "wrongid" else "PPSA00000"
 param = json.dumps({"titleId": title_id, "contentVersion": version, "titleName": "Debrid Manager"})
 
 
@@ -40,33 +40,33 @@ def add(z, name, data, mode=0o100644, link=False):
 
 
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-    add(z, "PPSA83626/", b"", 0o040755)
+    add(z, "PPSA98476/", b"", 0o040755)
     if kind != "noeboot":
-        add(z, "PPSA83626/eboot.bin", b"\x7fELF" + b"new title " * 200, 0o100644 if kind == "noexec" else 0o104755)  # set-uid on purpose
+        add(z, "PPSA98476/eboot.bin", b"\x7fELF" + b"new title " * 200, 0o100644 if kind == "noexec" else 0o104755)  # set-uid on purpose
     if kind != "noparam":
-        add(z, "PPSA83626/sce_sys/param.json", param.encode())
-    add(z, "PPSA83626/assets/dm/hello.txt", b"hello from " + version.encode())
-    add(z, "PPSA83626/shaders/a.spv", bytes(range(256)) * 40)
+        add(z, "PPSA98476/sce_sys/param.json", param.encode())
+    add(z, "PPSA98476/assets/dm/hello.txt", b"hello from " + version.encode())
+    add(z, "PPSA98476/shaders/a.spv", bytes(range(256)) * 40)
     if kind == "noexec":
-        add(z, "PPSA83626/sce_module/libc.prx", b"\x7fELF" + b"prx " * 50, 0o100644)
-        add(z, "PPSA83626/sce_module/Upper.SPRX", b"\x7fELF" + b"sprx " * 50, 0o100600)
-        add(z, "PPSA83626/assets/tool.elf", b"\x7fELF" + b"elf " * 50, 0o100644)
-        add(z, "PPSA83626/assets/Tool.SELF", b"\x7fELF" + b"self " * 50, 0o100644)
-        add(z, "PPSA83626/sce_module/libfoo.prx.esbak", b"a backup, not a module\n", 0o100644)
-        add(z, "PPSA83626/assets/notes.txt", b"notes\n", 0o100644)
-        add(z, "PPSA83626/assets/eboot.bin.txt", b"not the eboot\n", 0o100644)
-        add(z, "PPSA83626/assets/run.sh", b"#!/bin/sh\n", 0o100755)  # the package's own x bit is kept
+        add(z, "PPSA98476/sce_module/libc.prx", b"\x7fELF" + b"prx " * 50, 0o100644)
+        add(z, "PPSA98476/sce_module/Upper.SPRX", b"\x7fELF" + b"sprx " * 50, 0o100600)
+        add(z, "PPSA98476/assets/tool.elf", b"\x7fELF" + b"elf " * 50, 0o100644)
+        add(z, "PPSA98476/assets/Tool.SELF", b"\x7fELF" + b"self " * 50, 0o100644)
+        add(z, "PPSA98476/sce_module/libfoo.prx.esbak", b"a backup, not a module\n", 0o100644)
+        add(z, "PPSA98476/assets/notes.txt", b"notes\n", 0o100644)
+        add(z, "PPSA98476/assets/eboot.bin.txt", b"not the eboot\n", 0o100644)
+        add(z, "PPSA98476/assets/run.sh", b"#!/bin/sh\n", 0o100755)  # the package's own x bit is kept
     if kind == "traversal":
-        add(z, "PPSA83626/../evil.txt", b"escaped")
+        add(z, "PPSA98476/../evil.txt", b"escaped")
     if kind == "absolute":
         add(z, "/tmp/evil-absolute.txt", b"escaped")
     if kind == "symlink":
-        add(z, "PPSA83626/assets/link", b"/etc/passwd", 0o120777)
+        add(z, "PPSA98476/assets/link", b"/etc/passwd", 0o120777)
     if kind == "outside":
         add(z, "OTHER/file.txt", b"x")
     if kind == "huge":
         for n in ("big1.bin", "big2.bin"):
-            info = zipfile.ZipInfo("PPSA83626/" + n)
+            info = zipfile.ZipInfo("PPSA98476/" + n)
             info.create_system = 3
             info.external_attr = 0o100644 << 16
             info.compress_type = zipfile.ZIP_STORED
@@ -83,7 +83,7 @@ if kind == "huge":
             if pos < 0:
                 break
             n = struct.unpack_from("<H", data, pos + name_len_at)[0]
-            if bytes(data[pos + name_at:pos + name_at + n]).startswith(b"PPSA83626/big"):
+            if bytes(data[pos + name_at:pos + name_at + n]).startswith(b"PPSA98476/big"):
                 struct.pack_into("<I", data, pos + size_at, 3 << 30)
             pos += 4
     open(out, "wb").write(data)

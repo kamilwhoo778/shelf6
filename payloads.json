@@ -1,18 +1,4 @@
 {
-  "name": "Debrid Manager",
-  "payloads": [
-    {
-      "id": "debrid-manager",
-      "name": "Debrid Manager",
-      "filename": "debrid-manager.elf",
-      "url": "https://github.com/johninnl-mirror/debrid-manager/releases/download/v2.5.1/debrid-manager.elf",
-      "version": "2.5.1",
-      "last_update": "2026-12-29",
-      "checksum": "e6ab7597c2bfa21088f123cbcabeb626a62bdb9d405ed04b0b78f85c765a00c0",
-      "description": "Browse and download files from TorBox, Real-Debrid, Premiumize and AllDebrid on PS5.",
-      "category": "Tools",
-      "author": "JohninNL",
-      "source": "https://github.com/johninnl-mirror/debrid-manager"
-    }
-  ]
+  "name": "Shelf 6",
+  "payloads": []
 }

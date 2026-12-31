@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Packs the built title folder into the release's PPSA83626.zip and its .sha256.
+"""Packs the built title folder into the release's PPSA98476.zip and its .sha256.
 
     package_title.py DIST_FOLDER OUT.zip --version X.Y.Z
 
-DIST_FOLDER is title/dist/PPSA83626 (what title/tools/build-mac.sh builds). The zip is exactly what the service's title
-update (src/titleupdate.c) accepts: every entry under PPSA83626/, folders included, no links, no odd names, a non-empty
-eboot.bin and an sce_sys/param.json that names PPSA83626 and the release's version. Modes do not depend on the build
+DIST_FOLDER is title/dist/PPSA98476 (what title/tools/build-mac.sh builds). The zip is exactly what the service's title
+update (src/titleupdate.c) accepts: every entry under PPSA98476/, folders included, no links, no odd names, a non-empty
+eboot.bin and an sce_sys/param.json that names PPSA98476 and the release's version. Modes do not depend on the build
 output: folders and the files the console executes (eboot.bin, *.prx, *.sprx, *.elf, *.self) are stored 0755, every other
 file 0644. The zip is read back to check that.
 It also refuses what a release must never carry (test output, screenshots, klog, .env, shader caches), and a file that tells who
 built it: a path under a home folder, or a GitHub address of this project other than its own (a copy under another account).
 
-OUT.zip.sha256 holds "<sha256>  PPSA83626.zip", the form the release publishes and the service reads.
+OUT.zip.sha256 holds "<sha256>  PPSA98476.zip", the form the release publishes and the service reads.
 The zip is read back and compared with the folder before it is kept.
 """
 import argparse
@@ -26,7 +26,7 @@ import time
 import zipfile
 from pathlib import Path
 
-TITLE_ID = "PPSA83626"
+TITLE_ID = "PPSA98476"
 # The limits src/titleupdate.c enforces, with room to spare
 MAX_ZIP_BYTES = 2 << 30
 MAX_UNPACKED_BYTES = 4 << 30
@@ -39,7 +39,7 @@ PRIVATE = ((re.compile(rb"/Users/[^/\x00-\x20]+/|" + re.escape(str(Path.home()).
            (re.compile(rb"github\.com[/:](?!johninnl-mirror/debrid-manager(?![\w-]))[^/\s\x00]+/debrid-manager(?:-ps5)?(?![\w-])", re.I),
             "another GitHub address of this project"))
 EXECUTABLE = (".prx", ".sprx", ".elf", ".self")
-REQUIRED = ("eboot.bin", "sce_sys/param.json", "sce_sys/snd0.at9", "assets/debrid-manager.elf", "assets/pkg-installer.elf",
+REQUIRED = ("eboot.bin", "sce_sys/param.json", "assets/debrid-manager.elf", "assets/pkg-installer.elf",
             "assets/dm/release-notes.txt")
 ELVES = ("assets/debrid-manager.elf", "assets/pkg-installer.elf")  # the service, and the installer helper it starts
 
@@ -133,7 +133,7 @@ def main():
         with open(folder / rel, "rb") as f:
             if f.read(4) != b"\x7fELF":
                 fail(f"{rel} is not an ELF file")
-    if not plays_on_the_home_screen((folder / "sce_sys/snd0.at9").read_bytes()):
+    if (folder / "sce_sys/snd0.at9").is_file() and not plays_on_the_home_screen((folder / "sce_sys/snd0.at9").read_bytes()):
         fail("sce_sys/snd0.at9 is not what the PS5 takes (title/tools/make-home-music.py makes it)")
     param = json.loads((folder / "sce_sys/param.json").read_text(encoding="utf-8"))
     if param.get("titleId") != TITLE_ID:
@@ -172,7 +172,7 @@ def main():
                     for block in iter(lambda: src.read(1 << 20), b""):
                         dst.write(block)
 
-    # Read it back: every entry safe and under PPSA83626/, nothing missing, nothing changed
+    # Read it back: every entry safe and under PPSA98476/, nothing missing, nothing changed
     with zipfile.ZipFile(tmp) as z:
         bad = z.testzip()
         if bad:

@@ -1,3 +1,4 @@
+#include "../core/i18n.hpp"
 #include "browse_section.hpp"
 
 #include "../core/browse_store.hpp"
@@ -36,7 +37,7 @@ constexpr int platform_count = static_cast<int>(browse::platforms.size());
 constexpr Rect platform_tab(int i) { return {470.0f + i * 102, 147, 98, 42}; }
 constexpr GridMetrics grid{cols, 310, 22};
 constexpr Rect keyboard{456, 448, 1368, 484};
-constexpr const char *sorts[] = {"Title A–Z", "Newest", "Top rated"};
+constexpr const char *sorts[] = {"Title A–Z", "Newest", "Top rated", "Watch list"};
 
 std::string join(std::initializer_list<std::string> parts) {
 	std::string out;
@@ -230,6 +231,9 @@ private:
 	void start_load(bool refresh);
 	void restart_checks();
 	void update_platform();
+	std::string watch_key(const browse::Release &r) const {
+		return std::to_string(static_cast<int>(platform)) + ":" + (r.id.empty() ? r.key() : r.id);
+	}
 	void rebuild(bool keep);
 	void close_details();
 	void choose_source();
@@ -374,7 +378,9 @@ void BrowseSection::update_platform() {
 
 void BrowseSection::rebuild(bool keep) {
 	const auto id = keep && cell < count() ? selected().id : "";
-	games = browse::filter(rows, platform, required, query, genre, static_cast<browse::Sort>(sort), connected);
+	games = browse::filter(rows, platform, required, query, genre, static_cast<browse::Sort>(sort == 3 ? 0 : sort), connected);
+	if (sort == 3)
+		std::erase_if(games, [&](const browse::Game &g) { return !ctx.prefs.watching(watch_key(rows[g.releases.front()])); });
 	cell = 0;
 	if (!id.empty())
 		for (int i = 0; i < count(); ++i)
@@ -662,6 +668,18 @@ void BrowseSection::input_menu(const SectionFrame &f) {
 
 void BrowseSection::input_details(const SectionFrame &f) {
 	if (!opening.empty() || !ready.empty()) return;
+	if (f.pad.is_pressed(Action::west)) {
+		auto key = watch_key(selected());
+		if (!ctx.prefs.toggle_watch(key)) {
+			ctx.toasts.push(tr("Cannot add more titles"), ToastKind::Error);
+			return;
+		}
+		bool saved = ctx.prefs.watching(key);
+		ctx.toasts.push(tr(saved ? "Added to watch list" : "Removed from watch list"), ToastKind::Info);
+		f.feedback.play(Cue::select);
+		if (sort == 3 && !saved) { close_details(); rebuild(true); }
+		return;
+	}
 	if (f.pad.is_pressed(Action::north)) {
 		const auto &r = selected(release);
 		std::vector<std::string> lines{r.name, format_bytes(r.bytes)};
@@ -798,6 +816,7 @@ void BrowseSection::build_hints() {
 		else if (!pending.contains(selected(release).key(part)) && (choices.empty() || choices[source] != Provider::TorBox ||
 		         !web_jobs.contains(current_url()) || !web_jobs.at(current_url()).checking))
 			tips.push_back({Button::cross, action_label()});
+		tips.push_back({Button::square, tr(ctx.prefs.watching(watch_key(selected())) ? "Unwatch" : "Watch")});
 		tips.push_back({Button::triangle, "More info"});
 	} else {
 		if (in_grid) tips.push_back({Button::cross, "Details"});
@@ -843,7 +862,7 @@ void BrowseSection::draw_grid(const SectionDraw &d) const {
 	else if (required & browse::gfs_only) release_label = required == browse::gfs_only ? "GFS links" : "GFS · " + browse::services(required, true);
 	else if (required) release_label = required == available ? "Cached only" : required == browse::torbox ? "TorBox cached" : "PM cached";
 	const std::string labels[] = {query.empty() ? "Search games" : query, release_label,
-	    genre.empty() ? "All genres" : genre, sorts[sort], loading.valid() ? "Loading…" : "Refresh"};
+	    genre.empty() ? "All genres" : genre, tr(sorts[sort]), loading.valid() ? "Loading…" : "Refresh"};
 	for (int i = 0; i < 5; ++i) {
 		const Rect r = button(i);
 		const bool on = controls.focused() == i;
@@ -886,7 +905,7 @@ void BrowseSection::draw_grid(const SectionDraw &d) const {
 		const bool wait = loading.valid() || (!absent && required && required < browse::gfs_only && checking());
 		std::string heading = wait ? loading.valid() ? "Loading the catalog…" : "Checking your services…" :
 		                      rows.empty() ? "Catalog unavailable" : absent ? std::string("No ") + browse::label(platform) + " releases saved" : "No matching games";
-		std::string note = wait ? "" : rows.empty() ? error : absent ? "Press Square to refresh the catalog or switch platforms." : "Try another search or change the filters.";
+		std::string note = wait ? "" : rows.empty() ? error : sort == 3 ? tr("Open Details and press Square to watch a game.") : absent ? "Press Square to refresh the catalog or switch platforms." : "Try another search or change the filters.";
 		text(list, fonts.display, heading, d.area.cx(), 540, 42, k.text, Align::center);
 		text(list, fonts.regular, note, d.area.cx(), 602, 27, k.muted, Align::center);
 		return;
@@ -935,7 +954,7 @@ void BrowseSection::draw_menu(const SectionDraw &d) const {
 		Rect r{box.x + 14, box.y + 16 + 70 * i, box.w - 28, 66};
 		const bool on = i + start == menu;
 		if (on) list.rounded_rect(r, 14, k.accent);
-		paint.body(fitted(ctx.fonts.regular, options[start + i], 26, r.w - 45), r.x + 20, baseline(r.cy(), 26), 26, on ? k.accent_text : k.text);
+		paint.body(fitted(ctx.fonts.regular, tr(options[start + i]), 26, r.w - 45), r.x + 20, baseline(r.cy(), 26), 26, on ? k.accent_text : k.text);
 	}
 	if (n > shown) list.rounded_rect({box.x + box.w - 9, box.y + 16 + start * 630.0f / n, 4, shown * 630.0f / n}, 2, k.accent);
 }

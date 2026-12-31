@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Debrid Manager title - build dist/PPSA83626/ natively on Apple Silicon.
+# Debrid Manager title - build dist/PPSA98476/ natively on Apple Silicon.
 #
 #   bash title/tools/build-mac.sh
 #
@@ -122,4 +122,4 @@ installer_elf=${DM_INSTALLER_ELF:-$repo/build/pkg-installer.elf}
 cp -f "$installer_elf" build/pkg-installer.elf
 bash ps5/tools/setup-sdk.sh > /dev/null
 bash ps5/tools/build.sh
-echo "build-mac.sh: $title/dist/PPSA83626"
+echo "build-mac.sh: $title/dist/PPSA98476"

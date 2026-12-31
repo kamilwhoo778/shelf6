@@ -1,5 +1,6 @@
 #include "preferences.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -72,7 +73,24 @@ bool whats_new_due(const std::string &last_seen_version, const std::string &titl
 	       compare_versions(title_version, last_seen_version) > 0;
 }
 
+bool Preferences::watching(const std::string &key) const {
+	return std::find(watch.begin(), watch.end(), key) != watch.end();
+}
+
+bool Preferences::toggle_watch(const std::string &key) {
+	auto i = std::find(watch.begin(), watch.end(), key);
+	if (i != watch.end()) { watch.erase(i); return true; }
+	// Keep the entire preferences file below the 64 KiB read limit, even with escaping.
+	if (watch.size() >= 256 || key.empty() || json::quote(key).size() > 200) return false;
+	watch.push_back(key);
+	return true;
+}
+
 std::string serialise_preferences(const Preferences &p) {
+	std::string watched;
+	for (const auto &key : p.watch)
+		watched += std::string(watched.empty() ? ",\"watch\":[" : ",") + json::quote(key);
+	if (!watched.empty()) watched += "]";
 	std::string services;
 	if (p.services) {
 		for (const SectionId id : *p.services)
@@ -81,7 +99,7 @@ std::string serialise_preferences(const Preferences &p) {
 		services = ",\"services\":[" + services + "]";
 	}
 	std::string out = "{\"version\":" + std::to_string(kPreferencesVersion) + ",\"reduce_motion\":" + (p.reduce_motion ? "true" : "false") +
-	                  ",\"last_seen_version\":" + json::quote(p.last_seen_version) + services + ",\"library\":{\"provider\":" + json::quote(provider_id(p.provider) ? provider_id(p.provider) : "torbox") +
+	                  ",\"last_seen_version\":" + json::quote(p.last_seen_version) + services + watched + ",\"library\":{\"provider\":" + json::quote(provider_id(p.provider) ? provider_id(p.provider) : "torbox") +
 	                  ",\"sort\":" + json::quote(sort_id(p.sort)) + ",\"quick\":[";
 	bool first = true;
 	for (int i = 0; i < lib::kQuickCount; i++) {
@@ -91,7 +109,8 @@ std::string serialise_preferences(const Preferences &p) {
 		first = false;
 	}
 	out += "]},\"searchCachedOnly\":" + std::string(p.search_cached_only ? "true" : "false") +
-	       ",\"searchProvider\":" + json::quote(p.search_provider) + ",\"browseEnabled\":" + (p.browse_enabled ? "true" : "false") + "}\n";
+	       ",\"searchProvider\":" + json::quote(p.search_provider) + ",\"browseEnabled\":" + (p.browse_enabled ? "true" : "false") +
+	       (p.language.empty() ? std::string() : ",\"language\":" + json::quote(p.language)) + "}\n";
 	return out;
 }
 
@@ -163,6 +182,20 @@ PreferencesParse parse_preferences(const std::string &text) {
 			r.value.search_provider = search_provider;
 		else
 			r.note += "searchProvider ignored; ";
+	}
+	if (v["watch"].is_array()) {
+		for (const auto &key : v["watch"].items()) {
+			if (key.is_string() && !r.value.watching(key.as_string()))
+				r.value.toggle_watch(key.as_string());
+			if (r.value.watch.size() == 256) break;
+		}
+	}
+	if (v.has("language")) {
+		const std::string language = v.str("language");
+		if (language == "en" || language == "cs")
+			r.value.language = language;
+		else
+			r.note += "language ignored; ";
 	}
 	for (const json::Value &q : lib_node["quick"].items()) {
 		bool known = false;

@@ -54,8 +54,8 @@ GitHub (what the update check and the title update read), under /github so that 
   /control?gh_signature=N makes the signature in the file's address N characters long (GitHub's whole address has 910 to 940)
   GET /github/johninnl-mirror/debrid-manager/releases/download/<tag>/<name>   302 to the file of that name, which is
   GET /github/release-asset/<id>/<hash>?sig=<signature>&filename=<name>   the file (with Range)
-Title package: /control?title_zip=<file in MOCK_DIR> adds the PPSA83626.zip asset to that release, and
-title_digest=sidecar (a PPSA83626.zip.sha256 asset, the default; SHA256SUMS is there too) | none (no checksum asset at all) |
+Title package: /control?title_zip=<file in MOCK_DIR> adds the PPSA98476.zip asset to that release, and
+title_digest=sidecar (a PPSA98476.zip.sha256 asset, the default; SHA256SUMS is there too) | none (no checksum asset at all) |
 badsidecar (a .sha256 that is not the zip's, with a right SHA256SUMS next to it) | sums (SHA256SUMS only) | badsums
 (SHA256SUMS only, with a wrong line for the zip) | sumsother (SHA256SUMS only, with no line for the zip) says how its checksum is given.
 Files: /files/<size>[?norange=1][&drop=<bytes>][&rate=<bytes/s>] serve <size> bytes whose byte i is i % 251.
@@ -301,7 +301,7 @@ AD_REFUSALS = {"bad": ("AUTH_BAD_APIKEY", "The auth apikey is invalid"),
                "blocked": ("AUTH_BLOCKED", "This apikey is geo-blocked or ip-blocked"),
                "banned": ("AUTH_USER_BANNED", "This account is banned")}
 RELEASE = {"tag": "v9.9.9", "prerelease": "", "status": 0, "host": "", "redirect": "", "redirect_name": "", "hops": 0, "signature": 800}
-GITHUB_PROJECT = "1515296719"
+GITHUB_PROJECT = "1519388643"
 GITHUB_HITS = {"redirect": 0, "file": 0}  # the redirects followed and the files served, for the tests
 # The release's title package: /control?title_zip=<file in MOCK_DIR>&title_digest=sidecar|none|badsidecar|sums|badsums|sumsother
 TITLE = {"zip": "", "digest": "sidecar"}
@@ -1131,9 +1131,9 @@ class Handler(BaseHTTPRequestHandler):
         for name in ("payloads.json", "debrid-manager.elf"):  # assets the update check ignores
             asset(name)
         if TITLE["zip"] and not prerelease:
-            asset("PPSA83626.zip", os.path.getsize(os.path.join(os.environ["MOCK_DIR"], os.path.basename(TITLE["zip"]))))
+            asset("PPSA98476.zip", os.path.getsize(os.path.join(os.environ["MOCK_DIR"], os.path.basename(TITLE["zip"]))))
             if TITLE["digest"] in ("sidecar", "badsidecar"):
-                asset("PPSA83626.zip.sha256")
+                asset("PPSA98476.zip.sha256")
             if TITLE["digest"] != "none":  # a release lists every asset's checksum in SHA256SUMS, with or without a .sha256
                 asset("SHA256SUMS")
         return {"url": base + "/repositories/%s/releases/1" % GITHUB_PROJECT, "id": 1, "author": author,
@@ -1167,9 +1167,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.redirect_to("/github/hop/%d/%s/%s" % (left, tag, name))
             return self.redirect_to(self.asset_address(tag, name))
         name = q.get("filename", "") if path.startswith("/release-asset/") and TITLE["zip"] else ""
-        if name in ("PPSA83626.zip", "PPSA83626.zip.sha256", "SHA256SUMS"):
+        if name in ("PPSA98476.zip", "PPSA98476.zip.sha256", "SHA256SUMS"):
             GITHUB_HITS["file"] += 1
-            if name == "PPSA83626.zip":
+            if name == "PPSA98476.zip":
                 return self.serve_local(TITLE["zip"])
             return self.send_title_sha(TITLE["digest"]) if name.endswith(".sha256") else self.send_title_sums(TITLE["digest"])
         return self.send_json(404, {"message": "Not Found"})
@@ -1200,7 +1200,7 @@ class Handler(BaseHTTPRequestHandler):
             digest = hashlib.sha256(f.read()).hexdigest()
         if mode == "badsums":
             digest = "f" * 64
-        zip_line = "" if mode == "sumsother" else "%s  PPSA83626.zip\n" % digest  # sumsother: no line for the zip
+        zip_line = "" if mode == "sumsother" else "%s  PPSA98476.zip\n" % digest  # sumsother: no line for the zip
         body = ("%s  debrid-manager.elf\n%s%s  payloads.json\n" % ("1" * 64, zip_line, "2" * 64)).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -1215,7 +1215,7 @@ class Handler(BaseHTTPRequestHandler):
             digest = hashlib.sha256(f.read()).hexdigest()
         if mode == "badsidecar":
             digest = "f" * 64
-        body = (digest + "  PPSA83626.zip\n").encode()
+        body = (digest + "  PPSA98476.zip\n").encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

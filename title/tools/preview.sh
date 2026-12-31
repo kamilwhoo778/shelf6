@@ -80,7 +80,7 @@ command -v cmake > /dev/null || fail "cmake is not on PATH"
 command -v ninja > /dev/null || fail "ninja is not on PATH"
 
 # The title's assets and shaders come from the console build's dist folder
-assets="$title/dist/PPSA83626/assets"
+assets="$title/dist/PPSA98476/assets"
 [[ -d $assets/hui/fonts ]] || fail "no title assets at $assets: run title/tools/build-mac.sh first"
 
 # Build the preview program. The kit is exported by ps5/ui/setup-kit.sh as for the console build.
@@ -101,9 +101,9 @@ ninja -C "$build" ps5-samples-host > "$build/build.log" 2>&1 \
 app="$build/app"
 mkdir -p "$app"
 ln -sfn "$assets" "$app/assets"
-ln -sfn "$title/dist/PPSA83626/shaders" "$app/shaders"
+ln -sfn "$title/dist/PPSA98476/shaders" "$app/shaders"
 # Settings > About reads the notices from the title's folder (debrid-manager: Task 8)
-if [[ -d $title/dist/PPSA83626/licenses ]]; then ln -sfn "$title/dist/PPSA83626/licenses" "$app/licenses"; fi
+if [[ -d $title/dist/PPSA98476/licenses ]]; then ln -sfn "$title/dist/PPSA98476/licenses" "$app/licenses"; fi
 # The title's preferences file of a preview run lives here (debrid-manager: Task 8); a run starts with none
 rm -rf "$app/title-data"
 rm -f "$out"

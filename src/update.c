@@ -147,7 +147,6 @@ static void check_now(void) {
 
 // Asks GitHub when the answer is stale (or fresh is set); one check at a time.
 static void refresh(int fresh) {
-    (void)fresh; return; // independent build, no upstream replacements
     pthread_mutex_lock(&g_lock);
     int stale = !g_checked_ms || fresh || plat_now_ms() - g_checked_ms >= UPDATE_CACHE_MS;
     int run = stale && !g_checking;

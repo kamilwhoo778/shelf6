@@ -11,6 +11,8 @@
  */
 #include "platform.h"
 
+int shelf_system_language(void) { return -1; }
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>

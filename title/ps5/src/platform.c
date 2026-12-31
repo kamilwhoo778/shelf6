@@ -20,6 +20,12 @@
 #include <string.h>
 #include <time.h>
 
+int sceSystemServiceParamGetInt(int param, int *value);
+int shelf_system_language(void) {
+   int value = -1;
+   return sceSystemServiceParamGetInt(1, &value) == 0 ? value : -1;
+}
+
 int sceSystemServiceHideSplashScreen(void);
 int sceSystemServiceLoadExec(const char *path, const char *const *argv);
 int sceUserServiceInitialize(const void *params);

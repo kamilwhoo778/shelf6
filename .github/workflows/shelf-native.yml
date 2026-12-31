@@ -1,0 +1,73 @@
+name: Shelf PS5 native build
+on:
+  push:
+    branches: [codex/finish-shelf6]
+    paths:
+      - '.github/workflows/shelf-native.yml'
+      - 'title/**'
+      - 'src/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-title:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y clang-18 lld-18 llvm-18 llvm-18-dev libclang-18-dev libclang-cpp18-dev libclang-rt-18-dev libclc-18-dev libclc-18 libllvmspirvlib-18-dev libpolly-18-dev cmake ninja-build meson bison flex pkg-config libdrm-dev libelf-dev libexpat1-dev zlib1g-dev glslang-tools spirv-tools python3-mako python3-numpy python3-pil python3-venv rsync zstd git curl unzip patch
+          for t in clang clang++ ld.lld llvm-ar llvm-config llvm-strip llvm-nm; do sudo ln -sf /usr/bin/$t-18 /usr/local/bin/$t; done
+      - name: Install current Meson
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ci-venv"
+          "$RUNNER_TEMP/ci-venv/bin/pip" install meson==1.8.5 mako numpy pillow packaging setuptools
+          echo "$RUNNER_TEMP/ci-venv/bin" >> "$GITHUB_PATH"
+      - name: Fetch platform sources
+        run: |
+          cd "$GITHUB_WORKSPACE/.."
+          git clone --filter=blob:none https://github.com/mihawk-99/PS5_Vulkan.git
+          git clone --filter=blob:none https://github.com/mihawk-99/PS5_Mesa.git
+          git clone --filter=blob:none https://github.com/mihawk-99/PS5_PayloadSDK.git
+          git clone --filter=blob:none --bare https://github.com/mihawk-99/PS5_VKHomebrewUI.git PS5_VKHomebrewUI
+      - name: Build PS5 Vulkan runtime
+        run: |
+          cd "$GITHUB_WORKSPACE/../PS5_Vulkan"
+          bash tools/setup-native-dependencies.sh
+          make > build-bootstrap.log 2>&1 || { test -x build/host/ps5-native-tool && test -f runtime/libc.prx || { tail -100 build-bootstrap.log; exit 1; }; }
+          bash tools/build-radv.sh release
+      - name: Build service and installer
+        run: |
+          mkdir -p "$HOME/ps5-deps" && cd "$HOME/ps5-deps"
+          curl -fsSL --retry 3 -o sdk.zip https://github.com/ps5-payload-dev/sdk/releases/download/v0.50/ps5-payload-sdk.zip
+          unzip -q sdk.zip -d sdk-unpacked
+          mv "$(dirname "$(dirname "$(find sdk-unpacked -path '*/bin/prospero-clang' | head -1)")")" sdk
+          curl -fsSL --retry 3 -o ports.tar.gz https://github.com/ps5-payload-dev/pacbrew-repo/releases/download/v0.40.2/ps5-payload-dev.tar.gz
+          mkdir -p ports && tar -xzf ports.tar.gz -C ports
+          echo "PS5_PAYLOAD_SDK=$HOME/ps5-deps/sdk" >> "$GITHUB_ENV"
+          echo "PS5_HOMEBREW=$(dirname "$(find "$HOME/ps5-deps/ports" -name libcurl.a | head -1)")/.." >> "$GITHUB_ENV"
+      - run: ./build.sh payload
+      - name: Build native interface and package
+        run: |
+          export PS5_VULKAN_DIR="$GITHUB_WORKSPACE/../PS5_Vulkan"
+          export PS5_MESA_FORK="$GITHUB_WORKSPACE/../PS5_Mesa"
+          export PS5_PAYLOAD_SDK_FORK="$GITHUB_WORKSPACE/../PS5_PayloadSDK"
+          export PS5_VKHOMEBREWUI_GIT="$GITHUB_WORKSPACE/../PS5_VKHomebrewUI"
+          cd title
+          mkdir -p build
+          cp ../release-notes.txt build/release-notes.txt
+          cp ../build/debrid-manager.elf ../build/pkg-installer.elf build/
+          bash ps5/tools/build.sh
+          cd ..
+          test ! -e title/dist/PPSA98476/sce_sys/snd0.at9
+          test ! -e title/dist/PPSA98476/assets/hui/audio/music
+          python3 -I tools/package_title.py title/dist/PPSA98476 build/PPSA98476.zip --version 2.6.0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shelf-6-native-2.6.0
+          path: |
+            build/PPSA98476.zip
+            build/PPSA98476.zip.sha256
+          if-no-files-found: error

@@ -92,7 +92,7 @@ static char g_folder[1024]; // where downloads go unless another folder is chose
 static int g_unpack = 1, g_delete = 1; // unpack zip and rar after downloading; then remove them
 static int g_auto_remove; // successful future completions only; off for existing installations
 static int g_date_order; // 0 day/month/year, 1 month/day/year
-static int g_auto_install, g_delete_after_install; // installing finished downloads (smp.c); both off by default
+static int g_auto_install, g_delete_after_install = 1; // keep unconfirmed installs; clean up confirmed packages by default
 static char g_install_dest[1024] = "/data/homebrew"; // the drive's homebrew folder chosen for folders and images
 static int g_posting; // the unpack-and-move thread is working
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -229,7 +229,7 @@ static void save_settings_locked(void) {
     if (!f) return;
     fprintf(f, "parallel=%d\nconnections=%d\nunpack=%d\ndelete=%d\nauto_remove_completed=%d\ndate_order=%d\nfolder=%s\n", g_parallel,
             g_connections, g_unpack, g_delete, g_auto_remove, g_date_order, g_folder);
-    fprintf(f, "auto_install=%d\ndelete_after_install=%d\ninstall_destination=%s\n", g_auto_install,
+    fprintf(f, "cleanup_defaults_v2=1\nauto_install=%d\ndelete_after_install=%d\ninstall_destination=%s\n", g_auto_install,
             g_delete_after_install, g_install_dest);
     fclose(f);
 }
@@ -240,8 +240,10 @@ static void load_settings(void) {
     snprintf(path, sizeof path, "%s/settings.txt", plat_app_dir());
     FILE *f = fopen(path, "r");
     if (!f) return;
+    int cleanup_defaults_v2 = 0;
     while (fgets(line, sizeof line, f)) {
         int v;
+        if (sscanf(line, "cleanup_defaults_v2=%d", &v) == 1) cleanup_defaults_v2 = !!v;
         if (sscanf(line, "parallel=%d", &v) == 1 && v >= 1 && v <= 3) g_parallel = v;
         if (sscanf(line, "connections=%d", &v) == 1 && v >= 0 && v <= MAX_CONNS) g_connections = v;
         if (sscanf(line, "unpack=%d", &v) == 1) g_unpack = !!v;
@@ -260,6 +262,11 @@ static void load_settings(void) {
         }
     }
     fclose(f);
+    if (!cleanup_defaults_v2) {
+        g_delete = 1;
+        g_delete_after_install = 1;
+        save_settings_locked();
+    }
 }
 
 static void free_job(job *j) { free(j->url), free(j->direct), free(j->password), free(j->move_to), free(j); }
@@ -3034,6 +3041,46 @@ int dl_remove(int id) {
         save_queue_locked();
         rc = 0;
         break;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return rc;
+}
+
+// A queued job's turn: to = "up", "down" or "top" among the queued jobs. Only the queued jobs change places: running,
+// paused, failed and finished entries keep theirs. The queue is the list's order, so queue.tsv keeps it over a restart.
+// 0 when it moved or is already there, -1 when it is not a queued job or to is unknown.
+int dl_order(int id, const char *to) {
+    int dir = !strcmp(to, "up") ? -1 : !strcmp(to, "down") ? 1 : !strcmp(to, "top") ? -2 : 0;
+    if (!dir) return -1;
+    pthread_mutex_lock(&g_lock);
+    int at = -1, rc = -1;
+    for (int i = 0; i < g_njobs; i++)
+        if (g_jobs[i]->id == id) at = i;
+    if (at >= 0 && g_jobs[at]->state == J_QUEUED) {
+        rc = 0;
+        int other = -1;
+        if (dir == 1) {
+            for (int i = at + 1; i < g_njobs && other < 0; i++)
+                if (g_jobs[i]->state == J_QUEUED) other = i;
+        } else
+            for (int i = at - 1; i >= 0 && (other < 0 || dir == -2); i--)
+                if (g_jobs[i]->state == J_QUEUED) other = i;
+        if (other >= 0) {
+            job *moving = g_jobs[at];
+            if (dir == -2) { // each queued job from the first one on steps one queued place down
+                for (int i = at, prev = at; i >= other; i--) {
+                    if (g_jobs[i]->state != J_QUEUED || i == at) continue;
+                    g_jobs[prev] = g_jobs[i];
+                    prev = i;
+                }
+                g_jobs[other] = moving;
+            } else {
+                g_jobs[at] = g_jobs[other];
+                g_jobs[other] = moving;
+            }
+            save_queue_locked();
+            plat_log("job %d: moved %s in the queue", id, to);
+        }
     }
     pthread_mutex_unlock(&g_lock);
     return rc;

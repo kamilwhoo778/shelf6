@@ -5,6 +5,7 @@
 #include "installs.hpp"
 #include "question.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -345,7 +346,7 @@ TEST(each_state_offers_the_actions_the_web_page_does) {
 	const auto of = [&](int id, bool picker = false) { return labels(dl::actions_for(*find(items, id), picker)); };
 	using V = std::vector<std::string>;
 	CHECK(of(26) == (V{"Pause", "Cancel"}));                                     // downloading
-	CHECK(of(21) == (V{"Pause", "Cancel"}));                                     // queued
+	CHECK(of(21) == (V{"Move to top", "Move up", "Move down", "Pause", "Cancel"}));                                     // queued
 	CHECK(of(27) == (V{"Cancel"}));                                              // unpacking: no pause
 	CHECK(of(25) == (V{"Resume", "Cancel", "Remove from list", "Delete downloaded files"}));   // paused: its partial files can go
 	CHECK(of(25, true) == (V{"Choose another folder", "Resume", "Cancel", "Remove from list", "Delete downloaded files"}));
@@ -1016,4 +1017,17 @@ TEST(registration_and_image_jobs_cannot_be_moved_or_deleted_as_downloads) {
 		CHECK(a.kind == dl::ActionKind::Cancel || a.kind == dl::ActionKind::Resume);
 }
 
+TEST(queue_order_is_only_offered_for_waiting_downloads) {
+	auto item = dl::job_item(parse(R"({"id":94,"state":"queued"})"));
+	for (auto k : {dl::ActionKind::QueueTop, dl::ActionKind::QueueUp, dl::ActionKind::QueueDown}) {
+		auto actions = dl::actions_for(item, true);
+		CHECK(std::any_of(actions.begin(), actions.end(), [k](const auto &a){ return a.kind == k; }));
+		auto r = dl::request_for(item, k);
+		CHECK(r.post && r.path == "jobs/order");
+		CHECK_EQ(encode_form(r.form), std::string("id=94&to=") + (k == dl::ActionKind::QueueTop ? "top" : k == dl::ActionKind::QueueUp ? "up" : "down"));
+		auto active = dl::job_item(parse(R"({"id":94,"state":"downloading"})"));
+		actions = dl::actions_for(active, true);
+		CHECK(std::none_of(actions.begin(), actions.end(), [k](const auto &a){ return a.kind == k; }));
+	}
+}
 TEST_MAIN()
