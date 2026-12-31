@@ -47,13 +47,13 @@ static void *shelf_fetch(void *ctx){
     shelf_job *j=ctx;
     char url[3300],qenc[3100];
     url_encode(j->q,qenc,sizeof qenc);
-    snprintf(url,sizeof url,"https://rutor.info/search/0/0/000/0/%s",qenc);
+    snprintf(url,sizeof url,"%s/search/0/0/000/0/%s",env_or("RUTOR_BASE","https://rutor.info"),qenc);
     sbuf b;sb_init(&b);
     j->status=net_get_within(url,7000,&b);
     if(j->status==200)j->status=shelf_rows(b.data,j->list);
     sb_free(&b);
     sb_init(&b);
-    snprintf(url,sizeof url,"https://torrents-csv.com/service/search?size=60&q=%s",qenc);
+    snprintf(url,sizeof url,"%s/service/search?size=60&q=%s",env_or("TORRENTS_CSV_BASE","https://torrents-csv.com"),qenc);
     if(net_get_within(url,4000,&b)==200 && b.data){
         const char *items=json_find(b.data,"torrents");
         if(items && *items=='[')j->status=200;
