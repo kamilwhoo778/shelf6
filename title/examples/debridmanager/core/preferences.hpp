@@ -37,10 +37,13 @@ struct Preferences {
 	bool browse_enabled = false;
 	bool search_cached_only = true;
 	std::string search_provider;
+	// The title's language: "en", "cs", or "" to follow the console's (core/i18n.hpp). Left out of the file while "".
+	std::string language;
 
 	bool operator==(const Preferences &o) const {
 		if (reduce_motion != o.reduce_motion || provider != o.provider || sort != o.sort || last_seen_version != o.last_seen_version ||
-		    browse_enabled != o.browse_enabled || services != o.services || search_cached_only != o.search_cached_only || search_provider != o.search_provider)
+		    browse_enabled != o.browse_enabled || services != o.services || search_cached_only != o.search_cached_only || search_provider != o.search_provider ||
+		    language != o.language)
 			return false;
 		for (int i = 0; i < lib::kQuickCount; i++)
 			if (quick.on[i] != o.quick.on[i])
